@@ -1,0 +1,16 @@
+// 构建脚本（vite.config.ts）专用配置：Node 环境、无 DOM 类型。
+// 主 tsconfig 已把 vite.config.ts 纳入检查（vue-tsc 一次跑完）；
+// 本文件供需要单独检查构建脚本时使用：`npx tsc -p tsconfig.node.json`
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["vite.config.ts"]
+}

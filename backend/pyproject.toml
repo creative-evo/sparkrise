@@ -1,0 +1,86 @@
+[project]
+name = "sparkrise"
+version = "0.1.0"
+description = "SparkRise v2 · 九模块模块化单体"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # Web 框架（21 §10）
+    "fastapi>=0.115,<0.116",
+    "uvicorn[standard]>=0.32,<0.33",
+    "pydantic>=2.10.4,<2.11",
+    "pydantic-settings>=2.7,<2.8",
+    # 数据库（25 §1，MySQL 8.4 主库）
+    "sqlalchemy[asyncio]>=2.0.36,<2.1",
+    "asyncmy>=0.2.9,<0.3",          # MySQL 异步驱动
+    "alembic>=1.13,<1.14",
+    "pymysql>=1.1.1,<1.2",  # synchronous migration driver
+    # HTTP 客户端（供应商/平台调用）
+    "httpx>=0.27,<0.28",
+    # Celery 5.7 系列（24 §15.1，Redis transport）
+    "celery>=5.7,<5.8",
+    "kombu>=5.7,<5.8",
+    # kombu 5.7 的 redis extra 要求 redis>=6.4,<9；锁 5.2 会导致 worker 连 broker
+    # 时 VersionMismatch（实测）。这里跟随 kombu 的约束上界，不要单独收紧。
+    "redis>=6.4,<7",
+
+    # 可观测（37 §13：log.v1 + W3C traceparent）
+    "structlog>=24.4,<25",
+    # 口令哈希（26 DBT-001：PHC 格式，不是单次 SHA256）
+    "argon2-cffi>=25.1,<26",
+    # OIDC ID Token 验签（RS256）。**不手写 RSA**：PKCS#1 v1.5 padding
+    # 的精确比对一旦写错就是「任意伪造 token 都能过」，而这类错误在
+    # 正常路径的测试里看不出来（正确的签名两种实现都能验过）。
+    "cryptography>=51,<52",
+    # 配置中心：**不用 nacos-sdk-python**，改用 httpx 直连 Nacos OpenAPI。
+    # 依据 31 §795：
+    #   - ConfigPort 只接受「规范 UTF8 JSON ≤128KiB、extra=forbid」的
+    #     RuntimeConfigReleaseV1，本质是一次 HTTP GET + 本地验签
+    #   - 文档明确「Nacos SDK 最终 failover / 默认 public/default 组不作回退」，
+    #     即不依赖 SDK 的自动重试/默认值行为
+    #   - SDK 会引入 grpcio(约 40MB，需编译) + aiohttp，显著拖慢安装且无必要
+    # 实现见 common/config/nacos_client.py（纯 httpx，无 SDK）
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3,<9",
+    "pytest-asyncio>=0.24,<0.25",
+    "pytest-cov>=6.0,<7",
+    "anyio>=4.6,<5",
+    "ruff>=0.7,<0.8",
+    "mypy>=1.13,<1.14",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sparkrise"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "unit: 纯 domain/application 单元测试",
+    "contracts: DTO/OpenAPI 合同测试",
+    "architecture: 模块边界与依赖方向",
+    "integration: 真实 MySQL/Redis 集成",
+    "security: 权限/越权/脱敏",
+    "failure: 故障注入（KILL/断网/丢消息）",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true

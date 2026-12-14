@@ -1,0 +1,227 @@
+# SparkRise v2 中间件栈 · Docker Compose
+#
+# 依据：deliverables/21 总架构、24 模块职责
+#   Nginx         —— 唯一公网入口（21 §27/§231「仅入口开放公网」）
+#   MySQL 8.4     —— 九域权威数据
+#   Redis 8 × 2   —— cache/work，由独立Compose提供
+#   Nacos         —— 非敏感配置/SecretRef，不注册发现
+#   Qdrant        —— 向量检索（可重建，非权威）
+#   MinIO         —— 对象存储（S3 兼容）
+#
+# 安全约束：
+#   - 仅 Nginx 绑定 0.0.0.0（暴露 80/443）
+#   - 数据设施全部只绑 127.0.0.1，不对外
+#   - 所有密码必须由 .env 提供，无默认兜底（防止静默使用公开口令）
+#
+# 启动：docker compose -f deploy/compose.infra.yml --env-file deploy/.env up -d
+# 停止：docker compose -f deploy/compose.infra.yml down
+
+name: sparkrise-infra
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
+services:
+
+  # ============================================================
+  # MySQL 8.4 —— 九域权威数据
+  # 单业务库sparkrise，八workload独立账号/连接预算（24 §15）
+  # ============================================================
+  mysql:
+    image: mysql:8.4
+    container_name: sr-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+00:00
+      - --innodb-buffer-pool-size=1G
+      - --max-connections=300
+      - --binlog-expire-logs-seconds=604800
+      - --slow-query-log=1
+      - --long-query-time=1
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?必须在 .env 中设置}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./init/mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  # ============================================================
+  # Nginx —— 唯一公网入口
+  # 职责：同源 HTTPS 静态前端 + API + SSE；单web双realm固定入口（24 §195-196）
+  # 关键：SSE 必须关闭代理缓冲（proxy-sse.conf），否则流式事件被攒批
+  # ============================================================
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: sr-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf.template:ro
+      - ${SR_TLS_ROOT:?external TLS directory required}:/etc/nginx/certs:ro
+      - ./nginx/proxy-common.conf:/etc/nginx/conf.d/proxy-common.conf:ro
+      - ./nginx/proxy-sse.conf:/etc/nginx/conf.d/proxy-sse.conf:ro
+      - nginx-logs:/var/log/nginx
+    environment:
+      SR_CUSTOMER_HOST: ${SR_CUSTOMER_HOST:?customer DNS name required}
+      SR_CONSOLE_HOST: ${SR_CONSOLE_HOST:?console DNS name required}
+      SR_WEB_UPSTREAM: ${SR_WEB_UPSTREAM:-web:8000}
+      SR_CUSTOMER_UPSTREAM: ${SR_CUSTOMER_UPSTREAM:-frontend:80}
+      SR_CONSOLE_UPSTREAM: ${SR_CONSOLE_UPSTREAM:-admin-frontend:80}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        for host in "$$SR_CUSTOMER_HOST" "$$SR_CONSOLE_HOST"; do
+          printf '%s' "$$host" | grep -Eq '^[a-z0-9][a-z0-9.-]+[a-z0-9]$$'
+        done
+        test "$$SR_CUSTOMER_HOST" != "$$SR_CONSOLE_HOST"
+        for endpoint in "$$SR_WEB_UPSTREAM" "$$SR_CUSTOMER_UPSTREAM" "$$SR_CONSOLE_UPSTREAM"; do
+          printf '%s' "$$endpoint" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9.-]*:[0-9]{1,5}$$'
+        done
+        envsubst '$${SR_CUSTOMER_HOST} $${SR_CONSOLE_HOST} $${SR_WEB_UPSTREAM} $${SR_CUSTOMER_UPSTREAM} $${SR_CONSOLE_UPSTREAM}' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf
+        nginx -t
+        exec nginx -g 'daemon off;'
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    depends_on:
+      mysql:
+        condition: service_healthy
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+  # ============================================================
+  # Redis：已迁移至 compose.redis-target.yml（部署 §16）
+  # 旧四实例 cache/broker/streams/graph 已于 2026-12-10 退役
+  # 目标仅 cache/work 两实例，独立 project sr-target，端口 6390/6391
+  # ============================================================
+
+
+  # ============================================================
+  # Nacos —— 非敏感配置与SecretRef；运行值不存Key
+  # 单机模式；生产集群需外置 MySQL 存储（后续）
+  # ============================================================
+  nacos:
+    image: nacos/nacos-server:v2.4.3
+    container_name: sr-nacos
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      NACOS_AUTH_ENABLE: "true"
+      NACOS_AUTH_TOKEN: ${NACOS_AUTH_TOKEN:?必须在 .env 中设置}
+      NACOS_AUTH_IDENTITY_KEY: ${NACOS_AUTH_IDENTITY_KEY:?必须在 .env 中设置}
+      NACOS_AUTH_IDENTITY_VALUE: ${NACOS_AUTH_IDENTITY_VALUE:?必须在 .env 中设置}
+      JVM_XMS: 512m
+      JVM_XMX: 512m
+    ports:
+      - "127.0.0.1:8848:8848"
+      - "127.0.0.1:9848:9848"
+    volumes:
+      - nacos-data:/home/nacos/data
+      - nacos-logs:/home/nacos/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8848/nacos/v1/console/health/readiness"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ============================================================
+  # Qdrant —— 向量检索（可重建，非权威；21 §AR07 版本化 point + alias 切换）
+  # ============================================================
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    container_name: sr-qdrant
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__HTTP_PORT: 6333
+      QDRANT__SERVICE__GRPC_PORT: 6334
+      QDRANT__LOG_LEVEL: INFO
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ============================================================
+  # MinIO —— 对象存储（S3 兼容；私有对象由 manifest 管理，21 §C07）
+  # ============================================================
+  minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    container_name: sr-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?必须在 .env 中设置}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?必须在 .env 中设置}
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+volumes:
+  mysql-data:
+  nacos-data:
+  nacos-logs:
+  qdrant-data:
+  minio-data:
+  nginx-logs:
+
+# Create/inspect this network only in a separately approved runtime operation.
+networks:
+  default:
+    name: ${SR_APP_NETWORK:?explicit shared network required}
+    external: true

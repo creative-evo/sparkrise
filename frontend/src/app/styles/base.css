@@ -1,0 +1,215 @@
+/* 应用布局基础样式（`23` §1：styles 只放布局，token 来自 ui-tokens 包）。
+ *
+ * ## 视觉基线 = 原型 `docs/materials/SparkRise(2).html`
+ *
+ * 变量名沿用 `--sr-*` 语义层（全仓 699 处引用，改名会全站崩样式），
+ * **值改为原型 `:root`（`SparkRise(2).html:7-11`）的实测值**：
+ *
+ *   原型原名      原型值    对应本文件的语义变量
+ *   --bg         #ffffff  --sr-color-bg
+ *   --panel      #ffffff  --sr-color-surface
+ *   --soft       #f6f6f9  --sr-color-surface-muted / --sr-color-soft
+ *   --soft2      #eeeef4  --sr-color-soft2（导轨选中底色）
+ *   --ink        #18181f  --sr-color-text
+ *   --muted      #8b8b9a  --sr-color-text-subtle（仅装饰性小字）
+ *   --line       #e9e9f0  --sr-color-border
+ *   --purple     #6c4cf6  --sr-color-primary
+ *   --purple2    #8f74ff  --sr-color-primary-light
+ *   --psoft      #f1edff  --sr-color-primary-weak
+ *   --yellow     #f5f47f  --sr-color-accent
+ *   --ok         #1ea87b  --sr-color-success（文本档加深，见下）
+ *   --warn       #e8992d  --sr-color-warning（文本档加深，见下）
+ *   --bad        #e25252  --sr-color-danger（文本档加深，见下）
+ *   --radius     18px     --sr-radius-md
+ *
+ * ## 故意偏离原型的地方（原因都是对比度，WCAG 2.1）
+ *
+ * 1. `--sr-color-text-muted` 用 #6f6f7d 而不是原型 --muted #8b8b9a：
+ *    #8b8b9a 对白底只有 3.35:1，13px 正文达不到 AA 的 4.5:1；
+ *    #6f6f7d 取自原型自身的导轨标签色（`.rail-item{color:#6f6f7d}`），5.04:1。
+ *    原型 #8b8b9a 仍保留为 `--sr-color-text-subtle`，供非文本装饰使用。
+ * 2. `--sr-color-success` #15795a（原型 --ok #1ea87b 对白底 3.03:1 → 同色相加深 5.36:1）。
+ * 3. `--sr-color-danger` #cf3b3b（原型 --bad #e25252 对白底 3.70:1 → 4.84:1）。
+ * 4. `--sr-color-warning` 保持 #9a6200（原型 --warn #e8992d 对白底 2.31:1 → 5.10:1）。
+ * 5. `--sr-color-border-input` 保持 #868f9c：--sr-color-border(#e9e9f0) 对白底仅
+ *    1.16:1，低于 SC 1.4.11 对「控件边界」要求的 3:1；#868f9c 约 3.27:1。
+ *    改回原型 --line 会重新不合格（FE-07B 实测结论）。
+ */
+
+:root {
+  /* ---- 原型原始令牌（逐字抄入，供直接对照；前缀 sr-proto- 避免与三方库撞名）---- */
+  --sr-proto-bg: #ffffff;
+  --sr-proto-panel: #ffffff;
+  --sr-proto-soft: #f6f6f9;
+  --sr-proto-soft2: #eeeef4;
+  --sr-proto-ink: #18181f;
+  --sr-proto-muted: #8b8b9a;
+  --sr-proto-line: #e9e9f0;
+  --sr-proto-purple: #6c4cf6;
+  --sr-proto-purple2: #8f74ff;
+  --sr-proto-psoft: #f1edff;
+  --sr-proto-yellow: #f5f47f;
+  --sr-proto-ok: #1ea87b;
+  --sr-proto-warn: #e8992d;
+  --sr-proto-bad: #e25252;
+  --sr-proto-radius: 18px;
+
+  /* ---- 语义层（组件只引用这一层）---- */
+  --sr-color-bg: #ffffff; /* was #f7f8fa */
+  --sr-color-surface: #ffffff;
+  --sr-color-surface-muted: #f6f6f9; /* was #f1f3f7 → 原型 --soft */
+  --sr-color-soft: #f6f6f9;
+  --sr-color-soft2: #eeeef4;
+  --sr-color-border: #e9e9f0; /* was #d9dee7 → 原型 --line */
+
+  /* 表单控件边框单独一档：原型 --line 对白底只有 1.16:1，低于 WCAG 2.1
+   * SC 1.4.11 对「控件边界」要求的 3:1（FE-07B 实测）。#868f9c 对
+   * #ffffff 约 3.27:1，达到门槛；改回 #e9e9f0 会重新不合格。 */
+  --sr-color-border-input: #868f9c;
+
+  --sr-color-text: #18181f; /* was #1b2330 → 原型 --ink */
+  --sr-color-text-muted: #6f6f7d; /* 原型 --muted 加深版，见文件头第 1 条 */
+  --sr-color-text-subtle: #8b8b9a; /* 原型 --muted 原值，仅装饰 */
+  --sr-color-muted: #6f6f7d; /* 历史别名（TimelineView 等处用到，之前未定义） */
+
+  --sr-color-primary: #6c4cf6; /* was #2b6cf6 → 原型 --purple */
+  --sr-color-primary-light: #8f74ff;
+  --sr-color-primary-weak: #f1edff; /* was #e8f0ff → 原型 --psoft */
+  --sr-color-accent: #f5f47f; /* 原型 --yellow */
+  --sr-color-hot: #ff6a55; /* 原型导轨 .rail-item.hot */
+
+  --sr-color-danger: #cf3b3b;
+  --sr-color-danger-weak: #fdecec;
+  --sr-color-success: #15795a;
+  --sr-color-success-weak: #e8f6ec;
+  --sr-color-warning: #9a6200;
+  --sr-color-warning-weak: #fff5e0;
+
+  /* 圆角：原型是「18px 大面板 + 999px 药丸」，拆成三档 */
+  --sr-radius-sm: 10px; /* was 4px：输入框/小控件 */
+  --sr-radius-md: 18px; /* was 8px：卡片/面板（原型 --radius） */
+  --sr-radius-pill: 999px; /* 按钮/标签 */
+  --sr-radius-rail: 12px; /* 导轨项（原型 .rail-item） */
+
+  --sr-space-1: 4px;
+  --sr-space-2: 8px;
+  --sr-space-3: 12px;
+  --sr-space-4: 16px;
+  --sr-space-5: 24px;
+  --sr-space-6: 32px;
+  --sr-space-8: 48px; /* 之前未定义，InvitePage 用到 */
+  --sr-space-10: 64px; /* 之前未定义，NotFoundPage 用到 */
+
+  /* 原型 `body{font-family:Inter,…;font-size:13px}` */
+  --sr-font-sans: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --sr-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sr-shadow-1: 0 1px 2px rgb(16 24 40 / 6%);
+  --sr-shadow-card: 0 8px 24px rgb(24 24 31 / 6%);
+
+  /* 导轨（原型 `SparkRise(2).html:23-33` 实测尺寸） */
+  --sr-rail-width: 84px;
+  --sr-rail-item-width: 68px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--sr-font-sans);
+  font-size: 13px; /* 原型基准 13px（原为 14px） */
+  line-height: 1.6;
+  color: var(--sr-color-text);
+  background: var(--sr-color-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 字号阶取自原型实测：页标题 22px / hero 40px / h3 15px */
+h1,
+h2,
+h3 {
+  margin: 0 0 var(--sr-space-3);
+  line-height: 1.3;
+}
+
+h1 {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+h2 {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+p {
+  margin: 0 0 var(--sr-space-3);
+}
+
+a {
+  color: var(--sr-color-primary);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+code {
+  font-family: var(--sr-font-mono);
+  font-size: 12px;
+}
+
+/* 键盘焦点必须可见（`23` §6 无障碍要求，不能靠 outline:none 抹掉） */
+:focus-visible {
+  outline: 2px solid var(--sr-color-primary);
+  outline-offset: 2px;
+}
+
+.sr-page {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: var(--sr-space-5);
+}
+
+.sr-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sr-space-4);
+}
+
+.sr-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sr-space-2);
+  flex-wrap: wrap;
+}
+
+.sr-muted {
+  color: var(--sr-color-text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

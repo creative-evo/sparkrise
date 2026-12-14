@@ -1,0 +1,131 @@
+# 运行时数据与本地存储
+db/*.db
+db/*.db-*
+db/*.bak*
+logs/
+# **只忽略仓库根下的本地存储目录**。原来写 `storage/` 会匹配到任意层级，
+# 把 `backend/src/sparkrise/common/storage/` 这个代码包也一起忽略了
+# （WL-163 踩到：包写了、测试绿了、git 却加不进去）。
+/storage/
+.qa_render_storage/
+
+# 依赖与缓存
+__pycache__/
+*.pyc
+node_modules/
+.pytest_cache/
+
+# 密钥与环境
+.env
+*.key
+*.pem
+
+# 归档：只保留 README 与 sha256 清单，大二进制不入库
+# 恢复说明见 archive/README.md
+archive/*.zip
+archive/materials-docx/*.zip
+archive/process-docs/run-audits/**/baseline/**
+archive/process-docs/run-audits/**/*.zip
+
+# 部署环境变量（含密码，绝不入库）
+deploy/.env
+deploy/nginx/certs/
+
+# Python 虚拟环境与构建产物
+backend/.venv/
+backend/dist/
+backend/build/
+backend/*.egg-info/
+backend/.mypy_cache/
+backend/.ruff_cache/
+backend/.coverage
+backend/htmlcov/
+
+# 本地开发环境变量（含真实口令）
+backend/.env
+
+# E2E 环境变量（指向独立库 sparkrise_e2e，含真实口令，绝不入库）
+backend/.env.e2e
+
+# Playwright 运行产物（trace/截图/HTML 报告，体积大且可复现）
+e2e/test-results/
+e2e/playwright-report/
+e2e/blob-report/
+e2e/.last-run.json
+
+# 离线 wheel 缓存（由服务器下载后传回，34MB，不入库）
+.wheels/
+
+# E2E 采集中间文件（jsonl 是 routes.json 的逐行原始流）
+e2e/reports/routes.jsonl
+
+# Playwright 登录态快照（含 __Host-sr_customer 会话 Cookie，等价于凭据，绝不入库）
+e2e/.auth/
+
+# e2e 真浏览器截图（体积大、可重跑生成；json 报告入库保留证据）
+e2e/reports/click/*.png
+e2e/reports/click2/*.png
+e2e/reports/click3/*.png
+e2e/reports/click-admin/*.png
+e2e/reports/scope-shell/*.png
+
+# 仓库根下的临时验收脚本与截图（本轮人工验收产物，可重跑生成）。
+# **只匹配根目录**：不加前导 `/` 会匹配任意层级，可能误伤 src 下正常的 tmp 模块
+/tmp_*.mjs
+/tmp_*.py
+/tmp_*.png
+/tmp_*.json
+/tmp_*/
+
+# 过程产物统一目录（WL-237）：截图、日志、一次性脚本一律放这里，禁止散在根目录。
+# 需要长期留档的证据走 archive/process-docs/，数据迁移工具走 ops/data-migrations/
+/tmp/
+# 根目录的穷举验收产物（按钮扫描截图 + 结果 json）
+/sweep-*
+/raw.json
+
+# 归档/交付物/文档三目录整体忽略（用户裁决）：均为过程产物，不入库。
+# 必须带前导 `/`：不加会匹配任意层级，曾误伤 backend/src/sparkrise/common/storage/ 代码包（WL-163）。
+# 上方 archive 的细粒度规则因此失效，保留不删作为历史痕迹。
+/archive/
+/deliverables/
+/docs/
+
+# 58-A protective patterns; target-only directory rules preserved
+.env.*
+!.env.example
+!production.env.example
+*.p12
+*.pfx
+archive/process-docs/remediation58-*.tar.gz
+
+# 59: approved local memory, E2E output and tool-cache exclusions (2026-12-14)
+/.workbuddy/
+/e2e/reports/
+/e2e/tmp_*
+.ruff_cache/
+.mypy_cache/
+
+# Reviewed test outputs only; keep test sources, fixtures and configuration (2026-12-14)
+/.coverage
+/.coverage.*
+/backend/.coverage.*
+/coverage/
+/backend/coverage/
+/htmlcov/
+/.nyc_output/
+/frontend/.nyc_output/
+/admin-frontend/.nyc_output/
+/e2e/.nyc_output/
+/e2e/ROUTES-REPORT.md
+
+# 用户裁决（2026-12-14）：整个 e2e/ 目录不入库、不提交远程。
+# 带前导 / 只匹配仓库根的 e2e/，避免误伤其它层级同名目录。
+# 上方针对 e2e 的细粒度规则因此冗余，保留作为历史痕迹不删。
+/e2e/
+
+# 用户裁决（2026-12-14，CHG-011）：整个 ops/ 目录不入库、不提交远程。
+# 该裁决覆盖 AGENTS.md「临时文件存放位置 WL-237」中原「ops/data-migrations 整套入库」要求。
+# 带前导 / 只匹配仓库根的 ops/，避免误伤其它层级同名目录。
+# 后果：仓库内不再保留迁移脚本/回滚脚本/备份，clone 后无回滚留痕，回滚只能靠本地文件。
+/ops/

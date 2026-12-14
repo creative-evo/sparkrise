@@ -1,0 +1,2014 @@
+{
+  "definition_level_fk": 185,
+  "physical_fk_instances": 223,
+  "expansion_errors": [],
+  "instances": [
+    {
+      "relation": "REL-005",
+      "owner": "account",
+      "child": "sparkrise.account_role_capability",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_role_capability_rel005"
+    },
+    {
+      "relation": "REL-006",
+      "owner": "account",
+      "child": "sparkrise.account_points_account",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_points_account_rel006"
+    },
+    {
+      "relation": "REL-007",
+      "owner": "account",
+      "child": "sparkrise.account_points_account",
+      "child_columns": "tenant_id, workspace_id",
+      "parent": "sparkrise.account_workspace",
+      "parent_columns": "tenant_id, workspace_id",
+      "constraint_name": "fk_account_points_account_rel007"
+    },
+    {
+      "relation": "REL-008",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_billing_record_rel008"
+    },
+    {
+      "relation": "REL-009",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "tenant_id, workspace_id",
+      "parent": "sparkrise.account_workspace",
+      "parent_columns": "tenant_id, workspace_id",
+      "constraint_name": "fk_account_billing_record_rel009"
+    },
+    {
+      "relation": "REL-011",
+      "owner": "account",
+      "child": "sparkrise.account_notification",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_notification_rel011"
+    },
+    {
+      "relation": "REL-012",
+      "owner": "account",
+      "child": "sparkrise.account_notification",
+      "child_columns": "tenant_id, workspace_id",
+      "parent": "sparkrise.account_workspace",
+      "parent_columns": "tenant_id, workspace_id",
+      "constraint_name": "fk_account_notification_rel012"
+    },
+    {
+      "relation": "REL-016",
+      "owner": "asset",
+      "child": "sparkrise.asset_category",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_category_rel016"
+    },
+    {
+      "relation": "REL-019",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_asset_rel019"
+    },
+    {
+      "relation": "REL-022",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_version",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_asset_version_rel022"
+    },
+    {
+      "relation": "REL-025",
+      "owner": "asset",
+      "child": "sparkrise.asset_parse_task",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_parse_task_rel025"
+    },
+    {
+      "relation": "REL-028",
+      "owner": "asset",
+      "child": "sparkrise.asset_stage_cache",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_stage_cache_rel028"
+    },
+    {
+      "relation": "REL-031",
+      "owner": "asset",
+      "child": "sparkrise.asset_chunk",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_chunk_rel031"
+    },
+    {
+      "relation": "REL-034",
+      "owner": "asset",
+      "child": "sparkrise.asset_knowledge",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_knowledge_rel034"
+    },
+    {
+      "relation": "REL-037",
+      "owner": "asset",
+      "child": "sparkrise.asset_avatar",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_avatar_rel037"
+    },
+    {
+      "relation": "REL-040",
+      "owner": "asset",
+      "child": "sparkrise.asset_artifact",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_artifact_rel040"
+    },
+    {
+      "relation": "REL-043",
+      "owner": "asset",
+      "child": "sparkrise.asset_custom_field_def",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_custom_field_def_rel043"
+    },
+    {
+      "relation": "REL-046",
+      "owner": "asset",
+      "child": "sparkrise.asset_custom_field_value",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_custom_field_value_rel046"
+    },
+    {
+      "relation": "REL-049",
+      "owner": "asset",
+      "child": "sparkrise.asset_migration_record",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_migration_record_rel049"
+    },
+    {
+      "relation": "REL-052",
+      "owner": "asset",
+      "child": "sparkrise.asset_export_file",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_export_file_rel052"
+    },
+    {
+      "relation": "REL-055",
+      "owner": "asset",
+      "child": "sparkrise.asset_export_record",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_export_record_rel055"
+    },
+    {
+      "relation": "REL-073",
+      "owner": "asset",
+      "child": "sparkrise.asset_ai_label_record",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_ai_label_record_rel073"
+    },
+    {
+      "relation": "REL-104",
+      "owner": "account",
+      "child": "sparkrise.account_workspace",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_workspace_rel104"
+    },
+    {
+      "relation": "REL-105",
+      "owner": "account",
+      "child": "sparkrise.account_membership",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_membership_rel105"
+    },
+    {
+      "relation": "REL-106",
+      "owner": "account",
+      "child": "sparkrise.account_membership_scope",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_membership_scope_rel106"
+    },
+    {
+      "relation": "REL-109",
+      "owner": "account",
+      "child": "sparkrise.account_points_reservation",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_points_reservation_rel109"
+    },
+    {
+      "relation": "REL-137",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_reference",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_asset_reference_rel137"
+    },
+    {
+      "relation": "REL-140",
+      "owner": "asset",
+      "child": "sparkrise.asset_object_manifest",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_object_manifest_rel140"
+    },
+    {
+      "relation": "REL-143",
+      "owner": "asset",
+      "child": "sparkrise.asset_index_version",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_index_version_rel143"
+    },
+    {
+      "relation": "REL-146",
+      "owner": "asset",
+      "child": "sparkrise.asset_index_sync_task",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_index_sync_task_rel146"
+    },
+    {
+      "relation": "REL-149",
+      "owner": "asset",
+      "child": "sparkrise.asset_model_access_policy",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_model_access_policy_rel149"
+    },
+    {
+      "relation": "REL-165",
+      "owner": "account",
+      "child": "sparkrise.account_security_audit",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_security_audit_rel165"
+    },
+    {
+      "relation": "REL-176",
+      "owner": "account",
+      "child": "sparkrise.account_membership",
+      "child_columns": "account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_membership_rel176"
+    },
+    {
+      "relation": "REL-177",
+      "owner": "account",
+      "child": "sparkrise.account_membership_scope",
+      "child_columns": "tenant_id, membership_id",
+      "parent": "sparkrise.account_membership",
+      "parent_columns": "tenant_id, membership_id",
+      "constraint_name": "fk_account_membership_scope_rel177"
+    },
+    {
+      "relation": "REL-178",
+      "owner": "account",
+      "child": "sparkrise.account_token_revocation",
+      "child_columns": "account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_token_revocation_rel178"
+    },
+    {
+      "relation": "REL-179",
+      "owner": "account",
+      "child": "sparkrise.account_notification",
+      "child_columns": "account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_notification_rel179"
+    },
+    {
+      "relation": "REL-180",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "actor_account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_billing_record_rel180"
+    },
+    {
+      "relation": "REL-181",
+      "owner": "account",
+      "child": "sparkrise.account_points_reservation",
+      "child_columns": "tenant_id, points_account_id",
+      "parent": "sparkrise.account_points_account",
+      "parent_columns": "tenant_id, points_account_id",
+      "constraint_name": "fk_account_points_reservation_rel181"
+    },
+    {
+      "relation": "REL-182",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "tenant_id, points_account_id",
+      "parent": "sparkrise.account_points_account",
+      "parent_columns": "tenant_id, points_account_id",
+      "constraint_name": "fk_account_billing_record_rel182"
+    },
+    {
+      "relation": "REL-183",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "tenant_id, reservation_id",
+      "parent": "sparkrise.account_points_reservation",
+      "parent_columns": "tenant_id, reservation_id",
+      "constraint_name": "fk_account_billing_record_rel183"
+    },
+    {
+      "relation": "REL-184",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "tenant_id, origin_bill_id",
+      "parent": "sparkrise.account_billing_record",
+      "parent_columns": "tenant_id, bill_id",
+      "constraint_name": "fk_account_billing_record_rel184"
+    },
+    {
+      "relation": "REL-185",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "pricing_policy_id",
+      "parent": "sparkrise.account_business_policy",
+      "parent_columns": "policy_id",
+      "constraint_name": "fk_account_billing_record_rel185"
+    },
+    {
+      "relation": "REL-187",
+      "owner": "asset",
+      "child": "sparkrise.asset_category",
+      "child_columns": "tenant_id, library_id, parent_id",
+      "parent": "sparkrise.asset_category",
+      "parent_columns": "tenant_id, library_id, category_id",
+      "constraint_name": "fk_asset_category_rel187"
+    },
+    {
+      "relation": "REL-188",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset",
+      "child_columns": "tenant_id, library_id, category_id",
+      "parent": "sparkrise.asset_category",
+      "parent_columns": "tenant_id, library_id, category_id",
+      "constraint_name": "fk_asset_asset_rel188"
+    },
+    {
+      "relation": "REL-190",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_version",
+      "child_columns": "tenant_id, library_id, asset_id",
+      "parent": "sparkrise.asset_asset",
+      "parent_columns": "tenant_id, library_id, asset_id",
+      "constraint_name": "fk_asset_asset_version_rel190"
+    },
+    {
+      "relation": "REL-191",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset",
+      "child_columns": "tenant_id, asset_id, current_version_id",
+      "parent": "sparkrise.asset_asset_version",
+      "parent_columns": "tenant_id, asset_id, version_id",
+      "constraint_name": "fk_asset_asset_rel191"
+    },
+    {
+      "relation": "REL-192",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_version",
+      "child_columns": "tenant_id, object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_asset_version_rel192"
+    },
+    {
+      "relation": "REL-193",
+      "owner": "asset",
+      "child": "sparkrise.asset_parse_task",
+      "child_columns": "tenant_id, library_id, asset_id",
+      "parent": "sparkrise.asset_asset",
+      "parent_columns": "tenant_id, library_id, asset_id",
+      "constraint_name": "fk_asset_parse_task_rel193"
+    },
+    {
+      "relation": "REL-194",
+      "owner": "asset",
+      "child": "sparkrise.asset_stage_cache",
+      "child_columns": "tenant_id, asset_uid, asset_version_id",
+      "parent": "sparkrise.asset_asset_version",
+      "parent_columns": "tenant_id, asset_id, version_id",
+      "constraint_name": "fk_asset_stage_cache_rel194"
+    },
+    {
+      "relation": "REL-195",
+      "owner": "asset",
+      "child": "sparkrise.asset_chunk",
+      "child_columns": "tenant_id, asset_uid, asset_version_id",
+      "parent": "sparkrise.asset_asset_version",
+      "parent_columns": "tenant_id, asset_id, version_id",
+      "constraint_name": "fk_asset_chunk_rel195"
+    },
+    {
+      "relation": "REL-196",
+      "owner": "asset",
+      "child": "sparkrise.asset_chunk",
+      "child_columns": "tenant_id, library_id, knowledge_id",
+      "parent": "sparkrise.asset_knowledge",
+      "parent_columns": "tenant_id, library_id, knowledge_id",
+      "constraint_name": "fk_asset_chunk_rel196"
+    },
+    {
+      "relation": "REL-197",
+      "owner": "asset",
+      "child": "sparkrise.asset_chunk",
+      "child_columns": "tenant_id, index_version_id",
+      "parent": "sparkrise.asset_index_version",
+      "parent_columns": "tenant_id, index_version_id",
+      "constraint_name": "fk_asset_chunk_rel197"
+    },
+    {
+      "relation": "REL-198",
+      "owner": "asset",
+      "child": "sparkrise.asset_knowledge",
+      "child_columns": "tenant_id, object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_knowledge_rel198"
+    },
+    {
+      "relation": "REL-199",
+      "owner": "asset",
+      "child": "sparkrise.asset_knowledge",
+      "child_columns": "tenant_id, license_evidence_object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_knowledge_rel199"
+    },
+    {
+      "relation": "REL-200",
+      "owner": "asset",
+      "child": "sparkrise.asset_avatar",
+      "child_columns": "tenant_id, license_evidence_object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_avatar_rel200"
+    },
+    {
+      "relation": "REL-201",
+      "owner": "asset",
+      "child": "sparkrise.asset_artifact",
+      "child_columns": "tenant_id, object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_artifact_rel201"
+    },
+    {
+      "relation": "REL-202",
+      "owner": "asset",
+      "child": "sparkrise.asset_artifact",
+      "child_columns": "tenant_id, cover_object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_artifact_rel202"
+    },
+    {
+      "relation": "REL-203",
+      "owner": "asset",
+      "child": "sparkrise.asset_export_file",
+      "child_columns": "tenant_id, object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_export_file_rel203"
+    },
+    {
+      "relation": "REL-204",
+      "owner": "asset",
+      "child": "sparkrise.asset_ai_label_record",
+      "child_columns": "tenant_id, evidence_object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_ai_label_record_rel204"
+    },
+    {
+      "relation": "REL-205",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_license",
+      "child_columns": "tenant_id, evidence_object_id",
+      "parent": "sparkrise.asset_object_manifest",
+      "parent_columns": "tenant_id, object_id",
+      "constraint_name": "fk_asset_asset_license_rel205"
+    },
+    {
+      "relation": "REL-209",
+      "owner": "asset",
+      "child": "sparkrise.asset_custom_field_value",
+      "child_columns": "tenant_id, library_id, field_id",
+      "parent": "sparkrise.asset_custom_field_def",
+      "parent_columns": "tenant_id, library_id, field_id",
+      "constraint_name": "fk_asset_custom_field_value_rel209"
+    },
+    {
+      "relation": "REL-210",
+      "owner": "asset",
+      "child": "sparkrise.asset_migration_record",
+      "child_columns": "tenant_id, from_library",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_migration_record_rel210"
+    },
+    {
+      "relation": "REL-211",
+      "owner": "asset",
+      "child": "sparkrise.asset_migration_record",
+      "child_columns": "tenant_id, to_library",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_migration_record_rel211"
+    },
+    {
+      "relation": "REL-212",
+      "owner": "asset",
+      "child": "sparkrise.asset_export_record",
+      "child_columns": "tenant_id, artifact_id",
+      "parent": "sparkrise.asset_artifact",
+      "parent_columns": "tenant_id, artifact_id",
+      "constraint_name": "fk_asset_export_record_rel212"
+    },
+    {
+      "relation": "REL-213",
+      "owner": "asset",
+      "child": "sparkrise.asset_export_record",
+      "child_columns": "tenant_id, export_file_id",
+      "parent": "sparkrise.asset_export_file",
+      "parent_columns": "tenant_id, export_file_id",
+      "constraint_name": "fk_asset_export_record_rel213"
+    },
+    {
+      "relation": "REL-214",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_license",
+      "child_columns": "tenant_id, workspace_id, asset_version_id",
+      "parent": "sparkrise.asset_asset_version",
+      "parent_columns": "tenant_id, workspace_id, version_id",
+      "constraint_name": "fk_asset_asset_license_rel214"
+    },
+    {
+      "relation": "REL-215",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_reference",
+      "child_columns": "tenant_id, source_version_id",
+      "parent": "sparkrise.asset_asset_version",
+      "parent_columns": "tenant_id, version_id",
+      "constraint_name": "fk_asset_asset_reference_rel215"
+    },
+    {
+      "relation": "REL-216",
+      "owner": "asset",
+      "child": "sparkrise.asset_index_sync_task",
+      "child_columns": "tenant_id, index_version_id",
+      "parent": "sparkrise.asset_index_version",
+      "parent_columns": "tenant_id, index_version_id",
+      "constraint_name": "fk_asset_index_sync_task_rel216"
+    },
+    {
+      "relation": "REL-217",
+      "owner": "plan",
+      "child": "sparkrise.plan_content_item",
+      "child_columns": "tenant_id, library_id, plan_id",
+      "parent": "sparkrise.plan_plan",
+      "parent_columns": "tenant_id, library_id, plan_id",
+      "constraint_name": "fk_plan_content_item_rel217"
+    },
+    {
+      "relation": "REL-218",
+      "owner": "plan",
+      "child": "sparkrise.plan_script_revision",
+      "child_columns": "tenant_id, library_id, content_id",
+      "parent": "sparkrise.plan_content_item",
+      "parent_columns": "tenant_id, library_id, content_id",
+      "constraint_name": "fk_plan_script_revision_rel218"
+    },
+    {
+      "relation": "REL-219",
+      "owner": "plan",
+      "child": "sparkrise.plan_content_item",
+      "child_columns": "tenant_id, content_id, current_script_revision_id",
+      "parent": "sparkrise.plan_script_revision",
+      "parent_columns": "tenant_id, content_id, script_revision_id",
+      "constraint_name": "fk_plan_content_item_rel219"
+    },
+    {
+      "relation": "REL-220",
+      "owner": "plan",
+      "child": "sparkrise.plan_content_item",
+      "child_columns": "tenant_id, content_id, confirmed_script_revision_id",
+      "parent": "sparkrise.plan_script_revision",
+      "parent_columns": "tenant_id, content_id, script_revision_id",
+      "constraint_name": "fk_plan_content_item_rel220"
+    },
+    {
+      "relation": "REL-221",
+      "owner": "production",
+      "child": "sparkrise.production_edit_version",
+      "child_columns": "tenant_id, library_id, task_id",
+      "parent": "sparkrise.production_generate_task",
+      "parent_columns": "tenant_id, library_id, task_id",
+      "constraint_name": "fk_production_edit_version_rel221"
+    },
+    {
+      "relation": "REL-222",
+      "owner": "production",
+      "child": "sparkrise.production_edit_version",
+      "child_columns": "tenant_id, task_id, parent_edit_id",
+      "parent": "sparkrise.production_edit_version",
+      "parent_columns": "tenant_id, task_id, edit_id",
+      "constraint_name": "fk_production_edit_version_rel222"
+    },
+    {
+      "relation": "REL-223",
+      "owner": "production",
+      "child": "sparkrise.production_regen_shot",
+      "child_columns": "tenant_id, edit_id",
+      "parent": "sparkrise.production_edit_version",
+      "parent_columns": "tenant_id, edit_id",
+      "constraint_name": "fk_production_regen_shot_rel223"
+    },
+    {
+      "relation": "REL-229",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_publish_task",
+      "child_columns": "tenant_id, library_id, platform_account_id",
+      "parent": "sparkrise.distribution_platform_account",
+      "parent_columns": "tenant_id, library_id, pa_id",
+      "constraint_name": "fk_distribution_publish_task_rel229"
+    },
+    {
+      "relation": "REL-232",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_publish_receipt",
+      "child_columns": "tenant_id, publish_id",
+      "parent": "sparkrise.distribution_publish_task",
+      "parent_columns": "tenant_id, publish_id",
+      "constraint_name": "fk_distribution_publish_receipt_rel232"
+    },
+    {
+      "relation": "REL-233",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_publish_receipt",
+      "child_columns": "tenant_id, provider_account_ref",
+      "parent": "sparkrise.distribution_platform_account",
+      "parent_columns": "tenant_id, pa_id",
+      "constraint_name": "fk_distribution_publish_receipt_rel233"
+    },
+    {
+      "relation": "REL-237",
+      "owner": "insight",
+      "child": "sparkrise.insight_import_row_error",
+      "child_columns": "tenant_id, import_id",
+      "parent": "sparkrise.insight_data_import",
+      "parent_columns": "tenant_id, import_id",
+      "constraint_name": "fk_insight_import_row_error_rel237"
+    },
+    {
+      "relation": "REL-238",
+      "owner": "insight",
+      "child": "sparkrise.insight_iteration_suggestion",
+      "child_columns": "tenant_id, report_id",
+      "parent": "sparkrise.insight_report",
+      "parent_columns": "tenant_id, report_id",
+      "constraint_name": "fk_insight_iteration_suggestion_rel238"
+    },
+    {
+      "relation": "REL-241",
+      "owner": "viral",
+      "child": "sparkrise.viral_viral_version",
+      "child_columns": "tenant_id, library_id, viral_id",
+      "parent": "sparkrise.viral_viral",
+      "parent_columns": "tenant_id, library_id, viral_id",
+      "constraint_name": "fk_viral_viral_version_rel241"
+    },
+    {
+      "relation": "REL-242",
+      "owner": "viral",
+      "child": "sparkrise.viral_viral",
+      "child_columns": "tenant_id, viral_id, current_version_id",
+      "parent": "sparkrise.viral_viral_version",
+      "parent_columns": "tenant_id, viral_id, version_id",
+      "constraint_name": "fk_viral_viral_rel242"
+    },
+    {
+      "relation": "REL-243",
+      "owner": "viral",
+      "child": "sparkrise.viral_viral_video",
+      "child_columns": "tenant_id, viral_id, version_id",
+      "parent": "sparkrise.viral_viral_version",
+      "parent_columns": "tenant_id, viral_id, version_id",
+      "constraint_name": "fk_viral_viral_video_rel243"
+    },
+    {
+      "relation": "REL-247",
+      "owner": "ai",
+      "child": "sparkrise.ai_model_version",
+      "child_columns": "provider_account_ref",
+      "parent": "sparkrise.ai_provider_account",
+      "parent_columns": "provider_account_id",
+      "constraint_name": "fk_ai_model_version_rel247"
+    },
+    {
+      "relation": "REL-248",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_call",
+      "child_columns": "model_version_id",
+      "parent": "sparkrise.ai_model_version",
+      "parent_columns": "model_version_id",
+      "constraint_name": "fk_ai_provider_call_rel248"
+    },
+    {
+      "relation": "REL-249",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_call",
+      "child_columns": "prompt_version_id",
+      "parent": "sparkrise.ai_prompt_version",
+      "parent_columns": "prompt_version_id",
+      "constraint_name": "fk_ai_provider_call_rel249"
+    },
+    {
+      "relation": "REL-250",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_call",
+      "child_columns": "provider_account_ref, provider_code",
+      "parent": "sparkrise.ai_provider_account",
+      "parent_columns": "provider_account_id, provider_code",
+      "constraint_name": "fk_ai_provider_call_rel250"
+    },
+    {
+      "relation": "REL-251",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_callback",
+      "child_columns": "tenant_id, call_id",
+      "parent": "sparkrise.ai_provider_call",
+      "parent_columns": "tenant_id, call_id",
+      "constraint_name": "fk_ai_provider_callback_rel251"
+    },
+    {
+      "relation": "REL-252",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_callback",
+      "child_columns": "provider_account_ref, provider_code",
+      "parent": "sparkrise.ai_provider_account",
+      "parent_columns": "provider_account_id, provider_code",
+      "constraint_name": "fk_ai_provider_callback_rel252"
+    },
+    {
+      "relation": "REL-253",
+      "owner": "ai",
+      "child": "sparkrise.ai_budget_reservation",
+      "child_columns": "tenant_id, budget_account_id, currency",
+      "parent": "sparkrise.ai_budget_account",
+      "parent_columns": "tenant_id, budget_account_id, currency",
+      "constraint_name": "fk_ai_budget_reservation_rel253"
+    },
+    {
+      "relation": "REL-254",
+      "owner": "ai",
+      "child": "sparkrise.ai_budget_reservation",
+      "child_columns": "tenant_id, call_id, currency",
+      "parent": "sparkrise.ai_provider_call",
+      "parent_columns": "tenant_id, call_id, currency",
+      "constraint_name": "fk_ai_budget_reservation_rel254"
+    },
+    {
+      "relation": "REL-256",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_cost_entry",
+      "child_columns": "tenant_id, call_id, currency",
+      "parent": "sparkrise.ai_provider_call",
+      "parent_columns": "tenant_id, call_id, currency",
+      "constraint_name": "fk_ai_provider_cost_entry_rel256"
+    },
+    {
+      "relation": "REL-257",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_cost_entry",
+      "child_columns": "tenant_id, budget_account_id, currency",
+      "parent": "sparkrise.ai_budget_account",
+      "parent_columns": "tenant_id, budget_account_id, currency",
+      "constraint_name": "fk_ai_provider_cost_entry_rel257"
+    },
+    {
+      "relation": "REL-258",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_cost_entry",
+      "child_columns": "tenant_id, budget_reservation_id",
+      "parent": "sparkrise.ai_budget_reservation",
+      "parent_columns": "tenant_id, budget_reservation_id",
+      "constraint_name": "fk_ai_provider_cost_entry_rel258"
+    },
+    {
+      "relation": "REL-259",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_cost_entry",
+      "child_columns": "provider_account_ref",
+      "parent": "sparkrise.ai_provider_account",
+      "parent_columns": "provider_account_id",
+      "constraint_name": "fk_ai_provider_cost_entry_rel259"
+    },
+    {
+      "relation": "REL-260",
+      "owner": "ai",
+      "child": "sparkrise.ai_provider_cost_entry",
+      "child_columns": "tenant_id, provider_callback_ref",
+      "parent": "sparkrise.ai_provider_callback",
+      "parent_columns": "tenant_id, callback_id",
+      "constraint_name": "fk_ai_provider_cost_entry_rel260"
+    },
+    {
+      "relation": "REL-283",
+      "owner": "asset",
+      "child": "sparkrise.asset_parse_task",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.asset_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_asset_parse_task_rel283"
+    },
+    {
+      "relation": "REL-284",
+      "owner": "asset",
+      "child": "sparkrise.asset_knowledge",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.asset_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_asset_knowledge_rel284"
+    },
+    {
+      "relation": "REL-285",
+      "owner": "asset",
+      "child": "sparkrise.asset_export_file",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.asset_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_asset_export_file_rel285"
+    },
+    {
+      "relation": "REL-286",
+      "owner": "plan",
+      "child": "sparkrise.plan_plan",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.plan_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_plan_plan_rel286"
+    },
+    {
+      "relation": "REL-287",
+      "owner": "production",
+      "child": "sparkrise.production_generate_task",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.production_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_production_generate_task_rel287"
+    },
+    {
+      "relation": "REL-288",
+      "owner": "production",
+      "child": "sparkrise.production_edit_version",
+      "child_columns": "tenant_id, render_run_id",
+      "parent": "sparkrise.production_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_production_edit_version_rel288"
+    },
+    {
+      "relation": "REL-289",
+      "owner": "production",
+      "child": "sparkrise.production_regen_shot",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.production_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_production_regen_shot_rel289"
+    },
+    {
+      "relation": "REL-290",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_publish_task",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.distribution_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_distribution_publish_task_rel290"
+    },
+    {
+      "relation": "REL-291",
+      "owner": "insight",
+      "child": "sparkrise.insight_data_import",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.insight_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_insight_data_import_rel291"
+    },
+    {
+      "relation": "REL-292",
+      "owner": "insight",
+      "child": "sparkrise.insight_sync_task",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.insight_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_insight_sync_task_rel292"
+    },
+    {
+      "relation": "REL-293",
+      "owner": "insight",
+      "child": "sparkrise.insight_report",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.insight_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_insight_report_rel293"
+    },
+    {
+      "relation": "REL-294",
+      "owner": "viral",
+      "child": "sparkrise.viral_viral",
+      "child_columns": "tenant_id, workflow_run_id",
+      "parent": "sparkrise.viral_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_viral_viral_rel294"
+    },
+    {
+      "relation": "REL-295",
+      "owner": "asset",
+      "child": "sparkrise.asset_workflow_step",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.asset_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_asset_workflow_step_rel295"
+    },
+    {
+      "relation": "REL-295",
+      "owner": "plan",
+      "child": "sparkrise.plan_workflow_step",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.plan_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_plan_workflow_step_rel295"
+    },
+    {
+      "relation": "REL-295",
+      "owner": "viral",
+      "child": "sparkrise.viral_workflow_step",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.viral_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_viral_workflow_step_rel295"
+    },
+    {
+      "relation": "REL-295",
+      "owner": "production",
+      "child": "sparkrise.production_workflow_step",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.production_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_production_workflow_step_rel295"
+    },
+    {
+      "relation": "REL-295",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_workflow_step",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.distribution_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_distribution_workflow_step_rel295"
+    },
+    {
+      "relation": "REL-295",
+      "owner": "insight",
+      "child": "sparkrise.insight_workflow_step",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.insight_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_insight_workflow_step_rel295"
+    },
+    {
+      "relation": "REL-295",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_workflow_step",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.conversation_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_conversation_workflow_step_rel295"
+    },
+    {
+      "relation": "REL-296",
+      "owner": "asset",
+      "child": "sparkrise.asset_workflow_attempt",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.asset_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_asset_workflow_attempt_rel296"
+    },
+    {
+      "relation": "REL-296",
+      "owner": "plan",
+      "child": "sparkrise.plan_workflow_attempt",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.plan_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_plan_workflow_attempt_rel296"
+    },
+    {
+      "relation": "REL-296",
+      "owner": "viral",
+      "child": "sparkrise.viral_workflow_attempt",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.viral_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_viral_workflow_attempt_rel296"
+    },
+    {
+      "relation": "REL-296",
+      "owner": "production",
+      "child": "sparkrise.production_workflow_attempt",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.production_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_production_workflow_attempt_rel296"
+    },
+    {
+      "relation": "REL-296",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_workflow_attempt",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.distribution_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_distribution_workflow_attempt_rel296"
+    },
+    {
+      "relation": "REL-296",
+      "owner": "insight",
+      "child": "sparkrise.insight_workflow_attempt",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.insight_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_insight_workflow_attempt_rel296"
+    },
+    {
+      "relation": "REL-296",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_workflow_attempt",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.conversation_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_conversation_workflow_attempt_rel296"
+    },
+    {
+      "relation": "REL-297",
+      "owner": "asset",
+      "child": "sparkrise.asset_workflow_event",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.asset_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_asset_workflow_event_rel297"
+    },
+    {
+      "relation": "REL-297",
+      "owner": "plan",
+      "child": "sparkrise.plan_workflow_event",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.plan_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_plan_workflow_event_rel297"
+    },
+    {
+      "relation": "REL-297",
+      "owner": "viral",
+      "child": "sparkrise.viral_workflow_event",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.viral_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_viral_workflow_event_rel297"
+    },
+    {
+      "relation": "REL-297",
+      "owner": "production",
+      "child": "sparkrise.production_workflow_event",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.production_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_production_workflow_event_rel297"
+    },
+    {
+      "relation": "REL-297",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_workflow_event",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.distribution_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_distribution_workflow_event_rel297"
+    },
+    {
+      "relation": "REL-297",
+      "owner": "insight",
+      "child": "sparkrise.insight_workflow_event",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.insight_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_insight_workflow_event_rel297"
+    },
+    {
+      "relation": "REL-297",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_workflow_event",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.conversation_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_conversation_workflow_event_rel297"
+    },
+    {
+      "relation": "REL-298",
+      "owner": "asset",
+      "child": "sparkrise.asset_workflow_approval",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.asset_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_asset_workflow_approval_rel298"
+    },
+    {
+      "relation": "REL-298",
+      "owner": "plan",
+      "child": "sparkrise.plan_workflow_approval",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.plan_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_plan_workflow_approval_rel298"
+    },
+    {
+      "relation": "REL-298",
+      "owner": "viral",
+      "child": "sparkrise.viral_workflow_approval",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.viral_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_viral_workflow_approval_rel298"
+    },
+    {
+      "relation": "REL-298",
+      "owner": "production",
+      "child": "sparkrise.production_workflow_approval",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.production_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_production_workflow_approval_rel298"
+    },
+    {
+      "relation": "REL-298",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_workflow_approval",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.distribution_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_distribution_workflow_approval_rel298"
+    },
+    {
+      "relation": "REL-298",
+      "owner": "insight",
+      "child": "sparkrise.insight_workflow_approval",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.insight_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_insight_workflow_approval_rel298"
+    },
+    {
+      "relation": "REL-298",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_workflow_approval",
+      "child_columns": "tenant_id, run_id",
+      "parent": "sparkrise.conversation_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_conversation_workflow_approval_rel298"
+    },
+    {
+      "relation": "REL-299",
+      "owner": "asset",
+      "child": "sparkrise.asset_audit_record",
+      "child_columns": "tenant_id, workflow_run_ref",
+      "parent": "sparkrise.asset_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_asset_audit_record_rel299"
+    },
+    {
+      "relation": "REL-299",
+      "owner": "plan",
+      "child": "sparkrise.plan_audit_record",
+      "child_columns": "tenant_id, workflow_run_ref",
+      "parent": "sparkrise.plan_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_plan_audit_record_rel299"
+    },
+    {
+      "relation": "REL-299",
+      "owner": "viral",
+      "child": "sparkrise.viral_audit_record",
+      "child_columns": "tenant_id, workflow_run_ref",
+      "parent": "sparkrise.viral_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_viral_audit_record_rel299"
+    },
+    {
+      "relation": "REL-299",
+      "owner": "production",
+      "child": "sparkrise.production_audit_record",
+      "child_columns": "tenant_id, workflow_run_ref",
+      "parent": "sparkrise.production_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_production_audit_record_rel299"
+    },
+    {
+      "relation": "REL-299",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_audit_record",
+      "child_columns": "tenant_id, workflow_run_ref",
+      "parent": "sparkrise.distribution_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_distribution_audit_record_rel299"
+    },
+    {
+      "relation": "REL-299",
+      "owner": "insight",
+      "child": "sparkrise.insight_audit_record",
+      "child_columns": "tenant_id, workflow_run_ref",
+      "parent": "sparkrise.insight_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_insight_audit_record_rel299"
+    },
+    {
+      "relation": "REL-299",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_audit_record",
+      "child_columns": "tenant_id, workflow_run_ref",
+      "parent": "sparkrise.conversation_workflow_run",
+      "parent_columns": "tenant_id, run_id",
+      "constraint_name": "fk_conversation_audit_record_rel299"
+    },
+    {
+      "relation": "REL-300",
+      "owner": "production",
+      "child": "sparkrise.production_generate_task",
+      "child_columns": "tenant_id, approval_ref",
+      "parent": "sparkrise.production_workflow_approval",
+      "parent_columns": "tenant_id, approval_id",
+      "constraint_name": "fk_production_generate_task_rel300"
+    },
+    {
+      "relation": "REL-301",
+      "owner": "asset",
+      "child": "sparkrise.asset_parse_task",
+      "child_columns": "tenant_id, asset_id, asset_version_id",
+      "parent": "sparkrise.asset_asset_version",
+      "parent_columns": "tenant_id, asset_id, version_id",
+      "constraint_name": "fk_asset_parse_task_rel301"
+    },
+    {
+      "relation": "REL-303",
+      "owner": "asset",
+      "child": "sparkrise.asset_hierarchy_schema",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_hierarchy_schema_rel303"
+    },
+    {
+      "relation": "REL-304",
+      "owner": "asset",
+      "child": "sparkrise.asset_business_hierarchy",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_business_hierarchy_rel304"
+    },
+    {
+      "relation": "REL-305",
+      "owner": "asset",
+      "child": "sparkrise.asset_business_node",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_business_node_rel305"
+    },
+    {
+      "relation": "REL-306",
+      "owner": "asset",
+      "child": "sparkrise.asset_business_node_closure",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_business_node_closure_rel306"
+    },
+    {
+      "relation": "REL-307",
+      "owner": "asset",
+      "child": "sparkrise.asset_hierarchy_change",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_hierarchy_change_rel307"
+    },
+    {
+      "relation": "REL-308",
+      "owner": "asset",
+      "child": "sparkrise.asset_company_profile",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_company_profile_rel308"
+    },
+    {
+      "relation": "REL-309",
+      "owner": "asset",
+      "child": "sparkrise.asset_product_profile",
+      "child_columns": "tenant_id, library_id",
+      "parent": "sparkrise.asset_library",
+      "parent_columns": "tenant_id, library_id",
+      "constraint_name": "fk_asset_product_profile_rel309"
+    },
+    {
+      "relation": "REL-310",
+      "owner": "asset",
+      "child": "sparkrise.asset_business_hierarchy",
+      "child_columns": "tenant_id, library_id, active_schema_id",
+      "parent": "sparkrise.asset_hierarchy_schema",
+      "parent_columns": "tenant_id, library_id, schema_id",
+      "constraint_name": "fk_asset_business_hierarchy_rel310"
+    },
+    {
+      "relation": "REL-311",
+      "owner": "asset",
+      "child": "sparkrise.asset_business_node",
+      "child_columns": "tenant_id, library_id, parent_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_business_node_rel311"
+    },
+    {
+      "relation": "REL-312",
+      "owner": "asset",
+      "child": "sparkrise.asset_business_node_closure",
+      "child_columns": "tenant_id, library_id, ancestor_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_business_node_closure_rel312"
+    },
+    {
+      "relation": "REL-313",
+      "owner": "asset",
+      "child": "sparkrise.asset_business_node_closure",
+      "child_columns": "tenant_id, library_id, descendant_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_business_node_closure_rel313"
+    },
+    {
+      "relation": "REL-314",
+      "owner": "asset",
+      "child": "sparkrise.asset_hierarchy_change",
+      "child_columns": "tenant_id, library_id, before_schema_id",
+      "parent": "sparkrise.asset_hierarchy_schema",
+      "parent_columns": "tenant_id, library_id, schema_id",
+      "constraint_name": "fk_asset_hierarchy_change_rel314"
+    },
+    {
+      "relation": "REL-315",
+      "owner": "asset",
+      "child": "sparkrise.asset_hierarchy_change",
+      "child_columns": "tenant_id, library_id, after_schema_id",
+      "parent": "sparkrise.asset_hierarchy_schema",
+      "parent_columns": "tenant_id, library_id, schema_id",
+      "constraint_name": "fk_asset_hierarchy_change_rel315"
+    },
+    {
+      "relation": "REL-316",
+      "owner": "asset",
+      "child": "sparkrise.asset_hierarchy_change",
+      "child_columns": "tenant_id, library_id, target_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_hierarchy_change_rel316"
+    },
+    {
+      "relation": "REL-317",
+      "owner": "asset",
+      "child": "sparkrise.asset_hierarchy_change",
+      "child_columns": "tenant_id, library_id, inverse_of_change_id",
+      "parent": "sparkrise.asset_hierarchy_change",
+      "parent_columns": "tenant_id, library_id, change_id",
+      "constraint_name": "fk_asset_hierarchy_change_rel317"
+    },
+    {
+      "relation": "REL-318",
+      "owner": "asset",
+      "child": "sparkrise.asset_company_profile",
+      "child_columns": "tenant_id, library_id, node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_company_profile_rel318"
+    },
+    {
+      "relation": "REL-319",
+      "owner": "asset",
+      "child": "sparkrise.asset_product_profile",
+      "child_columns": "tenant_id, library_id, node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_product_profile_rel319"
+    },
+    {
+      "relation": "REL-320",
+      "owner": "asset",
+      "child": "sparkrise.asset_brand_profile",
+      "child_columns": "tenant_id, library_id, brand_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_brand_profile_rel320"
+    },
+    {
+      "relation": "REL-323",
+      "owner": "asset",
+      "child": "sparkrise.asset_category",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_category_rel323"
+    },
+    {
+      "relation": "REL-324",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_asset_rel324"
+    },
+    {
+      "relation": "REL-325",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_version",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_asset_version_rel325"
+    },
+    {
+      "relation": "REL-326",
+      "owner": "asset",
+      "child": "sparkrise.asset_parse_task",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_parse_task_rel326"
+    },
+    {
+      "relation": "REL-327",
+      "owner": "asset",
+      "child": "sparkrise.asset_stage_cache",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_stage_cache_rel327"
+    },
+    {
+      "relation": "REL-328",
+      "owner": "asset",
+      "child": "sparkrise.asset_chunk",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_chunk_rel328"
+    },
+    {
+      "relation": "REL-329",
+      "owner": "asset",
+      "child": "sparkrise.asset_knowledge",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_knowledge_rel329"
+    },
+    {
+      "relation": "REL-330",
+      "owner": "asset",
+      "child": "sparkrise.asset_avatar",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_avatar_rel330"
+    },
+    {
+      "relation": "REL-331",
+      "owner": "asset",
+      "child": "sparkrise.asset_artifact",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_artifact_rel331"
+    },
+    {
+      "relation": "REL-332",
+      "owner": "asset",
+      "child": "sparkrise.asset_custom_field_def",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_custom_field_def_rel332"
+    },
+    {
+      "relation": "REL-333",
+      "owner": "asset",
+      "child": "sparkrise.asset_custom_field_value",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_custom_field_value_rel333"
+    },
+    {
+      "relation": "REL-334",
+      "owner": "asset",
+      "child": "sparkrise.asset_migration_record",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_migration_record_rel334"
+    },
+    {
+      "relation": "REL-335",
+      "owner": "asset",
+      "child": "sparkrise.asset_export_file",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_export_file_rel335"
+    },
+    {
+      "relation": "REL-336",
+      "owner": "asset",
+      "child": "sparkrise.asset_export_record",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_export_record_rel336"
+    },
+    {
+      "relation": "REL-342",
+      "owner": "asset",
+      "child": "sparkrise.asset_ai_label_record",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_ai_label_record_rel342"
+    },
+    {
+      "relation": "REL-360",
+      "owner": "asset",
+      "child": "sparkrise.asset_asset_reference",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_asset_reference_rel360"
+    },
+    {
+      "relation": "REL-361",
+      "owner": "asset",
+      "child": "sparkrise.asset_object_manifest",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_object_manifest_rel361"
+    },
+    {
+      "relation": "REL-362",
+      "owner": "asset",
+      "child": "sparkrise.asset_index_version",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_index_version_rel362"
+    },
+    {
+      "relation": "REL-363",
+      "owner": "asset",
+      "child": "sparkrise.asset_index_sync_task",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_index_sync_task_rel363"
+    },
+    {
+      "relation": "REL-364",
+      "owner": "asset",
+      "child": "sparkrise.asset_model_access_policy",
+      "child_columns": "tenant_id, library_id, business_node_id",
+      "parent": "sparkrise.asset_business_node",
+      "parent_columns": "tenant_id, library_id, node_id",
+      "constraint_name": "fk_asset_model_access_policy_rel364"
+    },
+    {
+      "relation": "REL-372",
+      "owner": "account",
+      "child": "sparkrise.account_platform_operator",
+      "child_columns": "linked_account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_platform_operator_rel372"
+    },
+    {
+      "relation": "REL-373",
+      "owner": "account",
+      "child": "sparkrise.account_admin_operation",
+      "child_columns": "requester_operator_id",
+      "parent": "sparkrise.account_platform_operator",
+      "parent_columns": "operator_id",
+      "constraint_name": "fk_account_admin_operation_rel373"
+    },
+    {
+      "relation": "REL-374",
+      "owner": "account",
+      "child": "sparkrise.account_admin_operation",
+      "child_columns": "approver_operator_id",
+      "parent": "sparkrise.account_platform_operator",
+      "parent_columns": "operator_id",
+      "constraint_name": "fk_account_admin_operation_rel374"
+    },
+    {
+      "relation": "REL-376",
+      "owner": "account",
+      "child": "sparkrise.account_customer_invitation",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_customer_invitation_rel376"
+    },
+    {
+      "relation": "REL-377",
+      "owner": "account",
+      "child": "sparkrise.account_customer_invitation",
+      "child_columns": "invitee_account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_customer_invitation_rel377"
+    },
+    {
+      "relation": "REL-378",
+      "owner": "account",
+      "child": "sparkrise.account_customer_invitation",
+      "child_columns": "created_by_account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_customer_invitation_rel378"
+    },
+    {
+      "relation": "REL-379",
+      "owner": "account",
+      "child": "sparkrise.account_customer_invitation",
+      "child_columns": "accepted_account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_customer_invitation_rel379"
+    },
+    {
+      "relation": "REL-380",
+      "owner": "account",
+      "child": "sparkrise.account_customer_invitation",
+      "child_columns": "created_by_operator_id",
+      "parent": "sparkrise.account_platform_operator",
+      "parent_columns": "operator_id",
+      "constraint_name": "fk_account_customer_invitation_rel380"
+    },
+    {
+      "relation": "REL-381",
+      "owner": "account",
+      "child": "sparkrise.account_customer_invitation",
+      "child_columns": "tenant_id, accepted_membership_id",
+      "parent": "sparkrise.account_membership",
+      "parent_columns": "tenant_id, membership_id",
+      "constraint_name": "fk_account_customer_invitation_rel381"
+    },
+    {
+      "relation": "REL-382",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "admin_operation_id",
+      "parent": "sparkrise.account_admin_operation",
+      "parent_columns": "operation_id",
+      "constraint_name": "fk_account_billing_record_rel382"
+    },
+    {
+      "relation": "REL-383",
+      "owner": "account",
+      "child": "sparkrise.account_billing_record",
+      "child_columns": "actor_operator_id",
+      "parent": "sparkrise.account_platform_operator",
+      "parent_columns": "operator_id",
+      "constraint_name": "fk_account_billing_record_rel383"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "account",
+      "child": "sparkrise.account_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.account_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_account_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "asset",
+      "child": "sparkrise.asset_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.asset_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_asset_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "plan",
+      "child": "sparkrise.plan_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.plan_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_plan_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "production",
+      "child": "sparkrise.production_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.production_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_production_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.distribution_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_distribution_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "insight",
+      "child": "sparkrise.insight_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.insight_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_insight_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "viral",
+      "child": "sparkrise.viral_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.viral_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_viral_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "ai",
+      "child": "sparkrise.ai_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.ai_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_ai_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-394",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_configuration_binding",
+      "child_columns": "owner_code, config_key, scope_key, active_version_id",
+      "parent": "sparkrise.conversation_configuration_version",
+      "parent_columns": "owner_code, config_key, scope_key, config_version_id",
+      "constraint_name": "fk_conversation_configuration_binding_rel394"
+    },
+    {
+      "relation": "REL-408",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_conversation_turn",
+      "child_columns": "tenant_id, owner_account_id, conversation_id",
+      "parent": "sparkrise.conversation_conversation",
+      "parent_columns": "tenant_id, owner_account_id, conversation_id",
+      "constraint_name": "fk_conversation_conversation_turn_rel408"
+    },
+    {
+      "relation": "REL-409",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_conversation_message",
+      "child_columns": "tenant_id, owner_account_id, conversation_id",
+      "parent": "sparkrise.conversation_conversation",
+      "parent_columns": "tenant_id, owner_account_id, conversation_id",
+      "constraint_name": "fk_conversation_conversation_message_rel409"
+    },
+    {
+      "relation": "REL-410",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_conversation_message",
+      "child_columns": "tenant_id, owner_account_id, conversation_id, turn_id",
+      "parent": "sparkrise.conversation_conversation_turn",
+      "parent_columns": "tenant_id, owner_account_id, conversation_id, turn_id",
+      "constraint_name": "fk_conversation_conversation_message_rel410"
+    },
+    {
+      "relation": "REL-413",
+      "owner": "conversation",
+      "child": "sparkrise.conversation_conversation_turn",
+      "child_columns": "tenant_id, owner_account_id, conversation_id, run_id",
+      "parent": "sparkrise.conversation_workflow_run",
+      "parent_columns": "tenant_id, private_account_id, conversation_id, run_id",
+      "constraint_name": "fk_conversation_conversation_turn_rel413"
+    },
+    {
+      "relation": "REL-416",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "tenant_id",
+      "parent": "sparkrise.account_tenant",
+      "parent_columns": "tenant_id",
+      "constraint_name": "fk_account_recharge_order_rel416"
+    },
+    {
+      "relation": "REL-417",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "tenant_id, points_account_id",
+      "parent": "sparkrise.account_points_account",
+      "parent_columns": "tenant_id, points_account_id",
+      "constraint_name": "fk_account_recharge_order_rel417"
+    },
+    {
+      "relation": "REL-418",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "buyer_account_id",
+      "parent": "sparkrise.account_account",
+      "parent_columns": "account_id",
+      "constraint_name": "fk_account_recharge_order_rel418"
+    },
+    {
+      "relation": "REL-419",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "pricing_policy_id",
+      "parent": "sparkrise.account_business_policy",
+      "parent_columns": "policy_id",
+      "constraint_name": "fk_account_recharge_order_rel419"
+    },
+    {
+      "relation": "REL-420",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "tenant_id, receipt_entry_id",
+      "parent": "sparkrise.account_cash_entry",
+      "parent_columns": "tenant_id, entry_id",
+      "constraint_name": "fk_account_recharge_order_rel420"
+    },
+    {
+      "relation": "REL-421",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "tenant_id, refund_source_entry_id",
+      "parent": "sparkrise.account_cash_entry",
+      "parent_columns": "tenant_id, entry_id",
+      "constraint_name": "fk_account_recharge_order_rel421"
+    },
+    {
+      "relation": "REL-422",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "tenant_id, refund_entry_id",
+      "parent": "sparkrise.account_cash_entry",
+      "parent_columns": "tenant_id, entry_id",
+      "constraint_name": "fk_account_recharge_order_rel422"
+    },
+    {
+      "relation": "REL-423",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "tenant_id, refund_reservation_id",
+      "parent": "sparkrise.account_points_reservation",
+      "parent_columns": "tenant_id, reservation_id",
+      "constraint_name": "fk_account_recharge_order_rel423"
+    },
+    {
+      "relation": "REL-424",
+      "owner": "account",
+      "child": "sparkrise.account_recharge_order",
+      "child_columns": "refund_operation_id",
+      "parent": "sparkrise.account_admin_operation",
+      "parent_columns": "operation_id",
+      "constraint_name": "fk_account_recharge_order_rel424"
+    },
+    {
+      "relation": "REL-425",
+      "owner": "account",
+      "child": "sparkrise.account_cash_entry",
+      "child_columns": "tenant_id, order_id",
+      "parent": "sparkrise.account_recharge_order",
+      "parent_columns": "tenant_id, order_id",
+      "constraint_name": "fk_account_cash_entry_rel425"
+    },
+    {
+      "relation": "REL-426",
+      "owner": "account",
+      "child": "sparkrise.account_cash_entry",
+      "child_columns": "admin_operation_id",
+      "parent": "sparkrise.account_admin_operation",
+      "parent_columns": "operation_id",
+      "constraint_name": "fk_account_cash_entry_rel426"
+    },
+    {
+      "relation": "REL-427",
+      "owner": "account",
+      "child": "sparkrise.account_cash_entry",
+      "child_columns": "actor_operator_id",
+      "parent": "sparkrise.account_platform_operator",
+      "parent_columns": "operator_id",
+      "constraint_name": "fk_account_cash_entry_rel427"
+    },
+    {
+      "relation": "REL-428",
+      "owner": "account",
+      "child": "sparkrise.account_cash_entry",
+      "child_columns": "approver_operator_id",
+      "parent": "sparkrise.account_platform_operator",
+      "parent_columns": "operator_id",
+      "constraint_name": "fk_account_cash_entry_rel428"
+    },
+    {
+      "relation": "REL-429",
+      "owner": "account",
+      "child": "sparkrise.account_cash_entry",
+      "child_columns": "tenant_id, origin_entry_id",
+      "parent": "sparkrise.account_cash_entry",
+      "parent_columns": "tenant_id, entry_id",
+      "constraint_name": "fk_account_cash_entry_rel429"
+    },
+    {
+      "relation": "REL-430",
+      "owner": "account",
+      "child": "sparkrise.account_cash_entry",
+      "child_columns": "tenant_id, billing_record_id",
+      "parent": "sparkrise.account_billing_record",
+      "parent_columns": "tenant_id, bill_id",
+      "constraint_name": "fk_account_cash_entry_rel430"
+    },
+    {
+      "relation": "REL-431",
+      "owner": "distribution",
+      "child": "sparkrise.distribution_credential_version",
+      "child_columns": "tenant_id, pa_id",
+      "parent": "sparkrise.distribution_platform_account",
+      "parent_columns": "tenant_id, pa_id",
+      "constraint_name": "fk_distribution_credential_version_rel431"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "//": "构建脚本专用配置：Node 环境、无 DOM 类型（主 tsconfig 已含 vite.config.ts）。",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["vite.config.ts", "vitest.config.ts"]
+}

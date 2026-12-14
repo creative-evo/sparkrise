@@ -1,0 +1,90 @@
+# SparkRise v2 · Redis 目标两实例（cache / work）
+#
+# 依据：docs/DEPLOYMENT-GUIDE.md §16（WL-102 四→二实施合同）
+#       43 §4.1 / §4.3
+#
+# 【独立 project】必须与旧 infra 分属不同 project，
+#   否则会重复起 MySQL/Nacos/Qdrant/对象等现有服务，并冲突 container_name。
+#   启动命令：
+#     docker compose -p sr-target -f compose.redis-target.yml up -d
+#
+# 【旧四实例】redis-cache/broker/streams/graph 保持运行，
+#   待本目标验证通过后按 §16.4 维护窗停用、卷离线取证（不改不删）。
+#
+# 【参数依据】§16.2：
+#   cache 256MiB maxmemory / 640MiB cgroup / noeviction / AOF off
+#   work  512MiB maxmemory / 1280MiB cgroup / noeviction / AOF on everysec
+
+name: sr-target
+
+services:
+  # ---------- redis-cache：会话/CSRF/nonce、受控限流、可重建显示缓存 ----------
+  redis-cache:
+    image: redis:8-alpine
+    container_name: sr-target-redis-cache
+    restart: unless-stopped
+    command: >
+      redis-server
+      --maxmemory 256mb
+      --maxmemory-policy noeviction
+      --appendonly no
+      --save ""
+      --requirepass ${REDIS_CACHE_PASSWORD:?REDIS_CACHE_PASSWORD required}
+      --maxclients 1000
+    ports:
+      - "127.0.0.1:6390:6379"
+    volumes:
+      # 新卷，不复用旧 redis-cache-data（§16.3 明确不得导入旧 session）
+      - redis-target-cache-data:/data
+    environment:
+      REDIS_CACHE_PASSWORD: ${REDIS_CACHE_PASSWORD:?REDIS_CACHE_PASSWORD required}
+    mem_limit: 640m
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_CACHE_PASSWORD --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - default
+
+  # ---------- redis-work：Celery 队列、Kombu unacked/绑定 ----------
+  redis-work:
+    image: redis:8-alpine
+    container_name: sr-target-redis-work
+    restart: unless-stopped
+    command: >
+      redis-server
+      --maxmemory 512mb
+      --maxmemory-policy noeviction
+      --appendonly yes
+      --appendfsync everysec
+      --requirepass ${REDIS_WORK_PASSWORD:?REDIS_WORK_PASSWORD required}
+      --maxclients 2000
+    ports:
+      - "127.0.0.1:6391:6379"
+    volumes:
+      - redis-target-work-data:/data
+    environment:
+      REDIS_WORK_PASSWORD: ${REDIS_WORK_PASSWORD:?REDIS_WORK_PASSWORD required}
+    mem_limit: 1280m
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_WORK_PASSWORD --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    networks:
+      - default
+
+volumes:
+  redis-target-cache-data:
+    name: sr-target-redis-cache-data
+  redis-target-work-data:
+    name: sr-target-redis-work-data
+
+# Explicit shared network for isolated single-host validation only.
+networks:
+  default:
+    name: ${SR_APP_NETWORK:?explicit shared network required}
+    external: true

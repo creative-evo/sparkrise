@@ -1,0 +1,345 @@
+"""运行配置加载（唯一入口）。
+
+依据：
+- `docs/DEPLOYMENT-GUIDE.md` §12.1：Secret（DSN/口令/Token）来自只读挂载或本地 .env，
+  **不进 Nacos、不进镜像、不进 Git**；Nacos 只存非敏感运行参数与 SecretRef
+- `docs/DEPLOYMENT-GUIDE.md` §12.2：Nacos 不可用时 **fail-closed**（无有效快照拒绝业务）
+- `31` §22：RuntimeConfigReleaseV1 的 schema / hash / 签名 / 环境绑定
+- `24` §15.1：8 应用服务的 DB 池上限（web 4 / control 2 / 每 worker 子 2 / 父 0）
+- `24` §22：Celery ``global_keyprefix`` 固定 ``sr:celery:v1:{environment}:``
+
+设计原则：
+1. **单一来源**：所有环境变量经本模块解析，业务代码不直接读 ``os.environ``
+2. **启动即校验**：缺失必填项直接 fail-closed，不等到首次请求才炸
+3. **Secret 与配置分离**：本模块只管「从哪读」，不管「密钥怎么加密」
+4. **不打印敏感值**：``__repr__`` 与日志脱敏
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Environment(StrEnum):
+    """环境标识（`24` §22：``global_keyprefix`` 的 environment 只允许这三值）。"""
+
+    DEV = "dev"
+    STAGING = "staging"
+    PRODUCTION = "production"
+
+
+class Workload(StrEnum):
+    """8 个应用服务（`24` §15.1 + `31` §612 ObservationV3 的 workload 枚举）。"""
+
+    WEB = "web"
+    CONTROL = "control"
+    WORKER_INTERACTIVE_COORDINATOR = "worker-interactive-coordinator"
+    WORKER_INTERACTIVE_PROVIDER = "worker-interactive-provider"
+    WORKER_BATCH_COORDINATOR = "worker-batch-coordinator"
+    WORKER_BATCH_PROVIDER = "worker-batch-provider"
+    WORKER_MEDIA = "worker-media"
+    WORKER_INTEGRATION = "worker-integration"
+
+
+#: 每个 workload 的应用 DB 池上限（`24` §15.1）。
+#: worker 的值指**子进程**池；父进程恒为 0（父不创建 Engine/Session）。
+DB_POOL_BY_WORKLOAD: dict[Workload, int] = {
+    Workload.WEB: 4,
+    Workload.CONTROL: 2,
+    Workload.WORKER_INTERACTIVE_COORDINATOR: 2,
+    Workload.WORKER_INTERACTIVE_PROVIDER: 2,
+    Workload.WORKER_BATCH_COORDINATOR: 2,
+    Workload.WORKER_BATCH_PROVIDER: 2,
+    Workload.WORKER_MEDIA: 2,
+    Workload.WORKER_INTEGRATION: 2,
+}
+
+
+class Settings(BaseSettings):
+    """全部运行配置。字段名即环境变量名（``SPARKRISE_`` 前缀）。"""
+
+    model_config = SettingsConfigDict(
+        env_prefix="SPARKRISE_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="forbid",  # 未知变量直接报错，防拼写错误导致静默走默认值
+        case_sensitive=False,
+    )
+
+    # ---- 1. 运行环境 ----
+    environment: Environment = Environment.DEV
+    release_id: str = Field(min_length=1, max_length=64)
+    application: str = "sparkrise"
+
+    # ---- 2. MySQL ----
+    db_host: str = "127.0.0.1"
+    db_port: int = Field(default=3306, ge=1, le=65535)
+    db_name: str = "sparkrise"
+    db_user: str = Field(min_length=1)
+    db_password: SecretStr
+    db_pool_size: int = Field(default=4, ge=1, le=32)
+    db_max_overflow: int = Field(default=0, ge=0, le=0)  # 24 §15.1：overflow 恒 0
+    db_pool_timeout: int = Field(default=10, ge=1, le=60)
+    db_pool_recycle: int = Field(default=1800, ge=60)
+
+    # ---- 3. Redis ----
+    redis_cache_host: str = "127.0.0.1"
+    redis_cache_port: int = Field(default=6390, ge=1, le=65535)
+    redis_cache_password: SecretStr
+
+    redis_work_host: str = "127.0.0.1"
+    redis_work_port: int = Field(default=6391, ge=1, le=65535)
+    redis_work_password: SecretStr
+
+    celery_global_keyprefix: str = ""
+
+    # ---- 4. Nacos ----
+    nacos_server: str = "127.0.0.1:8848"
+    nacos_namespace: str = "sparkrise-dev"
+    nacos_group: str = "DEFAULT_GROUP"
+    nacos_data_id: str = "sparkrise-runtime.v1"
+    nacos_username: str = ""
+    nacos_password: SecretStr = SecretStr("")
+    nacos_failure_mode: Literal["fail_closed", "lkg_only"] = "fail_closed"
+
+    # ---- 5. Qdrant ----
+    qdrant_host: str = "127.0.0.1"
+    qdrant_port: int = Field(default=6333, ge=1, le=65535)
+    qdrant_api_key: SecretStr = SecretStr("")
+
+    # ---- 6. 对象存储 ----
+    object_endpoint: str = "http://127.0.0.1:9000"
+    object_access_key: str = ""
+    object_secret_key: SecretStr = SecretStr("")
+    object_region: str = "us-east-1"
+    object_bucket_asset: str = "sparkrise-assets"
+    object_bucket_artifact: str = "sparkrise-artifacts"
+    object_bucket_public: str = "sparkrise-public"
+
+    # ---- 7. Secret / Key 挂载 ----
+    secret_root: str = ""
+    key_root: str = ""
+
+    # ---- 8. 日志与追踪 ----
+    workload: Workload = Workload.WEB
+    owner: str = "runtime"
+    instance_id: str = "local-1"
+
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_format: Literal["json", "console"] = "json"
+    log_max_bytes: int = Field(default=4096, ge=512, le=65536)
+    log_queue_size: int = Field(default=256, ge=16, le=4096)
+    log_file_size: int = Field(default=20 * 1024 * 1024, ge=1024 * 1024)
+    log_backup_count: int = Field(default=3, ge=1, le=10)
+    trace_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+
+    # ---- 9. HTTP ----
+    http_host: str = "0.0.0.0"
+    http_port: int = Field(default=8000, ge=1, le=65535)
+    trusted_proxy_ips: str = "127.0.0.1"
+
+    # ---- 10. 外部依赖 ----
+    provider_alias_llm: str = ""
+    provider_alias_embedding: str = ""
+    provider_alias_asr: str = ""
+    public_base_url: str = "http://127.0.0.1:8000"
+
+    # ---- 10.1 LLM 供应商（OpenAI 兼容端点）----
+    #
+    # 这四项是 5 个 LLM 能力的**唯一**配置入口（ai.provider / plan.generate /
+    # production.generate / viral.analyze / insight.report）。
+    #
+    # 默认全空 = **显式不可用**：``app/provider_registry.py`` 只在配置齐全时
+    # 注册这 5 个能力，未配置则保持未注册，任务层照旧抛
+    # ``PortNotConfiguredError``（E0007/503）。这里**不给假默认值**
+    # （例如默认 base_url 指向某个公共地址、默认 model 写死 gpt-4o-mini）——
+    # 那会让「没配」在运行期表现成「配了但报鉴权失败」，把配置问题伪装成网络问题。
+    llm_base_url: str = ""  # 如 https://api.openai.com/v1（不含 /chat/completions）
+    llm_api_key: SecretStr = SecretStr("")
+    llm_model_default: str = ""  # 如 gpt-4o-mini
+    llm_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+
+    # ---- 11. 媒体/平台类适配器（`app/provider_registry.py` 读这些字段）----
+    #
+    # 这些字段全部「留空 = 该能力不注册」，`get_port()` 返回 None，
+    # 对应任务抛 `PortNotConfiguredError`（显式失败，不伪造结果）。
+    # **API Key 一律用 SecretStr**：不进 repr、不进日志、
+    # 不进 `safe_summary()`。
+
+    #: ASR（语音转写）服务基址，OpenAI 兼容 `/audio/transcriptions`
+    asr_base_url: str = ""
+    asr_api_key: SecretStr = SecretStr("")
+    #: 向量化服务基址，OpenAI 兼容 `/embeddings`
+    embed_base_url: str = ""
+    embed_api_key: SecretStr = SecretStr("")
+    embed_model: str = ""
+
+    #: ffmpeg 可执行文件（可给绝对路径，避免 worker 容器 PATH 不一致）
+    ffmpeg_path: str = "ffmpeg"
+    #: 单次渲染硬超时；超时**杀子进程**后抛错，不让 worker 线程被挂住
+    render_timeout_seconds: float = Field(default=300.0, gt=0, le=3_600)
+    #: 渲染产物落盘目录；留空 = 系统临时目录下的 `sparkrise-render/`
+    render_output_dir: str = ""
+
+    #: 平台发布（抖音/小红书/视频号 …）网关基址
+    distribution_base_url: str = ""
+    distribution_api_key: SecretStr = SecretStr("")
+    #: 平台指标拉取网关基址
+    insight_sync_base_url: str = ""
+    insight_sync_api_key: SecretStr = SecretStr("")
+    #: 对话轮次（LLM 编排）网关基址
+    conversation_base_url: str = ""
+    conversation_api_key: SecretStr = SecretStr("")
+    conversation_model: str = ""
+
+    #: 适配器 HTTP 超时（秒）。**必须有上限**：没有超时的外部调用会把
+    #: worker 的子进程池占死，一个挂住的供应商就是一次全站生成停滞。
+    adapter_http_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+
+    # ---- 12. 平台 OIDC（console realm；`03` §9.3 / `27` §5）----
+    #
+    # 这里是 MG-01/MG-02 的**唯一**配置入口。默认全空 = **显式未接线**：
+    # ``admin_routes.oidc_start`` 继续返回 503 E0007（`33` EXT-09 是外部
+    # 待验证依赖），而不是伪造一个登录成功。
+    #
+    # 为什么把 authorize/token/jwks 三个端点也做成显式配置，而不是从
+    # ``issuer`` 拼 ``/.well-known``：`27:125` 要求「issuer 和 redirect URI
+    # 由受审配置固定，不信客户端 URL」——多一次 discovery 请求就多一个
+    # 「被中间人改写端点」的面；配置值直接锁定，缺失即不可用。
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: SecretStr = SecretStr("")
+    #: 必须与 IdP 侧登记的 redirect_uri **逐字符相等**（含 scheme/host/path）
+    oidc_redirect_uri: str = ""
+    oidc_authorize_endpoint: str = ""
+    oidc_token_endpoint: str = ""
+    oidc_jwks_uri: str = ""
+    #: 授权请求的 scope；``openid`` 必须在里面
+    oidc_scope: str = "openid profile"
+    #: 可选 ``acr_values``（如 ``urn:...:acr:mfa``）。留空 = 不发该参数，
+    #: 但**校验侧仍强制 amr 含 MFA**——不能靠 IdP 自愿声明来替代本地校验。
+    oidc_acr_values: str = ""
+    #: 回调 303 的**默认**站内路径（`state.return_to` 校验不过时回落这里）
+    oidc_login_return_path: str = "/tenants"
+    oidc_http_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    #: 一次性 state/nonce 的存活时间（秒）。够跳一次 IdP 登录，不宜过长
+    oidc_state_ttl_seconds: int = Field(default=600, ge=60, le=3600)
+    #: 可接受的 IdP 认证新鲜度（秒）。ID Token 的 ``auth_time`` 超过它就拒绝：
+    #: 一个「三小时前的 MFA」不能当成本次登录的 MFA 证据（`27:73` 关键动作
+    #: 要求 5 分钟内的 MFA，这里给登录本身留 10 分钟余量）。
+    oidc_max_auth_age_seconds: int = Field(default=600, ge=60, le=3600)
+
+    # ---------------- 校验 ----------------
+
+    @field_validator("celery_global_keyprefix")
+    @classmethod
+    def _check_keyprefix(cls, v: str, info) -> str:
+        """``global_keyprefix`` 必须与 environment 一致（`24` §22）。
+
+        留空时由 ``model_validator`` 按 environment 生成默认值。
+        """
+        if not v:
+            return v
+        env = info.data.get("environment", Environment.DEV)
+        expected = f"sr:celery:v1:{env.value}:"
+        if v != expected:
+            raise ValueError(
+                f"celery_global_keyprefix 必须为 {expected!r}（24 §22：不含 pool/workload/instance）"
+            )
+        return v
+
+    @model_validator(mode="after")
+    def _finalize(self) -> Settings:
+        # 1) global_keyprefix 默认按 environment 生成
+        if not self.celery_global_keyprefix:
+            object.__setattr__(
+                self, "celery_global_keyprefix", f"sr:celery:v1:{self.environment.value}:"
+            )
+
+        # 2) DB 池必须匹配 workload 预算（24 §15.1），防止有人随手调大
+        limit = DB_POOL_BY_WORKLOAD[self.workload]
+        if self.db_pool_size > limit:
+            raise ValueError(
+                f"db_pool_size={self.db_pool_size} 超过 {self.workload.value} 的预算 {limit}"
+                f"（24 §15.1）"
+            )
+
+        # 3) 生产环境不允许用隧道默认端口与空 Secret
+        if self.environment is Environment.PRODUCTION:
+            if self.secret_root == "" or self.key_root == "":
+                raise ValueError(
+                    "生产环境必须配置 secret_root 与 key_root（部署 §12.3 只读挂载）"
+                )
+            # 对象存储密钥也必须在生产强校验里拦住（`UE-storage-02`）：
+            # 漏配时 build_object_storage() 会静默回落内存实现——进程正常启动、
+            # 健康检查通过、上传 200，但对象只活在那一个进程里，重启即丢，
+            # 而库里的 asset/artifact 行仍在。这属于「没配被当成配好了」，
+            # 必须在启动期就失败，不能留到运行期让人猜。
+            if not self.object_access_key or not self._object_secret_present():
+                raise ValueError(
+                    "生产环境必须配置 object_access_key 与 object_secret_key"
+                    "（缺任一项会静默回落内存实现，多进程互相看不见且重启丢数据）"
+                )
+
+        return self
+
+    def _object_secret_present(self) -> bool:
+        """``object_secret_key`` 是否真的有值（兼容 SecretStr 与空串）。"""
+        secret = self.object_secret_key
+        value = secret.get_secret_value() if hasattr(secret, "get_secret_value") else secret
+        return bool(value)
+
+    # ---------------- 派生属性 ----------------
+
+    @property
+    def db_pool_limit(self) -> int:
+        """当前 workload 允许的最大池大小（`24` §15.1）。"""
+        return DB_POOL_BY_WORKLOAD[self.workload]
+
+    @property
+    def db_url(self) -> str:
+        """SQLAlchemy 异步 URL（asyncmy 驱动）。**含口令，禁止打日志**。"""
+        pwd = self.db_password.get_secret_value()
+        return (
+            f"mysql+asyncmy://{self.db_user}:{pwd}"
+            f"@{self.db_host}:{self.db_port}/{self.db_name}"
+            f"?charset=utf8mb4"
+        )
+
+    @property
+    def celery_broker_url(self) -> str:
+        """Celery broker URL（指向 redis-work）。**含口令，禁止打日志**。"""
+        pwd = self.redis_work_password.get_secret_value()
+        return f"redis://:{pwd}@{self.redis_work_host}:{self.redis_work_port}/0"
+
+    def safe_summary(self) -> dict[str, str | int | float]:
+        """脱敏摘要，可安全写日志/健康检查。
+
+        **只输出非敏感项**；口令、DSN、API Key 一律不出现。
+        """
+        return {
+            "environment": self.environment.value,
+            "release_id": self.release_id,
+            "workload": self.workload.value,
+            "owner": self.owner,
+            "instance_id": self.instance_id,
+            "db_host": f"{self.db_host}:{self.db_port}/{self.db_name}",
+            "db_user": self.db_user,
+            "db_pool_size": self.db_pool_size,
+            "redis_cache": f"{self.redis_cache_host}:{self.redis_cache_port}",
+            "redis_work": f"{self.redis_work_host}:{self.redis_work_port}",
+            "celery_keyprefix": self.celery_global_keyprefix,
+            "nacos": f"{self.nacos_server}/{self.nacos_namespace}/{self.nacos_data_id}",
+            "log_level": self.log_level,
+        }
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """进程内单例。启动时调用一次，缺失必填项会立即抛 ``ValidationError``。"""
+    return Settings()  # type: ignore[call-arg]
