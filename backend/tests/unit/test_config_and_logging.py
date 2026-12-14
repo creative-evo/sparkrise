@@ -92,6 +92,40 @@ class TestSettings:
 
         assert Settings().db_url.startswith("mysql+asyncmy://")
 
+    def test_db_url_carries_ssl_only_when_ca_configured(
+        self, base_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """`settings.db_url` 必须带上 TLS 参数才匹配 REQUIRE SSL 账号（G07b）。"""
+        from sparkrise.common.config.settings import Settings
+
+        assert "ssl_ca" not in Settings().db_url  # 留空 = 不启用，不改既有行为
+        ca = tmp_path / "mysql-ca.pem"
+        ca.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+        monkeypatch.setenv("SPARKRISE_DB_SSL_CA_FILE", str(ca))
+        url = Settings().db_url
+        assert "&ssl_ca=" in url and "&ssl_check_hostname=true" in url
+
+    def test_db_ssl_ca_missing_file_rejected(
+        self, base_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """路径指向不存在的文件时启动期失败，不留到首个连接才炸。"""
+        from sparkrise.common.config.settings import Settings
+
+        monkeypatch.setenv("SPARKRISE_DB_SSL_CA_FILE", str(tmp_path / "gone.pem"))
+        with pytest.raises(ValueError, match="db_ssl_ca_file"):
+            Settings()
+
+    def test_safe_summary_never_exposes_ca_path(
+        self, base_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        """CA 路径是 FILE 引用：不进 safe_summary/日志（§12.3 API 不返回路径）。"""
+        from sparkrise.common.config.settings import Settings
+
+        ca = tmp_path / "secretish-name.pem"
+        ca.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+        monkeypatch.setenv("SPARKRISE_DB_SSL_CA_FILE", str(ca))
+        assert "secretish-name" not in json.dumps(Settings().safe_summary())
+
     def test_broker_url_points_to_work(self, base_env: None) -> None:
         from sparkrise.common.config.settings import Settings
 

@@ -41,8 +41,30 @@ def _build_url():
         host=os.environ.get("SPARKRISE_DB_HOST", "127.0.0.1"),
         port=int(os.environ.get("SPARKRISE_DB_PORT", "3306")),
         database="sparkrise",
-        query={"charset": "utf8mb4", "ssl_ca": str(ca), "ssl_check_hostname": "true"},
+        query=_tls_query(ca),
     )
+
+
+def _tls_query(ca):
+    """MySQL TLS 参数。**默认强制校验证书链与主机名**，不得静默放宽。
+
+    为什么留一个显式放宽口：MySQL 8.4 官方镜像的自签证书由 entrypoint 用随机
+    序列生成，CN 自动生成且**不含 SAN**（compose.infra.yml 也没给 mysqld 传
+    --ssl-ca/--ssl-cert/--ssl-key），所以「CA 已锁但仍按主机名校验」在隔离
+    环境必然失败。放宽必须同时满足两个条件：
+      1) `SPARKRISE_DB_SSL_CHECK_HOSTNAME=false` 显式给出（默认 true）；
+      2) `SPARKRISE_ENVIRONMENT` 显式为 dev/staging —— 生产迁移必须校验主机名。
+    放宽只去掉主机名比对，`ssl_ca` 仍然必填且始终校验证书链，不是退回明文。
+    """
+    flag = os.environ.get("SPARKRISE_DB_SSL_CHECK_HOSTNAME", "true").strip().lower()
+    if flag not in {"true", "false"}:
+        raise RuntimeError("SPARKRISE_DB_SSL_CHECK_HOSTNAME must be true or false")
+    if flag == "false" and os.environ.get("SPARKRISE_ENVIRONMENT", "") not in {"dev", "staging"}:
+        raise RuntimeError(
+            "ssl_check_hostname=false 仅允许显式 SPARKRISE_ENVIRONMENT=dev/staging；"
+            "生产迁移必须校验主机名"
+        )
+    return {"charset": "utf8mb4", "ssl_ca": str(ca), "ssl_check_hostname": flag}
 
 
 def expected_schema(db):

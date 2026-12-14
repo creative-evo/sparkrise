@@ -17,6 +17,11 @@
 # 启动：
 #   docker compose -f compose.app.yml up -d
 #
+# 口令入口：本文件**不下发任何口令**，而 Settings 的 db/redis 口令三字段必填，
+#   故缺口令时八服务启动即 fail-closed（这是设计，不是待修缺陷）。生产解法是
+#   D1 只读 Secret 装配（部署 §58-A 第 4 条：不得用明文 ENV 绕过后宣称 ready）；
+#   单机隔离验证走 `-f compose.app.isolated.env.yml`（见该文件头部的边界说明）。
+#
 # 资源说明（`24` §15.1，非容量承诺）：
 #   web 4 池 / control 2 池 / 每 worker 子进程 2 池 / 父进程 0 池 = 18 上限
 #   max_overflow=0（不借连接）

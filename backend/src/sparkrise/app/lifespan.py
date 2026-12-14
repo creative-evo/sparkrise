@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI
 
-from sparkrise.common.config.settings import Settings, Workload, get_settings
+from sparkrise.common.config.settings import Environment, Settings, Workload, get_settings
 from sparkrise.common.observability.logging import configure_logging, get_logger
 
 if TYPE_CHECKING:
@@ -62,12 +62,16 @@ class AppState:
         "private_event_cursors",
         "sse_quota",
         "stream_auth_loader",
+        "signed_config",
     )
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.log_listener: QueueListener | None = None
         self.ready = False
+        #: 生产签署配置闸门（§12.2）；非生产为 None。
+        #: readiness 据此判断「有效配置」是否还成立——过期即不 ready。
+        self.signed_config: Any | None = None
         self.engine: AsyncEngine | None = None
         self.cache: Redis | None = None
         self.work_redis: Redis | None = None
@@ -123,10 +127,30 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from pathlib import Path
 
     log_dir = Path("logs") if settings.environment.value == "dev" else None
+
+    # 2.5 生产：取并验签 Nacos 整版快照（§12.2 首次无有效快照拒业务启动）。
+    #     **在装配任何资源之前**做：快照过不了，就不该先建连接池再被别人调用。
+    #     放在 configure_logging 之前是因为签署的 log_level 要参与日志装配，
+    #     而 configure_logging 只能调一次；代价是这一步失败的异常走默认 stderr。
+    #     非生产不取（本地没有 Nacos），但生产分支没有任何豁免。
+    gate = None
+    if settings.environment is Environment.PRODUCTION:
+        from sparkrise.common.config.bootstrap import load_signed_config
+
+        gate = await load_signed_config(settings)
+        # 受审的 log_level 是 boot 期可应用项（值域已在闸门里校验过）；
+        # 连接/池/地址类改动按 §12.2 属重启型，不在运行中热改。
+        signed_level = gate.snapshot.safe_config.get("log_level")
+        if signed_level:
+            settings = settings.model_copy(update={"log_level": signed_level})
+        # 到期前自动续期（§12.2）：不续就只能在 valid_until 到期后全站停摆等重启
+        gate.start_refresh()
+
     listener = configure_logging(settings, log_dir=log_dir)
 
     state = AppState(settings)
     state.log_listener = listener
+    state.signed_config = gate
     app.state.sr = state
 
     # 3. 装配资源。**DB/Redis 失败不阻止启动**，只记录到 startup_errors。
@@ -261,6 +285,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # 5. 关闭：先摘 ready，让 readiness 立刻失败，再释放资源
         state.ready = False
         log.info("web 关闭", extra={"event_name": "app.shutdown"})
+
+        if state.signed_config is not None:
+            await _quiet("signed_config_refresh", state.signed_config.stop_refresh())
 
         from sparkrise.common.db import dispose as dispose_db
         from sparkrise.common.redis_client import close as close_redis

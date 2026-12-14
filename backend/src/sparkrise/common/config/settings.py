@@ -17,9 +17,12 @@
 
 from __future__ import annotations
 
+import os
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
+from urllib.parse import quote
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -86,6 +89,9 @@ class Settings(BaseSettings):
     db_max_overflow: int = Field(default=0, ge=0, le=0)  # 24 §15.1：overflow 恒 0
     db_pool_timeout: int = Field(default=10, ge=1, le=60)
     db_pool_recycle: int = Field(default=1800, ge=60)
+    #: MySQL 服务端 CA 文件路径（非敏感 FILE 引用，部署 §12.3 允许走 ENV）。
+    #: 留空 = 不启用 TLS 参数（dev/隧道场景）；REQUIRE SSL 账号必须给出。
+    db_ssl_ca_file: str = ""
 
     # ---- 3. Redis ----
     redis_cache_host: str = "127.0.0.1"
@@ -269,6 +275,10 @@ class Settings(BaseSettings):
                 f"（24 §15.1）"
             )
 
+        # 2.5) CA 路径给了就必须真的在：配错路径只会在首个连接炸，不如启动期失败
+        if self.db_ssl_ca_file and not Path(self.db_ssl_ca_file).is_file():
+            raise ValueError("db_ssl_ca_file 指向的 CA 文件不存在")
+
         # 3) 生产环境不允许用隧道默认端口与空 Secret
         if self.environment is Environment.PRODUCTION:
             if self.secret_root == "" or self.key_root == "":
@@ -305,11 +315,16 @@ class Settings(BaseSettings):
     def db_url(self) -> str:
         """SQLAlchemy 异步 URL（asyncmy 驱动）。**含口令，禁止打日志**。"""
         pwd = self.db_password.get_secret_value()
-        return (
+        url = (
             f"mysql+asyncmy://{self.db_user}:{pwd}"
             f"@{self.db_host}:{self.db_port}/{self.db_name}"
             f"?charset=utf8mb4"
         )
+        # REQUIRE SSL 账号不带 ssl 参数会在认证阶段失败（表现成 Access denied，
+        # 会被误判成口令错）。主机名校验恒 true：放宽只属于迁移侧隔离环境。
+        if self.db_ssl_ca_file:
+            url += f"&ssl_ca={quote(self.db_ssl_ca_file)}&ssl_check_hostname=true"
+        return url
 
     @property
     def celery_broker_url(self) -> str:
@@ -341,5 +356,18 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """进程内单例。启动时调用一次，缺失必填项会立即抛 ``ValidationError``。"""
+    """进程内单例。启动时调用一次，缺失必填项会立即抛 ``ValidationError``。
+
+    生产（``SPARKRISE_ENVIRONMENT=production``）**不接受 ENV 里的凭据**：
+    改由 ``common/config/bootstrap.py`` 从只读 Secret 挂载装配，缺失即抛。
+    这是本模块唯一读 ``os.environ`` 的地方——只为在造 Settings 之前
+    先判断走哪条装载路径（Settings 的必填字段让「先造再用」不可能）。
+    """
+    if (
+        os.environ.get("SPARKRISE_ENVIRONMENT", "").strip().lower()
+        == Environment.PRODUCTION.value
+    ):
+        from sparkrise.common.config.bootstrap import production_settings
+
+        return production_settings()
     return Settings()  # type: ignore[call-arg]

@@ -42,7 +42,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sparkrise.common.config.settings import Settings, Workload, get_settings
+from sparkrise.common.config.settings import Environment, Settings, Workload, get_settings
 from sparkrise.common.db import build_engine
 from sparkrise.common.observability.logging import get_logger, log_extra
 
@@ -85,6 +85,15 @@ _STATE: WorkerBootstrapState | None = None
 #: 最近一次装配失败的原因（只用于日志/自检，不参与判断）。
 _LAST_ERROR: str | None = None
 
+#: 生产签署配置闸门（§12.2）。``_SIGNED_CONFIG_ENFORCED`` 只有生产装配成功才置真，
+#: 非生产保持 False —— 任务准入闸门不改变 dev/test 的既有行为。
+_SIGNED_CONFIG: Any | None = None
+_SIGNED_CONFIG_ENFORCED = False
+
+
+class SignedConfigUnavailable(RuntimeError):
+    """没有可用的已验签配置快照：**拒新任务**（§12.2 过期停新准入）。"""
+
 
 def bootstrap_state() -> WorkerBootstrapState | None:
     """当前子进程的装配结果；``None`` = 没装过（任务会显式失败）。"""
@@ -94,6 +103,11 @@ def bootstrap_state() -> WorkerBootstrapState | None:
 def last_bootstrap_error() -> str | None:
     """最近一次装配失败的原因（运维排查用）。"""
     return _LAST_ERROR
+
+
+def signed_config() -> Any | None:
+    """当前子进程的生产签署配置闸门（非生产为 None）。"""
+    return _SIGNED_CONFIG
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +222,26 @@ def bootstrap_worker_process(
         )
         raise WorkerBootstrapError(msg)
 
+    # 生产：先取并验签签署配置（§12.2：首次无有效快照拒业务启动）。
+    # 顺序在 Engine/端口之前——快照过不了，就不该先建连接池再开始消费队列。
+    if s.environment is Environment.PRODUCTION:
+        try:
+            gate = _load_signed_config_blocking(s)
+        except Exception as exc:  # noqa: BLE001 - 验签/失联/过期都是进程级错误
+            _LAST_ERROR = f"{type(exc).__name__}: {exc}"
+            log.error(
+                "worker 签署配置校验失败：拒绝消费队列",
+                extra=log_extra(
+                    event_name="worker.bootstrap.signed_config_failed",
+                    error_type=type(exc).__name__,
+                ),
+            )
+            raise WorkerBootstrapError(
+                f"worker 签署配置校验失败（{type(exc).__name__}）；"
+                f"没有有效快照不允许消费队列（§12.2 fail-closed）"
+            ) from exc
+        _enable_signed_config(gate)
+
     try:
         engine = install_worker_assembly(
             lambda loop: build_engine(s, loop=loop),
@@ -242,6 +276,40 @@ def bootstrap_worker_process(
         extra=log_extra(event_name="worker.bootstrap.ready", duration_ms=elapsed_ms),
     )
     return _STATE
+
+
+def _load_signed_config_blocking(settings: Settings) -> Any:
+    """在子进程的长期 loop 上跑一次签署配置校验（同步入口用）。"""
+    from sparkrise.common.config.bootstrap import load_signed_config
+
+    return _worker_loop().run_until_complete(load_signed_config(settings))
+
+
+def _enable_signed_config(gate: Any) -> None:
+    global _SIGNED_CONFIG, _SIGNED_CONFIG_ENFORCED
+    _SIGNED_CONFIG, _SIGNED_CONFIG_ENFORCED = gate, True
+
+
+def require_signed_config() -> None:
+    """任务准入闸门：生产下没有可用签署快照就不许执行新任务（§12.2）。
+
+    **为什么是「入口按需续期」而不是常驻后台任务**：``AsyncBridge.run`` 每次
+    任务结束都会清空 loop 上的残留任务（防上一个用户的后台任务留到下一个请求），
+    所以这个 loop 挂不住常驻刷新任务；另起守护线程又要在 prefork 子进程里新开
+    并发面。折中就是这里：快照过期时**带冷却地试一次**续期，续不上就拒任务
+    （到期即停新准入，不在过期快照上继续接活）。
+    """
+    if not _SIGNED_CONFIG_ENFORCED:
+        return
+    gate = _SIGNED_CONFIG
+    if gate is None:
+        raise SignedConfigUnavailable("生产 worker 未装配签署配置闸门")
+    if gate.is_usable():
+        return
+    if not _worker_loop().run_until_complete(gate.ensure_usable()):
+        raise SignedConfigUnavailable(
+            "签署配置快照已过期且续期失败，拒绝执行新任务（§12.2 fail-closed）"
+        )
 
 
 def _probe_db(engine: Any) -> str:
@@ -283,7 +351,7 @@ def _worker_loop() -> asyncio.AbstractEventLoop:
 
 def reset_worker_bootstrap() -> None:
     """清掉装配结果与注入点，模拟「新子进程」或「未装配」。"""
-    global _STATE, _LAST_ERROR
+    global _STATE, _LAST_ERROR, _SIGNED_CONFIG, _SIGNED_CONFIG_ENFORCED
     from sparkrise.runtime import tasks as runtime_tasks
     from sparkrise.runtime.async_bridge import reset_bridge_for_tests
 
@@ -291,3 +359,5 @@ def reset_worker_bootstrap() -> None:
     reset_bridge_for_tests()
     _STATE = None
     _LAST_ERROR = None
+    _SIGNED_CONFIG = None
+    _SIGNED_CONFIG_ENFORCED = False

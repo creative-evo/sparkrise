@@ -31,9 +31,9 @@ import signal
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-from sparkrise.common.config.settings import Settings, Workload, get_settings
+from sparkrise.common.config.settings import Environment, Settings, Workload, get_settings
 from sparkrise.common.contracts.envelopes import ModuleName
 from sparkrise.common.observability.logging import configure_logging, get_logger, log_extra
 from sparkrise.runtime.async_bridge import get_bridge
@@ -127,6 +127,9 @@ class ControlLoop:
     #: 而 ``scan_ports._scan_outbox`` 只回收租约、不投递。没有这个字段时
     #: 全仓没有任何代码把 outbox 事件真正送出去（UE-port-24）。
     outbox: "OutboxPump | None" = None
+    #: 生产签署配置闸门。快照过期即**停 Outbox 投递**（=停新准入），
+    #: 但保留扫描类的原单/超时回收——那是「保已接受原单安全维护」，不能一起停。
+    signed_config: Any | None = None
     states: dict[ModuleName, ModuleScanState] = field(default_factory=dict)
     lease_id: str = ""
     _stop: asyncio.Event | None = field(default=None, repr=False)
@@ -202,6 +205,19 @@ class ControlLoop:
         # ---- Outbox 投递（每轮一次，与扫描同一节拍）----
         # 放在扫描之后：本轮刚写的 outbox 事件下一轮才投（至少一次、可延迟），
         # 但"卡住的事件"每轮都有机会被送出，不会饿死。
+        #
+        # 签署快照过期就停投递（§12.2「过期停止受影响新准入」）：投递=把新任务
+        # 送进 Celery，属新准入；上面那些扫描（原单/超时回收）必须继续。
+        if self.signed_config is not None and not self.signed_config.is_usable():
+            log.warning(
+                "签署配置快照不可用，暂停 Outbox 投递（新准入已停，原单维护继续）",
+                extra=log_extra(
+                    event_name="control.outbox.paused",
+                    safe_reason="signed_config_unusable",
+                ),
+            )
+            return processed_this_round
+
         await self._pump_outbox()
 
         return processed_this_round
@@ -294,9 +310,18 @@ async def _main() -> None:
             f"control 只能以 control workload 启动，当前 {settings.workload.value}"
         )
 
+    # 生产：先取并验签签署配置（§12.2 首次无有效快照拒业务启动），
+    # 且在建 Engine/扫描端口之前——没有有效快照就不该调度任何原单。
+    gate = None
+    if settings.environment is Environment.PRODUCTION:
+        from sparkrise.common.config.bootstrap import load_signed_config
+
+        gate = await load_signed_config(settings)
+        gate.start_refresh()  # 到期前自动续期；control 有自己的 async 主循环，挂得住
+
     configure_logging(settings)
 
-    loop = ControlLoop(settings=settings)
+    loop = ControlLoop(settings=settings, signed_config=gate)
     # **装配各模块的 ScanPort**：由 scan_ports.build_ports 负责，
     # 本文件不 import 任何业务模块（保持依赖方向干净）。
     from sparkrise.common.db import build_engine
@@ -344,8 +369,12 @@ async def _main() -> None:
             signal.signal(sig, lambda s, _f: _handle(s))
 
     runner = asyncio.create_task(loop.run_forever())
-    await stop_event.wait()
-    await asyncio.wait_for(runner, timeout=30)
+    try:
+        await stop_event.wait()
+        await asyncio.wait_for(runner, timeout=30)
+    finally:
+        if gate is not None:
+            await gate.stop_refresh()
 
     # 释放 bridge 与 engine
     await engine.dispose()

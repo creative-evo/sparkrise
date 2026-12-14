@@ -141,15 +141,27 @@ class FileSecretPort:
 
     __slots__ = ("_root", "_env", "_workload", "_manifest")
 
-    def __init__(self, settings: Settings) -> None:
-        if not settings.secret_root:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        secret_root: str = "",
+        environment: Environment | None = None,
+        workload: Workload | None = None,
+    ) -> None:
+        # 生产 bootstrap 阶段 Settings 还造不出来（凭据本身就在挂载里），
+        # 所以这里除 settings 外也接受显式挂载三元组；两条入口做同一件事。
+        root = secret_root or (settings.secret_root if settings is not None else "")
+        env = environment or (settings.environment if settings is not None else None)
+        work = workload or (settings.workload if settings is not None else None)
+        if not root or env is None or work is None:
             raise ValidationError(
                 message="secret_root 未配置",
                 reason=ReasonCode.POLICY_MISSING,
             )
-        self._root = Path(settings.secret_root).resolve()
-        self._env = settings.environment
-        self._workload = settings.workload
+        self._root = Path(root).resolve()
+        self._env = env
+        self._workload = work
         self._manifest: SecretManifest | None = None
 
     # ---------------- manifest ----------------

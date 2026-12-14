@@ -68,6 +68,14 @@ work AOF是受限运输证据，恢复不能把旧session/执行器或外部已�
 
 环境只读盘点→方案/具体制品差异批准→备份可恢复证据→兼容reader/迁移→Secret/签署配置/双realm/八运行单元验证→逐能力业务/故障/质量→容量/告警/恢复签署→单writer放流。任何缺证失败关闭对应准入，保必要原单/费用/墓碑维护；不覆盖新事实回旧库/旧Redis或用HEAD抹在途工作。生产操作与旧资源退役必须另有明确计划批准。
 
+## 7. 隔离验证口令入口叠加（dev/staging，G04）
+
+`compose.app.yml` **刻意不下发任何口令**：`Settings` 的 db/redis 三个口令字段必填无默认，缺则八个应用服务启动即 fail-closed。这是设计而非缺陷。生产入口是 D1 的只读 Secret 挂载装配（`{SR_*_SECRET_ROOT}/{env}/{workload}/bootstrap.json` + `manifest.json`，见 `common/config/bootstrap.py`），且 production 下 `Settings` **直接拒绝** ENV 提供的凭据字段（§58-A 第 4 条禁明文 ENV 绕过）。
+
+dev/staging 隔离验证要起服务时，用叠加文件 [compose.app.isolated.env.yml](compose.app.isolated.env.yml)：八个角色各挂**自己那一份**仓库外 owner-only env 文件，`--env-file` 只做插值，不参与容器 ENV。文件头列了必需的 8 个 `SR_*_ENV_FILE` 与每份文件的最小内容（三个口令 + 无其它键，`Settings` 是 `extra="forbid"`）。
+
+必须承认：该路径把口令注入容器 ENV，**违反部署 §12.3「Secret 不进 ENV」**，因此不属于生产发布路径——生产分支会拒绝这种输入。回退 = 不传第二个 `-f`，基础编排字节不变、缺口令立即恢复 fail-closed。静态对账见 `backend/tests/unit/test_deployment_contract.py` 的 G04 组（含八角色用 compose 真实 environment 还原 `Settings()` 的启动验证）。
+
 ## 58-A本地整改现状与生产禁止误用（2026-12-14）
 
 本节是当前制品状态，历史“已验/可运行”不能替代本版验收。用户只批准58-A本地修改/自测/补复制，**未批准SSH或生产部署**。保持21九模块单体/一个sparkrise/8后端14进程18池/13队列；另有两套独立静态站点，不计后端服务数。
@@ -75,9 +83,9 @@ work AOF是受限运输证据，恢复不能把旧session/执行器或外部已�
 1. 三Compose引用同一显式external SR_APP_NETWORK，单机隔离验证先单独批准创建网络；不会由compose自动创建。Web与重任务生产分机仍需实际主机/端点/TLS/私网计划，不能把此单机profile直接当生产拓扑。
 2. 后端统一镜像，web仅/healthz存活探针；control/六worker禁用HTTP探针，不冒业务ready。/readyz和worker/control观察、监控告警仍需D1/D2真实验收；容器Running不算通过。
 3. 独立客户和console Vue制品由Dockerfile.frontend/admin构建，静态origin无API代理；外层Nginx模板仅替换白名单域/上游变量，两域不同且固定允许路径，真实events禁缓冲，未知Host与内部/跨realm拒绝。SR_TLS_ROOT只读挂载有效双域证书，正式域/DNS/SAN/过期/代理可信网段须B确认；原host-gateway路径停用。此处两域允许路径不是后端Host/Origin授权的替代。
-4. deploy/production.env.example只有非敏感插值，不能整份.env传八服务。每workload分别挂Secret/Key根，**D1文件装配/配置验签与Nacos认证尚未完成**，当前Settings仍需要凭据，不能添加明文ENV绕过后宣称生产ready。基础设施旧凭据ENV模式也未获生产认可。
+4. deploy/production.env.example只有非敏感插值，不能整份.env传八服务。每workload分别挂Secret/Key根，不能添加明文ENV绕过后宣称生产ready；基础设施旧凭据ENV模式也未获生产认可（D1也不改compose.infra的明文ENV）。**D1本地代码已落地**（common/config/bootstrap.py本地信任根+只读凭据装配、nacos_client.SignedConfigGate验签/版本水位/safe_config值域、lifespan/worker_bootstrap/control/readiness接入、production下Settings直接拒绝ENV凭据；**（2026-12-14补）SignedConfigGate已加周期续期**：默认300s且不超过valid_until前1/3，临时失败有界退避(30s→上限=周期)、安全失败不采用新快照、旧快照只到自己的valid_until；web/control挂常驻续期任务，worker因bridge每任务清残留任务改为任务入口按需续期+过期拒任务；续期周期不可由`sparkrise-bootstrap.v1`配置（31§29.11已冻结字段表，改需v2+reader-first）），但**真实权限/撤销/轮换/过期/失联验收T-CONF01~10与T-SEC01~12仍not_run**，不得以本地单测宣称生产ready。dev/staging隔离验证另用deploy/compose.app.isolated.env.yml（八角色各一份仓库外owner-only env文件，--env-file只插值）；该路径把口令注入容器ENV、违反部署§12.3，生产会被Settings拒绝，不是生产例外。
 5. 初始化SQL仅建业务库，不含密码/创建用户/宽授权。既有grants SQL及旧gen_grants不能执行到生产；25§25精确manifest、角色闭包/撤权/TLS/Secret与实际拒绝验证另行批准。runtime_principals脚本只是静态计划检查，不是权限apply。
-6. 迁移镜像从仓库根构建：`docker build -f deploy/Dockerfile.migrate ... .`（仅命令说明，本轮未构建）。同步驱动PyMySQL已锁。迁移要求sr_migrate、外部owner-only口令文件SPARKRISE_DB_PASSWORD_FILE、校验CA文件SPARKRISE_DB_SSL_CA_FILE，拒绝原始ENV口令路径；在线在stamp/upgrade前核185表/字段类型NULL/PK/必要索引/FK，离线基线拒绝。先安装批准DDL才准标记，不能空库stamp；后续迁移须维护对应版本的校验，不支持凭空autogenerate，不能将当前检查器用于未知未来head。
+6. 迁移镜像从仓库根构建：`docker build -f deploy/Dockerfile.migrate ... .`（仅命令说明，本轮未构建）。同步驱动PyMySQL已锁。迁移要求sr_migrate、外部owner-only口令文件SPARKRISE_DB_PASSWORD_FILE、校验CA文件SPARKRISE_DB_SSL_CA_FILE，拒绝原始ENV口令路径；TLS主机名校验默认强制（ssl_check_hostname=true），仅SPARKRISE_DB_SSL_CHECK_HOSTNAME=false且SPARKRISE_ENVIRONMENT显式为dev/staging时放宽（官方镜像自签CA无SAN），生产与未声明环境拒绝、CA文件仍必填；在线在stamp/upgrade前核185表/字段类型NULL/PK/必要索引/FK，离线基线拒绝。先安装批准DDL才准标记，不能空库stamp；后续迁移须维护对应版本的校验，不支持凭空autogenerate，不能将当前检查器用于未知未来head。
 7. FK生成输入已由archive迁至db/schema/expanded_foreign_keys.json，26仍唯一字段源；`gen_ddl.py --check`不建表。94定义/1790逻辑字段/186规划位置中185激活，迁移预留位置不是遗漏的业务表。
 8. backup/restore当前仅plan/本地精确包校验，不执行备份恢复/自动删除。使用方式和剩余PITR、对象Key墓碑账务、离机加密及真恢复门禁唯一[备份README](backup/README.md)§6/7；旧参数拒绝不是生产灾备能力已实现。
 

@@ -80,6 +80,68 @@ def test_migration_identity_is_not_warning_only(monkeypatch):
         baseline._build_url()
 
 
+def _credential_env(monkeypatch, tmp_path, ca=True):
+    """仓库外 owner-only 口令文件 + CA 文件的最小可用迁移环境。"""
+    pwd = tmp_path / "sr_migrate.pwd"
+    pwd.write_text("synthetic-pwd\n", encoding="utf-8")
+    pwd.chmod(0o600)  # Linux 上 0644 会触发 owner-only 拒绝
+    for k in ("SPARKRISE_DB_USER", "SPARKRISE_DB_PASSWORD_FILE", "SPARKRISE_DB_SSL_CA_FILE",
+              "SPARKRISE_DB_SSL_CHECK_HOSTNAME", "SPARKRISE_ENVIRONMENT"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SPARKRISE_DB_USER", "sr_migrate")
+    monkeypatch.setenv("SPARKRISE_DB_PASSWORD_FILE", str(pwd))
+    if ca:
+        ca_file = tmp_path / "ca.pem"
+        ca_file.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+        monkeypatch.setenv("SPARKRISE_DB_SSL_CA_FILE", str(ca_file))
+    return tmp_path
+
+
+def test_hostname_check_is_on_by_default(monkeypatch, tmp_path):
+    """默认必须校验证书链与主机名，不因隔离环境自动放宽。"""
+    _credential_env(monkeypatch, tmp_path)
+    query = baseline._build_url().query
+    assert query["ssl_check_hostname"] == "true"
+    assert query["ssl_ca"]
+
+
+def test_hostname_check_relaxable_only_in_declared_dev_staging(monkeypatch, tmp_path):
+    """官方镜像自签证书无 SAN：显式 dev/staging 才允许放宽，且 CA 仍必填。"""
+    _credential_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SPARKRISE_DB_SSL_CHECK_HOSTNAME", "false")
+    monkeypatch.setenv("SPARKRISE_ENVIRONMENT", "dev")
+    assert baseline._build_url().query["ssl_check_hostname"] == "false"
+    monkeypatch.setenv("SPARKRISE_ENVIRONMENT", "staging")
+    assert baseline._build_url().query["ssl_check_hostname"] == "false"
+
+
+@pytest.mark.parametrize("env", ["production", ""])
+def test_hostname_check_relaxation_refused_in_production_or_unlabeled(monkeypatch, tmp_path, env):
+    """生产（以及未声明环境）不许关主机名校验：不能靠漏设变量降级。"""
+    _credential_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SPARKRISE_DB_SSL_CHECK_HOSTNAME", "false")
+    if env:
+        monkeypatch.setenv("SPARKRISE_ENVIRONMENT", env)
+    with pytest.raises(RuntimeError, match="主机名"):
+        baseline._build_url()
+
+
+def test_hostname_check_flag_must_be_boolean_text(monkeypatch, tmp_path):
+    _credential_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("SPARKRISE_DB_SSL_CHECK_HOSTNAME", "0")
+    with pytest.raises(RuntimeError, match="true or false"):
+        baseline._build_url()
+
+
+def test_relaxed_hostname_check_still_requires_ca(monkeypatch, tmp_path):
+    """放宽只去主机名比对，不是退回明文：缺 CA 文件必须拒绝。"""
+    _credential_env(monkeypatch, tmp_path, ca=False)
+    monkeypatch.setenv("SPARKRISE_DB_SSL_CHECK_HOSTNAME", "false")
+    monkeypatch.setenv("SPARKRISE_ENVIRONMENT", "dev")
+    with pytest.raises(RuntimeError, match="CA"):
+        baseline._build_url()
+
+
 def test_cascade_fk_is_not_equivalent_to_restrict():
     expected = {
         "example": dict(

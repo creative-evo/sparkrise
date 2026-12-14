@@ -336,6 +336,12 @@ def _run_handler(
 
     异常**不吞**：Celery 据此把任务记成失败（control 的 unknown 核对能看到）。
     """
+    # 生产：没有可用签署快照就不许执行新任务（§12.2 过期停新准入）。
+    # 非生产这项是空操作（不改变 dev/test 行为）。延迟导入避免模块级循环依赖。
+    from sparkrise.app.worker_bootstrap import require_signed_config
+
+    require_signed_config()
+
     factory = _SESSION_FACTORY or _default_session_factory
     # 上下文在**loop 内**构造：engine 绑定的是子进程长期 loop，
     # 在 Celery 的工作线程里取会拿到另一个 loop 的 Engine。
