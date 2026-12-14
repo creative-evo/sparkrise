@@ -1,24 +1,83 @@
 # SparkRise
 
-当前目标：[21 V6.1完整技术方案](deliverables/21-前端后端AI与部署完整技术方案.md)，WL-097/2026-12-10。九业务模块的模块化单体；Vue客户/管理两端，Python/FastAPI一个web，一control＋六Celery worker，Celery Redis Broker。MySQL单sparkrise库/模块前缀，Nacos仅非敏感运行配置及SecretRef，首期Secret最小只读挂载/未来密钥服务adapter，动态OAuthToken加密版本存储。
+SparkRise 是面向客户的 AI 营销内容生成平台，包含客户前端、独立管理前端和 Python 后端。后端采用九模块的模块化单体，通过独立 HTTP/API 服务对接外部 AI 能力。
 
-8常驻应用服务/18应用DB池上限，13固定Celery队列/SQL死信；94表定义1790字段186规划位置430关系定义不是已建表统计。公开175方法/138族、客户27管理13路由、31CFG/49UE/106追踪保留。原七阶段/真实模型/Qdrant混合检索/HyperFrames＋可信GSAP/FFmpeg、原六/ai、可配置业务树/独立后台/本人私聊继续；本批方案已切Celery，未引入DBOS；代码/实际部署未切换。
+本文说明项目依赖文件和部署制品使用的技术栈，不代表所有功能或生产部署已完成。下表为依赖声明范围，精确安装版本以各工程锁文件为准。
 
-- 施工治理：[AGENTS](AGENTS.md)、[裁决00](deliverables/00-主理人裁决单.md)、[实施04](deliverables/04-功能单元任务卡.md)、[总手册30](deliverables/30-从0到1开发交付总手册.md)。
-- 模块与运行：[24](deliverables/24-后端模块化单体与AI模块详细设计.md)；API/DTO：[03](deliverables/03-技术方案.md)/[31](deliverables/31-接口DTO与内部事件实施合同.md)；AI：[32](deliverables/32-AI工作流结构化输出与评测规范.md)。
-- 事务/字典：[25](deliverables/25-目标数据库表结构与迁移设计.md)/[26](deliverables/26-完整目标数据库设计说明.md)；查询：[36](deliverables/36-模块查询执行与一致性规范.md)；规范：[37](deliverables/37-开发规范与安全工程准则.md)。
-- 前端/身份/后台/私聊：deliverables/23、27、28、29；需求01/产品02和原始docs/materials只读证据。
-- 部署/Secret/Nacos：[部署方案](docs/DEPLOYMENT-GUIDE.md)§12；[备份](deploy/backup/README.md)；[开通验收33](deliverables/33-外部依赖开通与上线验收资料清单.md)。
-- 审核：[34](deliverables/34-原始需求与当前设计一致性审核.md)/[35](deliverables/35-项目文档整体架构与逻辑审核报告.md)；[变更22](deliverables/22-文档修改清单列表.md)§47；状态08/38/日志07/39。
+## 前端技术栈
 
-代码/配置/DDL/真实部署需具体计划明确批准。deploy实物与archive历史不等于当前方案实现，旧24/36文件名已重命名，旧微服务/生产KMS必选条款退役。40保历史评估，41保未采纳框架比较，均不能覆盖21；技术只维护Markdown，原DOCX归档ZIP保持取证。
+客户前端位于 `frontend/`，管理前端位于 `admin-frontend/`；两者独立构建，采用相同基础技术栈。
 
-开发完成须按[37号规范](deliverables/37-开发规范与安全工程准则.md)§16完成自测/单元/集成与报告，Celery专项§17、测试规范验收§18；全部真实结果按not_run/blocked登记，不能以文档通过代运行。
+| 技术 | 依赖声明 | 用途 |
+| --- | --- | --- |
+| Vue | `^3.5.47` | 页面与组件开发，Composition API |
+| TypeScript | `^6.0.3` | 静态类型检查 |
+| Vite | `^8.4.2` | 开发服务与生产构建 |
+| Vue Router | `^5.7.0` | 路由与 History 模式导航 |
+| Pinia | `^4.1.0` | 会话摘要、界面状态与编辑状态 |
+| TanStack Vue Query | `^5.108.7` | 服务端数据查询、缓存与变更管理 |
+| Element Plus | `^2.14.9` | UI 组件 |
+| vue-tsc | `^3.4.1` | Vue 单文件组件类型检查 |
+| Vitest | `^5.1.2` | 单元测试 |
+| Vue Test Utils / jsdom | `^2.6.0` / `^31.2.0` | 组件测试与 DOM 测试环境 |
 
-[42号缺口复核](deliverables/42-开发缺口核查报告.md)现为V3.0/WL099：13项逐源纠错并修真实细化，原服务器全空/零风险删除无可追溯证据不采纳；只文档，实际制品仍待批准实施。最新记录22§49，所属技术源保持21 V6.1/24 runtime.v6，不能按旧报告重建平行架构。
+前端生产镜像使用 Node.js `22.22.1` 构建，由 Nginx 提供两套独立静态站点。普通接口使用 HTTP/JSON，任务进度和对话事件使用 SSE。
 
-[44号施工核查](deliverables/44-开发缺口核查报告V4.md)已修V4.1，真实设计/计划差距已补，实际制品仍未实施；[43号](deliverables/43-S0批次实施计划与批准单.md)V2.0集中四个独立待审工作包，不是已批准执行。Redis/卷/资源/维护和PITR/权限只所属源，最新修改22§50，框架/接口/字段/原业务范围保持。
+依赖清单：[客户前端 package.json](frontend/package.json)、[管理前端 package.json](admin-frontend/package.json)。各自使用 `package-lock.json` 锁定依赖。
 
-[46号网关层评估](deliverables/46-网关层职责与架构选型评估.md)：保留Nginx入口职责和同web应用鉴权，首期不新增独立API网关。21/37旧术语已纠正，真实Nginx配置未适配，不能按旧双upstream施工；最新修改22§51，专题工程验收均not_run。
+## 后端技术栈
 
-58-A当前交付：见[分阶段批准与状态](deliverables/58-生产整改补复制与部署分阶段实施批准计划.md)和[本地整改验证](deliverables/workplans/production-remediation/verification.md)。本轮仅本地制品修正、自测和正式目录补复制；未SSH、未生产部署。Secret/Nacos启动装配、真实第三方AI闭环、监控/完整灾备及真实隔离验收仍为后续门禁，不能用上述历史“待实施”或本轮静态通过推断整个系统已可上线。
+后端位于 `backend/`，使用 FastAPI 提供接口，Celery 执行异步任务。模块之间通过本地 typed port 和 DTO 协作。
+
+| 技术 | 依赖声明 | 用途 |
+| --- | --- | --- |
+| Python | `>=3.12,<3.13` | 后端运行环境 |
+| FastAPI | `>=0.115,<0.116` | HTTP API 框架 |
+| Uvicorn | `>=0.32,<0.33` | ASGI 服务 |
+| Pydantic | `>=2.10.4,<2.11` | DTO、输入校验和结构化数据 |
+| Pydantic Settings | `>=2.7,<2.8` | 配置模型与加载 |
+| SQLAlchemy AsyncIO | `>=2.0.36,<2.1` | 异步数据库访问与事务管理 |
+| asyncmy | `>=0.2.9,<0.3` | MySQL 异步驱动 |
+| PyMySQL | `>=1.1.1,<1.2` | 迁移工具使用的同步 MySQL 驱动 |
+| Alembic | `>=1.13,<1.14` | 数据库版本与迁移管理 |
+| Celery / Kombu | `>=5.7,<5.8` | 异步任务与消息传输 |
+| redis-py | `>=6.4,<7` | Redis 客户端；与 Redis 服务端版本分别管理 |
+| HTTPX | `>=0.27,<0.28` | 外部 AI、配置中心及第三方 HTTP 调用 |
+| structlog | `>=24.4,<25` | 结构化日志 |
+| argon2-cffi | `>=25.1,<26` | 用户口令哈希 |
+| cryptography | `>=51,<52` | 签名验证与加密基础能力 |
+
+后端开发检查使用 pytest、pytest-asyncio、pytest-cov、Ruff 和 MyPy。
+
+依赖清单：[pyproject.toml](backend/pyproject.toml)，精确版本：[uv.lock](backend/uv.lock)。
+
+## 数据与中间件
+
+下列版本来自当前 Compose 镜像声明，不代表云端已安装或运行的版本。
+
+| 组件 | 镜像声明版本 | 用途 |
+| --- | --- | --- |
+| MySQL | `8.4` | 单业务库 `sparkrise`，使用模块表前缀区分数据归属 |
+| Redis | `8` | cache/work 两实例，分别承载缓存会话与 Celery Broker 等工作传输 |
+| Nginx | `1.27-alpine` | HTTPS 入口、双域路由、API/SSE 反向代理与静态站点 |
+| Nacos | `2.4.3` | 非敏感运行配置、SecretRef 与配置版本；不用于服务注册发现，不存密钥值 |
+| Qdrant | `1.12.4` | 向量检索存储 |
+| MinIO | `RELEASE.2024-12-18T13-15-44Z` | S3 兼容对象存储 |
+
+首期部署使用 Docker 与 Docker Compose。当前后端为模块化单体，同一后端制品按 web、control 和六个 Celery prefork worker 分工运行。
+
+密钥和真实环境凭据通过仓库外受控配置及只读挂载提供，不写入 README、源码或依赖锁文件。
+
+## 工程目录
+
+```text
+sparkrise/
+├── frontend/          # 客户端 Vue 工程
+├── admin-frontend/    # 管理端 Vue 工程
+├── backend/           # FastAPI、业务模块与 Celery 运行代码
+├── db/                # DDL、迁移与数据库生成输入
+├── deploy/            # Dockerfile、Compose、Nginx 与备份工具
+└── tools/             # 数据库及开发辅助工具
+```
+
+部署制品说明：[deploy/README.md](deploy/README.md)。项目协作规则：[AGENTS.md](AGENTS.md)。
