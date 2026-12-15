@@ -81,20 +81,39 @@ export async function send<T>(request: TransportRequest): Promise<TransportRespo
     payload = JSON.stringify(request.body)
   }
 
-  let response: Response
-  try {
-    response = await fetch(buildUrl(request.path, request.query), {
+  const url = buildUrl(request.path, request.query)
+  const doFetch = () =>
+    fetch(url, {
       method: request.method,
       headers,
       body: payload,
       credentials: 'include',
       signal: request.signal ?? null,
     })
+
+  let response: Response
+  try {
+    response = await doFetch()
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') {
       throw new ApiError({ kind: 'abort', message: '请求已取消', cause })
     }
-    throw new ApiError({ kind: 'network', message: '网络异常，请检查连接后重试', cause })
+    // 纯读请求遇到浏览器层网络瞬断（连接被重置 / HTTP/2 GOAWAY / 冷连接超时）
+    // 就地重试一次再判定失败：用户「隔一会儿再用」时最常见的正是这种一次性抖动。
+    // 写请求绝不自动重放（03 §19：超时后必须先查原单）。
+    if (request.method === 'GET' && !request.signal?.aborted) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      try {
+        response = await doFetch()
+      } catch (retryCause) {
+        if (retryCause instanceof DOMException && retryCause.name === 'AbortError') {
+          throw new ApiError({ kind: 'abort', message: '请求已取消', cause: retryCause })
+        }
+        throw new ApiError({ kind: 'network', message: '网络异常，请检查连接后重试', cause: retryCause })
+      }
+    } else {
+      throw new ApiError({ kind: 'network', message: '网络异常，请检查连接后重试', cause })
+    }
   }
 
   const body = await readBody(response)
