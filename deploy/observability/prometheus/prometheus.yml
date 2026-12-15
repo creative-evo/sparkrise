@@ -1,0 +1,91 @@
+# Prometheus 抓取配置 —— 阶段 1/2/3（`59` §3.4 / §2.2 W-02）
+#
+# 【阶段标注】
+#   - 阶段 1/2 已用：global / scrape_configs（web 私网 mTLS + 每主机 textfile）
+#   - 阶段 2：TSDB 保留 7 天候选 + 卷容量上限（在 compose.observability.yml 命令行）
+#   - 阶段 3：rule_files 已指向规则文件（`sparkrise.rules.yml`），alerting 指向
+#     Alertmanager；`up` 抓取失败/stale/absent 规则已配
+#
+# 【契约】
+#   - 抓取间隔 15~30 秒（`59` D-06 测试期候选）；**心跳仍是 10 秒**，不因抓取
+#     间隔改成 30 秒（`49` §6 / D-16）
+#   - TSDB 保留 7 天（测试期候选）+ 磁盘容量上限，**先到上限先删**
+#   - 只抓 web 私网 mTLS 端点与每主机 Alloy textfile exporter（候选 A，`59` D-02）；
+#     不启用 remote-write receiver（`49` §4 原文：该 receiver 默认不假定已启用）
+#   - 跨主机一律用**固定受审地址**，不靠 compose 服务名发现（`49` §4 / D-03）
+#
+# 【替换点】下面 __SR_*__ 占位符由部署侧填写（值不入 Git）；未替换前配置不可用。
+
+global:
+  scrape_interval: 15s          # 候选 15~30s（测试期），生产按 33 签署
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    environment: __SR_ENVIRONMENT__
+
+# 阶段 3：指标告警规则（R-01~R-15 见 59 §5.2；唯一规则来源是 Prometheus，Grafana 只展示）
+rule_files:
+  - /etc/prometheus/rules/*.rules.yml
+
+# 阶段 3：规则产生的告警送 Alertmanager（路由/分组/抑制/静默，见 alertmanager.yml）
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["__SR_ALERTMANAGER_TARGET__:9093"]
+
+scrape_configs:
+  # ① web：只监控网 / mTLS telemetry-reader / 只读内存 ≤256KiB / 1 秒（31 §17）
+  #    路径是 /internal/metrics；公网 Nginx 不代理它。
+  - job_name: web-internal-metrics
+    scheme: https
+    metrics_path: /internal/metrics
+    tls_config:
+      ca_file: /etc/prometheus/certs/telemetry-ca.pem
+      cert_file: /etc/prometheus/certs/telemetry-reader.crt
+      key_file: /etc/prometheus/certs/telemetry-reader.key
+      # 私网固定地址：证书里必须真的是这个主机名，不做 InsecureSkipVerify
+      server_name: __SR_METRICS_PRIVATE_HOST__
+    static_configs:
+      - targets: ["__SR_WEB_PRIVATE_TARGET__:8443"]
+
+  # ② 每主机 textfile：Alloy 的 prometheus.exporter.unix textfile collector（候选 A）
+  #    只读受审目录，不暴露宿主根/Docker socket；端点只在私网可达。
+  - job_name: host-workload-textfiles
+    scheme: http
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["__SR_ALLOY_TARGET__:9100"]
+        labels:
+          source_kind: textfile
+
+  # ③ 中间件只读采集（D-04）：受审 exporter + 只读监控身份（不授业务 SELECT/root，
+  #    不占 18 应用连接预算；连接独立计入运维预算）。`49` §6 要求 MySQL/Redis 用
+  #    受审 exporter/Alloy 集成采集器，不能假设 Prometheus 自动识别中间件。
+  - job_name: middleware-mysql
+    scheme: http
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["__SR_MYSQL_EXPORTER_TARGET__:9104"]
+        labels:
+          source_kind: exporter
+          middleware: mysql
+
+  - job_name: middleware-redis-cache
+    scheme: http
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["__SR_REDIS_CACHE_EXPORTER_TARGET__:9121"]
+        labels:
+          source_kind: exporter
+          middleware: redis
+          role: cache
+
+  - job_name: middleware-redis-work
+    scheme: http
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["__SR_REDIS_WORK_EXPORTER_TARGET__:9121"]
+        labels:
+          source_kind: exporter
+          middleware: redis
+          role: work

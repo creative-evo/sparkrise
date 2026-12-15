@@ -1,0 +1,53 @@
+# Alertmanager 配置 —— 阶段 3 制品（`59` §5.2/§5.4、`49` §6）
+#
+# 【路由/分组/抑制/静默】
+#   - 分组：group_by 含 alertname/environment/workload/owner，**不按 instance**
+#     （避免 8 workload×实例刷屏，`49` §6）
+#   - 去重：Alertmanager 原生；同一 alertname+label 集只一条
+#   - 抑制：①维护窗口抑制信息级与可预期一般级；②监控整体失联时抑制下游派生告警；
+#     ③上位故障（如 DB 不可用）抑制其派生的下游告警
+#   - 静默：必须有到期时间 + 操作者记录；**不能永久隐藏关键费用/泄漏告警**
+#   - 恢复：每条规则必须有 resolved 通知
+# 【接收人/通道】`49` §6 原文：「本轮未开通/调用任何真实通知渠道」。
+#   故本文件只留**占位路由**（webhook 指向待填），接收人/通道由用户指定并按
+#   `33` EXT-14/EXT-16 另批后填入。凭据值不进 Git/Nacos，走仓库外只读 Secret。
+
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: sr-default
+  group_by: ["alertname", "environment", "workload", "owner"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # 高优先级（critical）：立即路由
+    - matchers: ['severity="critical"']
+      receiver: sr-critical
+      group_wait: 10s
+      repeat_interval: 1h
+      continue: false
+    # 信息级（info）：维护/发布窗口可由静默覆盖（有到期+操作者记录）
+    - matchers: ['severity="info"']
+      receiver: sr-info
+      group_wait: 30s
+      repeat_interval: 12h
+
+# 抑制规则：监控整体失联时抑制下游派生告警，避免"全红"掩盖根因
+inhibit_rules:
+  - source_matchers: ['alertname="SRWebMetricsScrapeDown"']
+    target_matchers: ['severity=~"warning|info"']
+    equal: ["environment"]
+
+receivers:
+  # 占位接收人：真实通道/接收人在 33 EXT-14/EXT-16 指定并另批后替换。
+  # 不配置真实 webhook/邮箱值——避免"配置了就以为是送达"。
+  - name: sr-default
+    webhook_configs: []
+  - name: sr-critical
+    webhook_configs: []
+  - name: sr-info
+    webhook_configs: []
+
+# 静默状态持久化到 Alertmanager 卷（49 §4）；外层必须配到期+操作者记录。

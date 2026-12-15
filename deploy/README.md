@@ -1,92 +1,181 @@
-# deploy部署制品入口与验收边界
+# SparkRise 部署说明
 
-> 当前执行状态见文末“58-A本地整改现状”：仅本地整改，不是生产可用声明；旧命令须按当前门禁审核。
+本文面向完整Git检出，说明当前Docker Compose制品的职责、配置输入、操作顺序与验收边界。仓库内文件引用仅指向已纳入Git的文件；不依赖本地设计目录、工作日志或历史归档。真实环境参数、证书、Secret和批准的配置快照由运维在仓库外提供。
 
-2026-12-14，按56 D02修订。**本文导航当前目标和上线门禁，不证明目录中某制品或服务器已按最新合同验收。** 本轮只改Markdown，没有执行Compose/脚本/DDL/SSH。旧README的WL-114运行/恢复主张原字节已[归档](../archive/process-docs/doc56-conflicts-before-20261214.tar.gz)，不删除历史，也不把其小样本演练升级为当前完整验收。
+以下命令均从仓库根目录执行，仅是操作说明。本次文档更新未构建镜像、连接服务器或执行部署；当前制品不能据此认定已通过生产验收。
 
-## 1. 权威入口
+## 1. 架构与部署拓扑
 
-| 内容 | 唯一 owning source |
+- 后端为九模块的模块化单体，同一后端镜像运行1个web、1个control和6个Celery prefork worker；不是按模块拆成微服务。
+- 8个后端应用服务、14个业务OS进程、6个执行槽，13个固定Celery队列。数据库池上限web4、control2、六个执行子各2，共18；worker父进程0、overflow0，运维连接另计。
+- 客户前端和管理前端分别构建，由两个静态Nginx容器提供页面；不计入8个后端服务。
+- MySQL使用单业务库`sparkrise`；Redis为cache/work两实例，均noeviction，work承载Celery Broker并使用AOF。SQL中的原任务、租约、回执和账本是业务真值。
+- Nacos只承载非敏感运行配置和SecretRef，不承担服务注册发现，不保存密钥值。Qdrant用于向量检索，MinIO用于私有对象存储。
+- 首期使用Docker Compose；Kubernetes为后续演进方向。生产要求Web与重任务分机，当前单机共享网络配置只用于隔离验证或作为按主机拆分的输入，不能直接视为生产分机部署已完成。
+
+## 2. 仓库内部署文件
+
+| 文件 | 职责 |
 | --- | --- |
-| 总架构 | [21-前端后端AI与部署完整技术方案](../deliverables/21-前端后端AI与部署完整技术方案.md) |
-| 运行与队列 | [24-后端模块化单体与AI模块详细设计](../deliverables/24-后端模块化单体与AI模块详细设计.md) §15/16 |
-| 事务/迁移/精确表列权限 | [25-目标数据库表结构与迁移设计](../deliverables/25-目标数据库表结构与迁移设计.md) §23/25；字段以[26](../deliverables/26-完整目标数据库设计说明.md)为准 |
-| 部署/Secret/Nacos/指标/CDN | [DEPLOYMENT-GUIDE](../docs/DEPLOYMENT-GUIDE.md) §12/13/16/18 |
-| 备份与PITR | [backup/README](backup/README.md) §6 |
-| 环境资料与真实门禁 | [33-外部依赖开通与上线验收资料清单](../deliverables/33-外部依赖开通与上线验收资料清单.md)、[43-S0批次实施计划与批准单](../deliverables/43-S0批次实施计划与批准单.md) |
-| 最新审核与实施边界 | [55](../deliverables/55-当前技术文档与前后端代码审核报告.md)、[56](../deliverables/56-当前技术文档逻辑复核报告.md)及[47](../deliverables/47-项目变更记录.md)；状态台账[08](../deliverables/08-未完成工作与遗留问题台账.md) |
+| [compose.app.yml](compose.app.yml) | 8个后端应用服务和客户/管理两套静态站点 |
+| [compose.infra.yml](compose.infra.yml) | MySQL、入口Nginx、Nacos、Qdrant、MinIO |
+| [compose.redis-target.yml](compose.redis-target.yml) | 独立project的cache/work两Redis实例与卷 |
+| [compose.app.isolated.env.yml](compose.app.isolated.env.yml) | 仅dev/staging隔离验证用的按角色ENV叠加，不属于生产凭据路径 |
+| [production.env.example](production.env.example) | 非敏感Compose插值模板，空值必须按环境补齐 |
+| [后端Dockerfile](../backend/Dockerfile) | 同版本后端应用镜像 |
+| [客户前端Dockerfile](Dockerfile.frontend) / [管理端Dockerfile](Dockerfile.admin) | 两套独立Vue静态镜像 |
+| [迁移Dockerfile](Dockerfile.migrate) | 带锁依赖、冻结DDL和Alembic的独立迁移镜像 |
+| [入口Nginx](nginx/nginx.conf)、[普通代理](nginx/proxy-common.conf)、[SSE代理](nginx/proxy-sse.conf) | 双Host允许路径、TLS、代理头与事件流 |
+| [客户静态配置](web-nginx/default.conf) / [管理静态配置](admin-nginx/default.conf) | 各自History fallback与静态缓存，不旁路代理API |
+| [初始化SQL](init/mysql/01-create-domains.sql) | 仅创建业务库，不包含密码、运行账号或宽授权 |
+| [备份与恢复说明](backup/README.md) | 当前脚本能力、完整灾备目标与恢复限制 |
 
-所有入口使用精确文件名。旧24只有退役跳转，历史报告和包中的配置不参与当前构建或施工。
+不要从旧工作目录拼装缺失文件。使用隔离叠加或新启动代码前，先确认它们与同一Git版本配套；本机存在但未提交的文件不作为发布依赖。
 
-## 2. 当前目标名册
+## 3. 发布前准备
 
-| 项 | 目标/计数边界 |
+| 项目 | 必须明确的输入 |
 | --- | --- |
-| 后端 | 九模块模块化单体，同一版本化应用制品 |
-| 应用运行 | 1 web＋1 control＋6独立Celery prefork worker；8应用服务/14业务OS进程/6执行槽 |
-| 应用DB池 | web4/control2/六执行子各2=18，父0、overflow0；运维/Nacos/备份/迁移另计 |
-| 数据 | 单sparkrise业务库、九模块表前缀；Nacos官方独立库不当业务域删除 |
-| 传输 | Celery Redis Broker，13固定队列、共同受审前缀；原SQL意图/租约/call/账本权威 |
-| Redis | cache/work两实例，均noeviction；cache不驱逐安全状态，work AOF只是运输恢复辅助 |
-| 配置与密钥 | Nacos只非敏感整版运行配置/SecretRef；静态值和Key在仓库/镜像外按workload只读挂载；动态Token仅distribution成熟AEAD密文版本 |
-| 入口 | Nginx代理同一个web、客户/console固定双realm；生产web与重任务分机；K8s后置 |
+| 主机与资源 | Linux主机清单、Web/重任务分工、CPU/RAM/磁盘、私网互通、时钟与维护窗口 |
+| 制品 | release ID、后端/两前端/迁移镜像及digest、锁文件版本，保可用的兼容回退制品 |
+| 域名与TLS | 不同的客户与console域名、DNS、覆盖两域的证书、到期与轮换安排 |
+| 数据设施 | MySQL/Redis/Qdrant/对象存储/Nacos的实际端点、环境隔离、最小权限与持久化位置 |
+| 安全材料 | 按workload的Secret/Key只读目录、引导与授权manifest、信任公钥、用途与版本 |
+| 恢复和值守 | 可用备份与隔离恢复证据、原调用对账、监控采集/告警送达、值班与回退责任 |
 
-**运行身份只有8个**：sr_web、sr_control、sr_w_ic、sr_w_ip、sr_w_bc、sr_w_bp、sr_w_media、sr_w_integration，分别绑定对应workload，具体名称/Host/精确表列/允许动作由25§25受审DbPermissionManifest校验。迁移、业务备份、全实例恢复、binlog归档、Nacos、审计等是独立运维用途，不能混算为“11运行身份”或18池。历史sr_audit不自动获得全库reader；有必要时只注册安全port/批准列权限。真实账号是否存在/权限是否正确必须另行盘点，不因本表执行建号或GRANT。
+现有资源先盘点：project、容器、网络、卷和数据库归属不清时，不直接全量up/down、清库、重建卷或覆盖数据。
 
-## 3. 文件责任与上线前检查
+## 4. Compose参数与网络
 
-| 制品 | 当前责任 | 必须取得的证据 |
-| --- | --- | --- |
-| compose.infra.yml | MySQL/Nginx/Nacos/Qdrant/对象等基础设施 | 冻结配置/镜像hash、实际拓扑与网络/Secret/容量；不重复启动整套infra预建Redis |
-| compose.redis-target.yml | 独立受审project内cache/work及新卷 | 两noeviction、ACL/TLS/真实cgroup/AOF/满内存、旧卷隔离/单writer，详部署§16 |
-| compose.app.yml及镜像入口 | 同版本web/control/六worker与两静态前端构建 | 8/14/18/13、健康/签署配置/父子资源/网络与分机；不把静态容器算第九应用服务 |
-| init/mysql与权限工具 | 批准范围内schema/初始化/精确授权 | 真实迁移head、可恢复备份、最小身份/表列清单；现有库不靠重启重跑initdb |
-| nginx及web-nginx片段 | 双realm/History/SSE/私网metrics | 实际nginx检查＋真实HTTPS/Host/Origin/CSRF/SSE/伪代理头/Range/日志反例 |
-| backup/backup.sh、restore.sh、archive-binlog.sh | 必须符合backup README的业务包/完整PITR包合同 | 文件存在/版本/范围/退出码/manifest/hash/连续binlog和隔离恢复；脚本名存在不等实现或验收 |
+将[模板](production.env.example)中的非敏感值保存到仓库外受控文件，例如由运维指定的绝对路径。`--env-file`只用于Compose插值，不会自动把文件全部注入容器，也不会自动导入当前shell。
 
-Compose project名/容器名/挂载路径/Host/端口必须随受审环境manifest冻结，不能从本README猜默认目录名、把单机DNS当跨机服务发现，或不核现存卷就整目录up。新增/修改制品先具体计划获批，运行变更另记47；本轮不给无环境范围的up/reload/恢复命令。
+重点参数：
 
-## 4. 不可延后的安全门禁
+| 参数 | 含义 |
+| --- | --- |
+| `SPARKRISE_ENVIRONMENT` / `SPARKRISE_RELEASE_ID` | 生产显式为production及已冻结release |
+| `SR_IMAGE` / `SR_FRONTEND_IMAGE` / `SR_ADMIN_IMAGE` | 对应发布镜像，不以默认0.1.0或漂移tag代发布冻结 |
+| `SR_APP_NETWORK` | 各Compose共同引用的显式external网络；须预先核验并单独批准创建 |
+| `SR_CUSTOMER_HOST` / `SR_CONSOLE_HOST` | 两个不同DNS主机名，不含协议或路径 |
+| `SR_TLS_ROOT` | 仓库外TLS目录；容器内固定读取fullchain.pem和privkey.pem |
+| `SR_WEB_UPSTREAM` / `SR_CUSTOMER_UPSTREAM` / `SR_CONSOLE_UPSTREAM` | 入口转发的host:port；默认容器DNS仅适用于同一宿主网络 |
+| `SPARKRISE_DB_*`、`SPARKRISE_REDIS_*`、对象/Qdrant端点 | 该主机实际可达的服务地址；口令不放进生产插值文件 |
+| 各角色`SR_*_SECRET_ROOT` / `SR_*_KEY_ROOT` | 不同workload的仓库外目录；分别只读映射到/run/sparkrise/secrets与/run/sparkrise/keys |
 
-- 生产Secret值不放.env、Nacos、Git、镜像、命令行或普通日志；.gitignore不是加密/权限控制。.env如用于本地隔离测试只代表开发兼容状态，不构成生产例外。部署运行的bootstrap只含受审非敏感值/ref，Secret/Key用途与只读UID/ACL/轮换/恢复必须实测。文件只读不防宿主root。
-- /internal/metrics仅监控网、telemetry-reader mTLS及专用代理用途凭据，Nginx与web双验；客户/console入口拒绝。不能以“以后加mTLS”通过生产门禁；具体TLS终止见部署§13补充及31§17。
-- Nginx覆盖并剔除外来代理身份头；客户路径不在console开放，web私网端口不让客户绕过入口。CDN固定鉴权/源站和当前许可另验。
-- Celery运输不带正文/Key，SQL恢复/unknown核费有界，不把ACK、队列为空、healthy或小样本测试当业务成功。
-- 查询不得创建业务实体/隐式初始化；初始化只显式受审用例。媒体/HTML只固定无网无Secret Job，不把容器/浏览器沙箱当可延后选项。
+多个宿主上相同的Docker bridge网络名不会创建跨机网络。分机必须使用受审私网DNS/IP、TLS和防火墙规则；只有在同宿主共享网络时，web:8000等服务名才可直接使用。
 
-## 5. 备份、恢复、保留与回退
+### 配置检查
 
-当前完整合同只见[backup/README](backup/README.md) §6：业务包一次一致快照覆盖全部已激活模块，PITR完整包还要批准的全实例范围/用户授权/连续完整binlog；Nacos真实存储形态/库与签署配置水位单独核定，不默认拷贝运行中的Derby文件就具一致恢复。对象版本/manifest/索引水位配套，Key独立故障域加密保管；不能只保密文而丢解密能力。
+先在shell显式设置非敏感路径变量`SR_ENV_FILE`，然后：
 
-work AOF是受限运输证据，恢复不能把旧session/执行器或外部已发生结果倒退；先最新可验墓碑/权限/guard/账本/原call/动态凭据，再单writer评审开放。不自动从AOF启动旧任务，不在生产尝试DROP→恢复；恢复演练在出网封锁的隔离实例进行。
+```bash
+: "${SR_ENV_FILE:?set an absolute path to the reviewed Compose interpolation file}"
+docker compose --env-file "$SR_ENV_FILE" -f deploy/compose.app.yml config --quiet
+docker compose --env-file "$SR_ENV_FILE" -f deploy/compose.redis-target.yml config --quiet
+```
 
-7日/4周/6月等旧保留数字仅历史记录，不作为本轮签署政策。实际保留/销毁、RPO/RTO和主备责任按33 EXT12/13/16批准后冻结；不虚构法定期限或零损失承诺。
+基础设施文件也要独立检查，但它当前仍要求若干敏感ENV，限制见第6节。使用`config --quiet`避免把插值后的凭据打印到普通终端日志；语法/插值通过不代表网络、权限、证书或业务ready。
 
-旧README曾记“3行中文表备份→DROP→恢复”“nginx校验/reload”等，原文和hash保在修改前归档；本轮未复跑、不否定历史发生，也不据其宣布当前全库/财务/隐私/Key/配置/PITR/告警通过。新的实测记录必须含制品/配置/环境hash、批准、精确范围、命令/退出码、验证与失败/回退证据。
+## 5. 生产Secret与签署配置
 
-## 6. 执行顺序与责任
+当前应用生产分支已有本地引导/只读Secret与签署配置加载实现：[启动引导](../backend/src/sparkrise/common/config/bootstrap.py)、[Secret/Key读取](../backend/src/sparkrise/common/secrets/file_ports.py)、[Nacos配置与验签](../backend/src/sparkrise/common/config/nacos_client.py)。真实只读权限、撤销轮换、证书与失联仍须验收。
 
-环境只读盘点→方案/具体制品差异批准→备份可恢复证据→兼容reader/迁移→Secret/签署配置/双realm/八运行单元验证→逐能力业务/故障/质量→容量/告警/恢复签署→单writer放流。任何缺证失败关闭对应准入，保必要原单/费用/墓碑维护；不覆盖新事实回旧库/旧Redis或用HEAD抹在途工作。生产操作与旧资源退役必须另有明确计划批准。
+每个workload在挂载内按`production/<workload>/`读取材料：
 
-## 7. 隔离验证口令入口叠加（dev/staging，G04）
+- `bootstrap.json`：schema_version为sparkrise-bootstrap.v1，绑定environment/workload/application；含nacos绑定、trust和credential_refs，不含Secret值。
+- `manifest.json`：批准的alias/version、用途和读取限制；SecretRef仅有alias/version，引用不等于授予读取权限。
+- Secret实际版本文件由受控运维交付，路径与FileSecretPort约定相符；私有事件HMAC、任务签名与Token加密Key分用途，不复用数据库口令。
 
-`compose.app.yml` **刻意不下发任何口令**：`Settings` 的 db/redis 三个口令字段必填无默认，缺则八个应用服务启动即 fail-closed。这是设计而非缺陷。生产入口是 D1 的只读 Secret 挂载装配（`{SR_*_SECRET_ROOT}/{env}/{workload}/bootstrap.json` + `manifest.json`，见 `common/config/bootstrap.py`），且 production 下 `Settings` **直接拒绝** ENV 提供的凭据字段（§58-A 第 4 条禁明文 ENV 绕过）。
+当前生产引导要求db_password、redis_cache_password、redis_work_password、object_access_key、object_secret_key、nacos_username、nacos_password的有效引用；llm_api_key是可选能力凭据，只向实际需要的workload分配。各角色的账号和对象权限仍必须最小化，不能全部使用root或全权Key。
 
-dev/staging 隔离验证要起服务时，用叠加文件 [compose.app.isolated.env.yml](compose.app.isolated.env.yml)：八个角色各挂**自己那一份**仓库外 owner-only env 文件，`--env-file` 只做插值，不参与容器 ENV。文件头列了必需的 8 个 `SR_*_ENV_FILE` 与每份文件的最小内容（三个口令 + 无其它键，`Settings` 是 `extra="forbid"`）。
+生产启动拒绝通过SPARKRISE凭据环境变量绕过文件加载；不使用隔离ENV叠加。Nacos端点由本地引导固定，必须HTTPS、非public namespace且有认证；验签kid/公钥来自本地信任根，内网自签CA需通过受审引用提供。Nacos返回的地址/脚本不能自行扩大出网或权限。
 
-必须承认：该路径把口令注入容器 ENV，**违反部署 §12.3「Secret 不进 ENV」**，因此不属于生产发布路径——生产分支会拒绝这种输入。回退 = 不传第二个 `-f`，基础编排字节不变、缺口令立即恢复 fail-closed。静态对账见 `backend/tests/unit/test_deployment_contract.py` 的 G04 组（含八角色用 compose 真实 environment 还原 `Settings()` 的启动验证）。
+签署配置须有正确环境、应用、版本、hash、签名与有效期；当前实现有续期/有效期守卫。Web/control持续续期，worker按任务入口检查和按需续期；不能把过期快照永久作为新准入依据。具体续期行为以同版本源码和测试核对，不在bootstrap v1擅加未注册字段。
 
-## 58-A本地整改现状与生产禁止误用（2026-12-14）
+## 6. 当前基础设施制品的生产限制
 
-本节是当前制品状态，历史“已验/可运行”不能替代本版验收。用户只批准58-A本地修改/自测/补复制，**未批准SSH或生产部署**。保持21九模块单体/一个sparkrise/8后端14进程18池/13队列；另有两套独立静态站点，不计后端服务数。
+[compose.infra.yml](compose.infra.yml)仍通过ENV给MySQL/Nacos/MinIO提供部分凭据；[Redis编排](compose.redis-target.yml)仍含口令插值。这些制品**尚不能作为符合生产只读Secret目标的一键配置**，应用生产分支已支持文件凭据不等于整个基础设施也已适配。
 
-1. 三Compose引用同一显式external SR_APP_NETWORK，单机隔离验证先单独批准创建网络；不会由compose自动创建。Web与重任务生产分机仍需实际主机/端点/TLS/私网计划，不能把此单机profile直接当生产拓扑。
-2. 后端统一镜像，web仅/healthz存活探针；control/六worker禁用HTTP探针，不冒业务ready。/readyz和worker/control观察、监控告警仍需D1/D2真实验收；容器Running不算通过。
-3. 独立客户和console Vue制品由Dockerfile.frontend/admin构建，静态origin无API代理；外层Nginx模板仅替换白名单域/上游变量，两域不同且固定允许路径，真实events禁缓冲，未知Host与内部/跨realm拒绝。SR_TLS_ROOT只读挂载有效双域证书，正式域/DNS/SAN/过期/代理可信网段须B确认；原host-gateway路径停用。此处两域允许路径不是后端Host/Origin授权的替代。
-4. deploy/production.env.example只有非敏感插值，不能整份.env传八服务。每workload分别挂Secret/Key根，不能添加明文ENV绕过后宣称生产ready；基础设施旧凭据ENV模式也未获生产认可（D1也不改compose.infra的明文ENV）。**D1本地代码已落地**（common/config/bootstrap.py本地信任根+只读凭据装配、nacos_client.SignedConfigGate验签/版本水位/safe_config值域、lifespan/worker_bootstrap/control/readiness接入、production下Settings直接拒绝ENV凭据；**（2026-12-14补）SignedConfigGate已加周期续期**：默认300s且不超过valid_until前1/3，临时失败有界退避(30s→上限=周期)、安全失败不采用新快照、旧快照只到自己的valid_until；web/control挂常驻续期任务，worker因bridge每任务清残留任务改为任务入口按需续期+过期拒任务；续期周期不可由`sparkrise-bootstrap.v1`配置（31§29.11已冻结字段表，改需v2+reader-first）），但**真实权限/撤销/轮换/过期/失联验收T-CONF01~10与T-SEC01~12仍not_run**，不得以本地单测宣称生产ready。dev/staging隔离验证另用deploy/compose.app.isolated.env.yml（八角色各一份仓库外owner-only env文件，--env-file只插值）；该路径把口令注入容器ENV、违反部署§12.3，生产会被Settings拒绝，不是生产例外。
-5. 初始化SQL仅建业务库，不含密码/创建用户/宽授权。既有grants SQL及旧gen_grants不能执行到生产；25§25精确manifest、角色闭包/撤权/TLS/Secret与实际拒绝验证另行批准。runtime_principals脚本只是静态计划检查，不是权限apply。
-6. 迁移镜像从仓库根构建：`docker build -f deploy/Dockerfile.migrate ... .`（仅命令说明，本轮未构建）。同步驱动PyMySQL已锁。迁移要求sr_migrate、外部owner-only口令文件SPARKRISE_DB_PASSWORD_FILE、校验CA文件SPARKRISE_DB_SSL_CA_FILE，拒绝原始ENV口令路径；TLS主机名校验默认强制（ssl_check_hostname=true），仅SPARKRISE_DB_SSL_CHECK_HOSTNAME=false且SPARKRISE_ENVIRONMENT显式为dev/staging时放宽（官方镜像自签CA无SAN），生产与未声明环境拒绝、CA文件仍必填；在线在stamp/upgrade前核185表/字段类型NULL/PK/必要索引/FK，离线基线拒绝。先安装批准DDL才准标记，不能空库stamp；后续迁移须维护对应版本的校验，不支持凭空autogenerate，不能将当前检查器用于未知未来head。
-7. FK生成输入已由archive迁至db/schema/expanded_foreign_keys.json，26仍唯一字段源；`gen_ddl.py --check`不建表。94定义/1790逻辑字段/186规划位置中185激活，迁移预留位置不是遗漏的业务表。
-8. backup/restore当前仅plan/本地精确包校验，不执行备份恢复/自动删除。使用方式和剩余PITR、对象Key墓碑账务、离机加密及真恢复门禁唯一[备份README](backup/README.md)§6/7；旧参数拒绝不是生产灾备能力已实现。
+此外，基础Nacos服务未直接提供生产所需的受审HTTPS入口。必须先完成并验收私网TLS/认证端点和凭据交付方式，或接入已有合规基础设施；不能改bootstrap为HTTP、补明文ENV、关闭校验来消除启动错误。
 
-A验证只覆盖本地合同/单元、两前端类型/生产构建及DDL静态检查；Docker镜像/nginx -t/真实prefork、MySQL/TLS/页面点击/供应商/告警/恢复均需后续隔离验收。没有Docker不能标容器通过。D1～D4和实际域名/分机/第三方接口资料仍阻生产发布；不承诺零漏洞或已上线。每次发布先冻结digest/SBOM与实际manifest、备份回退证据，再单独批准写入范围。
+生产Web与重任务分机还需冻结每主机服务选择、镜像、端点/网络、资源和挂载。当前文件没有完整的生产分机执行清单，不给出把8个后端全部混部的一键生产命令。上述缺口未闭合前，保持未准入状态，不将容器Running当验收通过。
+
+## 7. 镜像构建
+
+在构建端显式设置受审的镜像名称；以下变量不会由Compose插值文件自动进入shell：
+
+```bash
+: "${SR_IMAGE:?set backend image}"
+: "${SR_FRONTEND_IMAGE:?set customer frontend image}"
+: "${SR_ADMIN_IMAGE:?set console frontend image}"
+: "${SR_MIGRATION_IMAGE:?set migration image}"
+docker build -f backend/Dockerfile -t "$SR_IMAGE" backend
+docker build -f deploy/Dockerfile.frontend -t "$SR_FRONTEND_IMAGE" frontend
+docker build -f deploy/Dockerfile.admin -t "$SR_ADMIN_IMAGE" admin-frontend
+docker build -f deploy/Dockerfile.migrate -t "$SR_MIGRATION_IMAGE" .
+```
+
+后端用Python3.12与uv.lock；两端用Node22.22.1与各自package-lock。两套前端Dockerfile包含COPY tests，不能通过忽略测试目录缩减输入。构建成功后仍需冻结实际digest、审查依赖/镜像与运行用户，并在Linux验证真实prefork行为。
+
+## 8. 数据库与初始化
+
+首次安装在已批准目标上依次安装冻结的[DB-01](../db/ddl-DB-01.sql)、[DB-02](../db/ddl-DB-02.sql)、[DB-03](../db/ddl-DB-03.sql)、[DB-04](../db/ddl-DB-04.sql)及[外键补齐SQL](../db/ddl-99-finalize.sql)。当前基线核185张激活表，不把预留导入位置当一期缺表；已有业务库不能重放初始化、清库或以重启数据库代迁移。
+
+迁移入口为[Alembic配置](../db/alembic.ini)和[迁移校验代码](../db/migrations/env.py)：
+
+- 只用sr_migrate和sparkrise，不能用应用运行身份或root代替。
+- 口令由仓库外SPARKRISE_DB_PASSWORD_FILE提供，TLS CA由SPARKRISE_DB_SSL_CA_FILE提供；生产必须校验证书链与主机名。
+- 仅显式dev/staging可按代码允许的SPARKRISE_DB_SSL_CHECK_HOSTNAME=false放宽主机名比对，CA仍必需；不作为生产豁免。
+- stamp和upgrade都会先核既有表/列类型/NULL/PK/必要索引/FK，空库或不匹配不能盖章；离线模式不能证明基线完整。
+
+[运行身份计划校验器](../backend/tools/bootstrap/runtime_principals.py)只校验计划，不连接数据库或apply授权；建号/精确表列grant/撤旧宽权限需独立批准与真实正反验证。[权限目录说明](../db/grants/README.md)已标明旧宽授权SQL不能作为生产执行清单，不能整目录批量执行。
+
+## 9. dev/staging隔离验证
+
+[ENV叠加文件](compose.app.isolated.env.yml)只向8个角色分别添加仓库外ENV文件。需要提供：
+
+`SR_WEB_ENV_FILE`、`SR_CONTROL_ENV_FILE`、`SR_W_IC_ENV_FILE`、`SR_W_IP_ENV_FILE`、`SR_W_BC_ENV_FILE`、`SR_W_BP_ENV_FILE`、`SR_W_MEDIA_ENV_FILE`、`SR_W_INT_ENV_FILE`。
+
+每份文件至少含该角色的数据库口令、cache口令和work口令；其它启用能力依当前Settings要求提供。文件owner-only、绝对路径，不放Git，不把多角色全权口令合成一份。基础编排的Secret/Key只读挂载仍然需要，叠加不会替代私有事件/签名等材料。
+
+```bash
+: "${SR_ISOLATED_ENV_FILE:?set reviewed dev/staging interpolation file}"
+docker compose --env-file "$SR_ISOLATED_ENV_FILE" \
+  -f deploy/compose.app.yml -f deploy/compose.app.isolated.env.yml config --quiet
+```
+
+该路径将口令放进容器ENV，只适用于已批准的隔离环境；production会拒绝，不能靠改environment标签连接真实生产来绕过。当前业务库名固定sparkrise，隔离需要独立实例/网络/对象和合成材料，不能仅设dev却仍连接生产同名库。
+
+## 10. 启动顺序与验收
+
+以下是生产计划必须具化并批准的顺序，不是已执行记录：
+
+1. 盘点实际主机、现存数据/卷、网络和运行写入者，验证可恢复备份。
+2. 准备基础设施、私网TLS/ACL、Nacos签署快照和每角色只读材料；先闭合第6节限制。
+3. 以独立运维身份完成必要DDL/权限/迁移，记录schema版本与真实拒绝用例。
+4. 按分机清单部署同版Web/control/worker及两静态站点，确认13队列映射、18池预算和无旧writer并跑。
+5. 启动或切换入口Nginx，验证两个Host、证书、允许路径、真实events路径SSE、代理头与源站防绕过。
+6. 验证身份/CSRF/当前授权、私聊本人隔离、报价与原调用/费用、产物交付、异步恢复、监控告警与隔离恢复，再逐能力开放。
+
+/healthz仅说明Web存活；/readyz只验证已装配必要依赖。worker/control的进程存活不能代表模型、队列、权限和整站业务ready。必须测Linux prefork子进程/断线/丢响应，不能用eager、Mock或Windows单进程替代。
+
+Compose查看可使用`ps`和受控日志，但不得把渲染后的配置、凭据或用户正文粘贴进普通报告。当前仓库没有完整监控栈/告警送达与真恢复的发布证明，这些仍是放流前条件。监控端点只允许受审监控私网与telemetry身份/mTLS，入口和Web均需校验，客户/console公网不开放内部指标；不能以IP允许列表替代身份验证，也不额外占用18个应用池预算。
+
+媒体、ASR和浏览器/HTML渲染只能进入固定受限Job，限制CPU/内存/时间/文件量，禁止任意网络与Secret挂载，不把Web进程或宿主Docker socket当执行沙箱。当前还须补齐或核验对应受控执行制品；外部AI由独立HTTP/API交付时，同样要取得幂等/查原单、隐私与执行隔离的能力合同，不能靠名称认定已具备。
+
+应用来源校验、部分依赖故障下限流、收费外呼幂等、产物保存失败与原调用对账，须随最终修复版本做反例验收。部署配置通过不能覆盖业务代码的未解决问题。
+
+## 11. 备份、恢复与回退
+
+[backup.sh](backup/backup.sh)和[restore.sh](backup/restore.sh)当前只支持计划与本地制品校验：
+
+```bash
+bash deploy/backup/backup.sh --plan
+bash deploy/backup/restore.sh --plan
+```
+
+制品验证须精确包目录、backup_id和独立批准manifest SHA；restore验证还需isolated-目标ID与批准白名单。参数和完整边界见[备份说明](backup/README.md)。校验成功不表示真实恢复，旧执行参数被拒绝；当前不能用它们制作或恢复生产备份，也没有已实现的连续binlog/PITR闭环。
+
+正式灾备需业务一致快照、完整日志连续性、对象/Key/墓碑/权限/账本/原调用水位、加密离机与同版本隔离真恢复。共享MySQL实例不能只备业务库后盲回放其他库日志；Nacos存储也须一致导出，不能热拷Derby当恢复证明。
+
+发布失败先关闭受影响新准入、保留原单和账务/删除维护，排空或按原lease恢复，再切换已验证兼容制品。已有新账本、Token、墓碑或外部费用后，不用旧库/旧Redis覆盖新事实；不执行down -v、FLUSHALL或自动清理备份。回退方案必须能找到对应镜像、schema、配置和Key版本，不能只说回到HEAD。

@@ -1,0 +1,106 @@
+# SparkRise 指标告警规则 —— 阶段 3 制品（`59` §5.2 R-01~R-15、§6.4）
+#
+# 【唯一规则来源】首期统一在 Prometheus→Alertmanager；Grafana 只展示，不建
+#   第二套规则（`49` §3 原文）。
+# 【阈值来源】每条规则都注明出处；标「待签」的阈值需按 `49` §6 由样本/压测后
+#   签署，不能当生产政策。
+# 【健康语义】stale/unknown 用 time()-ts 与 absent() 判定，**不补 0、不显示
+#   100% 健康**（`49` §5 原文）。
+# 【校验】本文件须 `promtool check rules` 通过（`49` §7）；本机无 promtool，
+#   故为静态制品，校验状态 not_run。
+
+groups:
+  - name: sparkrise-availability
+    interval: 30s
+    rules:
+      # R-01 抓取失败（31 §17）
+      - alert: SRWebMetricsScrapeDown
+        expr: up{job="web-internal-metrics"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: runtime
+        annotations:
+          summary: "web 私网 mTLS 指标抓取失败"
+          description: "Prometheus 无法抓取 /internal/metrics（up==0）；按 49 §5 显示失联，不显示健康。"
+          runbook: "deploy/observability/README.md#九演练与验收"
+
+      # R-02 工作负载样本过期（10s 心跳，30s 判 stale —— D-07）
+      - alert: SRWorkloadSampleStale
+        expr: time() - sr_workload_sample_timestamp_seconds > 30
+        for: 1m
+        labels:
+          severity: critical
+          owner: runtime
+        annotations:
+          summary: "{{ $labels.workload }} 样本过期超过 30 秒"
+          description: "sample_timestamp 停更 >30s（3×10s 心跳，D-07）；看板应显示 stale/null 而非 0。"
+
+      # R-03 指标源消失（49 §7 主要验收：删一指标源须显示 stale/失联）
+      - alert: SRWorkloadSampleAbsent
+        expr: absent(sr_workload_sample_timestamp_seconds{workload=~".+"})
+        for: 2m
+        labels:
+          severity: critical
+          owner: runtime
+        annotations:
+          summary: "工作负载样本 series 消失"
+          description: "textfile 被删/写不下去；absent() 兜底，显示失联。"
+
+      # R-04 执行子死亡但父存活（49 §7 主要验收）
+      - alert: SRWorkerChildDead
+        expr: sr_worker_child_alive == 0
+        for: 2m
+        labels:
+          severity: critical
+          owner: runtime
+        annotations:
+          summary: "{{ $labels.workload }} 执行子死亡（父仍存活）"
+          description: "只盯父心跳会误判健康；child_alive==0 且 probe_status!=ok。"
+
+      # R-05 磁盘可用率（阈值待签，49 §7 只给行为不给数值）
+      - alert: SRDiskSpaceLow
+        expr: 100 * (node_filesystem_avail_bytes / node_filesystem_size_bytes) < 15
+        for: 5m
+        labels:
+          severity: warning
+          owner: ops
+        annotations:
+          summary: "主机磁盘可用率低于 15%（阈值待签）"
+          description: "数值为建议待签（49 §7）；磁盘满须有界（丢信息级并告警，不拖垮业务）。"
+
+  - name: sparkrise-workload
+    interval: 30s
+    rules:
+      # R-06 队列最老年龄（24 §16.4 候选值）
+      - alert: SROutboxPendingAgeHigh
+        expr: sr_outbox_pending_age_seconds > 60
+        for: 5m
+        labels:
+          severity: warning
+          owner: runtime
+        annotations:
+          summary: "{{ $labels.owner }} Outbox 最老账龄 > 60s（候选值）"
+          description: "24 §16.4 原文：每队列 100000 待处理/最老 60 秒告警仅待测初值；不能只依 10 万深度才报警（49 §6）。"
+
+      # R-10 SQL lease 续失败（24 §16.6）
+      - alert: SRSqlLeaseRenewFailures
+        expr: increase(sr_sql_lease_renew_failures_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+          owner: runtime
+        annotations:
+          summary: "{{ $labels.owner }} SQL lease 续失败"
+          description: "24 §16.6 指标清单；强杀演练验证（T-17）。"
+
+      # R-11 日志丢弃（37 §13.1：丢弃计数存在即须可见）
+      - alert: SRLogDropped
+        expr: rate(sr_log_dropped_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          owner: runtime
+        annotations:
+          summary: "{{ $labels.workload }} 日志被丢弃"
+          description: "队列满或超 4096 字节整行丢弃；属于磁盘/队列压力信号。"

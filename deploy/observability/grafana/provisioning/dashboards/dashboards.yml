@@ -1,0 +1,22 @@
+# Grafana 看板 provisioning —— 阶段 2（`59` §5.1）
+#
+# 四个看板文件在 /var/lib/grafana/dashboards（compose 挂载）：
+#   01-system-middleware.json  系统与中间件
+#   02-api-sse.json            API / SSE
+#   03-tasks-workers-sql.json  任务 / worker / SQL 恢复
+#   04-ai-cost-delivery.json   AI 费用 / 外发 / 备份
+# `49` §6 原文：「不先搭空看板冒验收」——每张看板里"待能力"面板要显式标注，
+# 不能用空看板当验收证据。
+
+apiVersion: 1
+
+providers:
+  - name: sparkrise
+    orgId: 1
+    folder: SparkRise
+    type: file
+    disableDeletion: true
+    editable: false
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

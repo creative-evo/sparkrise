@@ -1,0 +1,67 @@
+# Loki 日志存储配置 —— 阶段 3 制品（`59` §4 W-05 / §5.4、`49` §4）
+#
+# 【保留与上限（硬）】日志保留候选 3 天（49 §6 测试候选）+ 硬磁盘上限 +
+#   轮转/清理门禁；超限先丢信息级并告警。测试期数值是候选、非生产政策，
+#   生产按 33 EXT-12/16 签署。
+# 【不替代真值】Loki 只做"哪个环节报错、相关安全事件日志是什么"（49 §3），
+#   不替代 DB 审计/财务不可变记录。
+# 【标签有限】只接受受控有限 label；正文/正文类字段不进入索引（已由
+#   LogV1Formatter 强制禁入：见 backend/common/observability/logging.py）。
+# 【存储】测试用受限本地卷；生产若用对象存储需独立 bucket/prefix/身份/保留
+#   （49 §4），不在本文件硬编码云凭据。
+
+auth_enabled: false           # 单机内部网络；对外鉴权由私网/运维认证承担
+ingester:
+  # 容器 read_only: true，默认 WAL 目录 `/wal` 不可写 → 放到挂载卷 `/loki/wal`
+  wal:
+    enabled: true
+    dir: /loki/wal
+  lifecycler:
+    ring:
+      kvstore:
+        store: inmemory
+      replication_factor: 1
+  chunk_idle_period: 5m
+  chunk_retain_period: 30s
+  max_chunk_age: 1h
+
+schema_config:
+  configs:
+    - from: "2024-01-01"
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+storage_config:
+  tsdb_shipper:
+    active_index_directory: /loki/tsdb-index
+    cache_location: /loki/tsdb-cache
+  filesystem:
+    directory: /loki/chunks
+
+limits_config:
+  # 保留候选 3 天（49 §6 测试候选；生产按 33 EXT-12/16 签署）
+  retention_period: 72h
+  # 上限：每秒摄入与行数上限（防止日志基数失控）
+  ingestion_rate_mb: 4
+  ingestion_burst_size_mb: 8
+  max_streams_per_user: 1000
+  max_line_size: 16384
+  # 有界：超出先拒/丢，不无限堆积（49 §7 末）
+  reject_old_samples: true
+  reject_old_samples_max_age: 24h
+
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 2h
+  delete_request_store: filesystem
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: info

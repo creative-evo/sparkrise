@@ -1,0 +1,213 @@
+{
+  "uid": "sr-ai-cost-delivery",
+  "title": "SparkRise · AI 费用 / 外发 / 备份",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "tags": [
+    "sparkrise",
+    "monitoring"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "AI 费用 / 外发 / 备份（owner 已提交事实）",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 2,
+      "title": "AI 能力排队/执行时长（待能力接入）",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_ai_call_duration_seconds_bucket",
+          "legendFormat": "{{capability}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "**待能力接入**：AI 相关 owner 指标尚未落登记表（本期只做 producer，D-08）。面板保留但不以空面板冒验收。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "title": "真实 Token / 成本（待能力接入）",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_ai_cost_amount",
+          "legendFormat": "{{capability}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "**待能力接入**：供应商 HTTP200 不等任务成功；费用以账本已提交事实为准。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "title": "外发未知 / 重复（待能力接入）",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_distribution_unknown_total",
+          "legendFormat": "unknown",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "**待能力接入**：外发未知与重复、费用差额由 owner 已提交事实提供。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "title": "最近成功备份时间（待运维接入）",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "time() - sr_backup_last_success_timestamp_seconds",
+          "legendFormat": "{{target}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "**待运维接入**：备份脚本 exit0 ≠ 可恢复；需独立真恢复时间与 binlog 连续水位。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "title": "监控自身：抓取失败/丢弃告警",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "up{job=\"web-internal-metrics\"}",
+          "legendFormat": "web-internal-metrics",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "监控整体失联必须外部报警（R-14），主机与 Prometheus/Alertmanager 同宕也有人通知。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bool"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

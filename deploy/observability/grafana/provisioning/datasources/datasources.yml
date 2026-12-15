@@ -1,0 +1,31 @@
+# Grafana 数据源 —— 阶段 2（`59` §5.1 / §2.2 W-07）
+#
+# 【只读】Grafana 只做查询展示；**不**建第二套告警规则（`49` §3 原文：
+#   首期统一在 Prometheus→Alertmanager，Grafana 先只展示）。
+# 【值来源】Prometheus/Loki 地址来自部署侧环境变量（仓库外 .env / 隔离环境变量），
+#   不写死公网地址；Grafana 自身不获得业务超级管理员权限（`49` §3）。
+# 【无敏感】这里只有数据源地址与只读连接方式，不含任何业务凭据。
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: sr-prometheus
+    access: proxy
+    url: ${SR_PROMETHEUS_URL}
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: "15s"
+      # 抓取间隔 15s（`59` D-06 候选）；与 prometheus.yml 保持一致
+      httpMethod: POST
+
+  - name: Loki
+    type: loki
+    uid: sr-loki
+    access: proxy
+    url: ${SR_LOKI_URL}
+    editable: false
+    jsonData:
+      maxLines: 500

@@ -1,0 +1,183 @@
+# SparkRise v2 · 监控五件套编排 —— 阶段 1 骨架（`59` §2.2 W-01）
+#
+# 依据：`49` §7「后续具体计划应明确拟建 deploy/compose.observability.yml」；
+#       `59` §6.2 阶段 1（PoC）/ §6.3 阶段 2 / §6.4 阶段 3。
+#
+# 【本文件现在能做什么】只有阶段 1 的 PoC：隔离环境起 Prometheus（含 web 私网
+#   mTLS 抓取 + 每主机 textfile 抓取）与每主机一份 Alloy。数据用合成量。
+#
+# 【本文件现在不做什么（阶段标注，不留"以后再说"的空承诺）】
+#   - alertmanager / loki / grafana：阶段 2/3 才接，这里只给**停止状态**的服务
+#     壳并显式标阶段；`49` §6「不先搭空看板冒验收」
+#   - 通知渠道：`49` §6「本轮未开通/调用任何真实通知渠道」，接收人/通道由
+#     用户指定后再批复（33 EXT-14/EXT-16）
+#   - cAdvisor / Docker socket / 宿主根 / privileged：`49` §4 明确本轮不做
+#
+# 【网络】独立网络，**不加入**业务默认网络（`49` §4）。跨主机一律用固定受审
+#   地址 + TLS + 防火墙，不靠 compose 服务名跨机发现（`49` §4 / D-03）。
+#   所有服务非 root、只读根、无 privileged。
+#
+# 【启动（隔离环境）】
+#   docker compose -f deploy/compose.observability.yml \
+#     --env-file <仓库外的观测 Secret/变量文件> up -d prometheus
+#
+# 【回退】PoC 制品只在隔离环境；失败即停，不改生产制品（`59` §6.2 回退）。
+
+name: sparkrise-observability
+
+x-obs: &obs
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "3"
+  labels:
+    sparkrise.managed: "true"
+
+services:
+
+  # ------------------------------------------------------------------
+  # 阶段 1/2：Prometheus（唯一规则来源；本阶段只抓取，不评估告警）
+  # ------------------------------------------------------------------
+  prometheus:
+    <<: *obs
+    image: prom/prometheus:v2.55.1
+    container_name: sr-observability-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # 测试期候选保留 7 天（`59` D-06）；容量上限＝卷配额，先到上限先删
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=2GB
+      # （规则文件在 prometheus.yml 的 rule_files 声明，见 --config.file）
+      # `49` §4：remote-write receiver 默认不假定已启用 → 本阶段不启用（候选 A 是 pull）
+    extra_hosts:
+      # 抓取 web 的私网 mTLS 虚机在宿主 8443（metrics-internal.conf），容器经 host-gateway 访问
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/rules:/etc/prometheus/rules:ro
+      # telemetry-reader 客户端证书与 CA：仓库外只读挂载，按用途最小文件集
+      - ${SR_PROMETHEUS_SECRET_DIR:?观测证书目录必需}:/etc/prometheus/certs:ro
+      - prometheus-tsdb:/prometheus
+    ports:
+      # 只绑私网/回环，禁止公网可达（`49` §4）
+      - "${SR_PROMETHEUS_BIND:-127.0.0.1}:9090:9090"
+
+  # ------------------------------------------------------------------
+  # 阶段 3：Alertmanager（路由/去重/抑制/静默；接收人用仓库外 Secret 引用）
+  # ------------------------------------------------------------------
+  alertmanager:
+    <<: *obs
+    image: prom/alertmanager:v0.27.0
+    container_name: sr-observability-alertmanager
+    profiles: ["phase3"]
+    volumes:
+      - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # 抑制/静默状态持久化（49 §4）；静默必须有到期+操作者记录
+      - alertmanager-data:/alertmanager
+    ports:
+      - "${SR_ALERTMANAGER_BIND:-127.0.0.1}:9093:9093"
+
+  # ------------------------------------------------------------------
+  # 阶段 3：Loki（日志存储与查询；保留 3 天 + 硬磁盘上限）
+  # ------------------------------------------------------------------
+  loki:
+    <<: *obs
+    image: grafana/loki:3.2.1
+    container_name: sr-observability-loki
+    profiles: ["phase3"]
+    command: ["-config.file=/etc/loki/loki-config.yml"]
+    volumes:
+      - ./observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki-data:/loki
+    ports:
+      - "${SR_LOKI_BIND:-127.0.0.1}:3100:3100"
+
+  # ------------------------------------------------------------------
+  # 阶段 2：Grafana（4 看板；只展示，不建第二套告警规则）
+  # ------------------------------------------------------------------
+  grafana:
+    <<: *obs
+    image: grafana/grafana:11.3.0
+    container_name: sr-observability-grafana
+    profiles: ["phase2"]
+    # provisioning 的 ${SR_PROMETHEUS_URL:-...} / ${SR_LOKI_URL:-...} 需要
+    # 容器内 env 才能被 Grafana 插值；不传则两个数据源 url 为空（实测 bug）。
+    environment:
+      SR_PROMETHEUS_URL: ${SR_PROMETHEUS_URL:-http://prometheus:9090}
+      SR_LOKI_URL: ${SR_LOKI_URL:-http://loki:3100}
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "${SR_GRAFANA_BIND:-127.0.0.1}:3000:3000"
+
+  # ------------------------------------------------------------------
+  # 每受监控主机一份（不是"总共五容器"）：只读受审目录，无 docker.sock/宿主根
+  # ------------------------------------------------------------------
+  alloy:
+    <<: *obs
+    image: grafana/alloy:v1.5.1
+    container_name: sr-observability-alloy
+    command: ["run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data", "--server.http.listen-addr=0.0.0.0:12345"]
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # ① textfile 目录：写方是 control/六 worker 父进程，Alloy **只读**
+      - ${SR_METRICS_TEXTFILE_DIR:?textfile 目录必需}:/run/sparkrise/metrics:ro
+      # ② 8 个 workload 日志卷（只读）：只采各卷内 /app/logs/*.log（`59` D-13）
+      - web-logs:/app/logs/web:ro
+      - control-logs:/app/logs/control:ro
+      - w-ic-logs:/app/logs/w-ic:ro
+      - w-ip-logs:/app/logs/w-ip:ro
+      - w-bc-logs:/app/logs/w-bc:ro
+      - w-bp-logs:/app/logs/w-bp:ro
+      - w-media-logs:/app/logs/w-media:ro
+      - w-int-logs:/app/logs/w-int:ro
+      - alloy-data:/var/lib/alloy/data
+    ports:
+      - "${SR_ALLOY_BIND:-127.0.0.1}:9190:12345"
+
+networks:
+  default:
+    # 独立受审网络，不与业务默认网络互通（`49` §4）
+    external: true
+    name: "${SR_OBSERVABILITY_NETWORK:?独立的观测网络必需}"
+
+volumes:
+  prometheus-tsdb:
+  alertmanager-data:
+  loki-data:
+  grafana-data:
+  alloy-data:
+  # 8 个日志卷由 compose.app.yml（项目名 sparkrise-app）创建；这里按**外部卷**
+  # 只读引用，不做第二套日志卷。名字必须与 `docker volume ls` 实际一致。
+  web-logs:
+    external: true
+    name: sparkrise-app_web-logs
+  control-logs:
+    external: true
+    name: sparkrise-app_control-logs
+  w-ic-logs:
+    external: true
+    name: sparkrise-app_w-ic-logs
+  w-ip-logs:
+    external: true
+    name: sparkrise-app_w-ip-logs
+  w-bc-logs:
+    external: true
+    name: sparkrise-app_w-bc-logs
+  w-bp-logs:
+    external: true
+    name: sparkrise-app_w-bp-logs
+  w-media-logs:
+    external: true
+    name: sparkrise-app_w-media-logs
+  w-int-logs:
+    external: true
+    name: sparkrise-app_w-int-logs

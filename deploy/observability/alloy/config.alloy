@@ -1,0 +1,59 @@
+// Alloy 每主机受限采集 —— 阶段 1 最小骨架（`59` §3.3 / §2.2 W-06）。
+//
+// 【阶段标注】
+//   阶段 1（本文件已用）：textfile 目录 → prometheus.exporter.unix → 供 Prometheus 直抓
+//   阶段 3 才接：loki.source.file → loki.write（日志入 Loki，先过白名单/脱敏复核）
+//
+// 【权限边界（硬）】
+//   只读挂载：①8 个 workload 日志卷 ②textfile 目录。
+//   **没有** Docker socket、宿主根、业务卷、DB/模型 Secret（`49` §3 / `37` §13.3）。
+//   取不到的某项系统统计报 unknown，不为补看板去挂宿主根或开 privileged（`49` §4）。
+//
+// 【接线路径 = 候选 A（`59` D-02 = A 先做）】
+//   Alloy textfile collector 暴露批准目录 → 监控私网 Prometheus **直抓**。
+//   不启用 remote-write receiver，不新增写入口/写入身份/WAL。
+//   候选 B（Alloy scrape → remote_write）只在 A 实测不可行时再评估，且须先回写合同。
+
+// ① textfile：只读批准目录，只采集 *.prom
+//    写方（control / 六 worker 父进程）每 10 秒原子替换自身 .prom；
+//    停写后时间戳与内容一起停住，stale 由 Prometheus 规则按 time()-ts 判定
+//    （这里**不**计算 age/健康分，也不因过期删文件）。
+prometheus.exporter.unix "host" {
+  textfile {
+    directory = "/run/sparkrise/metrics"
+  }
+
+  // 只开必要的系统统计与目录（CPU/内存/磁盘与 inode/IO/FD）；
+  // 其余 collector 关闭，取不到就是 unknown。
+  disable_collectors = ["arp", "bcache", "bonding", "btrfs", "conntrack", "dmi", "edac",
+                        "entropy", "fibrechannel", "hwmon", "infiniband", "ipvs", "mdadm",
+                        "nfs", "nfsd", "nvidia", "os", "powersupplyclass", "rapl", "schedstat",
+                        "selinux", "smartctl", "sockstat", "softnet", "systemd", "tcpstat",
+                        "thermal_zone", "udp_queues", "uname", "vmstat", "xfs", "zfs"]
+  set_collectors = ["cpu", "meminfo", "diskstats", "filesystem", "loadavg", "stat", "time", "textfile"]
+}
+
+// ② 日志（阶段 3）：只采应用 `.log` 卷里的受控 JSON 行（`59` D-13）——
+//    已过 LogV1Formatter 的产物，**不采**容器 stdout（可能含第三方 banner/traceback）。
+//    8 个日志卷按 workload 各挂一处（compose.observability.yml），路径模式是
+//    /app/logs/*/*.log。每个卷里的 workload 名只作有限标签（白名单枚举），
+//    不把正文/query/ID 作 label。
+loki.source.file "app_logs" {
+  targets = [
+    { __path__ = "/app/logs/web/web.log",       workload = "web" },
+    { __path__ = "/app/logs/control/control.log", workload = "control" },
+    { __path__ = "/app/logs/w-ic/worker-interactive-coordinator.log", workload = "worker-interactive-coordinator" },
+    { __path__ = "/app/logs/w-ip/worker-interactive-provider.log", workload = "worker-interactive-provider" },
+    { __path__ = "/app/logs/w-bc/worker-batch-coordinator.log", workload = "worker-batch-coordinator" },
+    { __path__ = "/app/logs/w-bp/worker-batch-provider.log", workload = "worker-batch-provider" },
+    { __path__ = "/app/logs/w-media/worker-media.log", workload = "worker-media" },
+    { __path__ = "/app/logs/w-int/worker-integration.log", workload = "worker-integration" },
+  ]
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

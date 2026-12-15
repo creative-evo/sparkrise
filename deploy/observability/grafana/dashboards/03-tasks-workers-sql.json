@@ -1,0 +1,329 @@
+{
+  "uid": "sr-tasks-workers-sql",
+  "title": "SparkRise · 任务 / worker / SQL 恢复",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "tags": [
+    "sparkrise",
+    "monitoring"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "任务 / worker / SQL 恢复（textfile + control）",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 2,
+      "title": "8 workload 心跳时间戳（新鲜度）",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "time() - sr_workload_sample_timestamp_seconds",
+          "legendFormat": "{{workload}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": ">30s 判 stale（D-07）。停更新=失联，不补 0（T-2）。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "title": "probe_status 枚举",
+      "type": "stat",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_workload_probe_status",
+          "legendFormat": "{{workload}} {{status}}",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "description": "ok/degraded/failed/unknown；父心跳不替代子可执行性（49 §5）。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "title": "worker 子存活 / 子初始化",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_worker_child_alive",
+          "legendFormat": "child_alive {{workload}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_worker_bootstrap_ready",
+          "legendFormat": "bootstrap_ready {{workload}}",
+          "refId": "B",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "停执行子但父存活：child_alive==0 且 probe_status!=ok（T-1）。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bool"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "title": "执行槽 / 重启",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_workload_execution_slots",
+          "legendFormat": "slots {{workload}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "rate(sr_worker_restart_total[5m])",
+          "legendFormat": "restart_rate",
+          "refId": "B",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "执行槽与 worker 重启。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "title": "Outbox 最老账龄 / dead",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_outbox_pending_age_seconds",
+          "legendFormat": "pending_age {{owner}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_outbox_dead_total",
+          "legendFormat": "dead {{owner}}",
+          "refId": "B",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "队列/Outbox 最老年龄持续升高（一般级）；队列空≠任务完成。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 7,
+      "title": "SQL lease 续失败 / 日志丢弃",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "rate(sr_sql_lease_renew_failures_total[5m])",
+          "legendFormat": "lease_renew_fail",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "rate(sr_log_dropped_total[5m])",
+          "legendFormat": "log_dropped",
+          "refId": "B",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "R-10 / R-11；丢弃计数存在即须可见（37 §13.1）。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 8,
+      "title": "textfile 写失败",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 25
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "rate(sr_textfile_write_failures_total[5m])",
+          "legendFormat": "write_fail",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "写失败累计；文件被删/写不下去由 absent() 兜底。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

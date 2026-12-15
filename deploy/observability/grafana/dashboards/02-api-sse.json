@@ -1,0 +1,271 @@
+{
+  "uid": "sr-api-sse",
+  "title": "SparkRise · API / SSE",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "tags": [
+    "sparkrise",
+    "monitoring"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "API / SSE（web·私网 mTLS，31 §17）",
+      "type": "row",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 2,
+      "title": "HTTP 请求速率",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sum(rate(sr_http_requests_total[5m])) by (workload, safe_code)",
+          "legendFormat": "{{workload}} {{safe_code}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "指标由 web 内存 registry 暴露；未产生数据时显示 No data（不补 0）。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "title": "接口 p50 / p95",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "histogram_quantile(0.50, sum(rate(sr_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p50",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum(rate(sr_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95",
+          "refId": "B",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "标签用模板，不含 query/ID（49 §5）；分位按合成负载验证 T-14。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "title": "SSE 活动连接",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_sse_active_connections",
+          "legendFormat": "{{workload}} {{role}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "SSE 私聊连接；正文不进观测平台（49 §5）。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "title": "SSE 拒绝 / 心跳中断",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_sse_rejected_total",
+          "legendFormat": "rejected",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_sse_heartbeat_interrupt_total",
+          "legendFormat": "heartbeat_interrupt",
+          "refId": "B",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "撤权断开/重连/心跳中断；对应面板与告警（T-19）。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "title": "SSE 首个持久事件等待",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum(rate(sr_sse_first_event_wait_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "首个持久事件等待时间。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 7,
+      "title": "健康探针 vs 业务就绪（分开展示）",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "sr-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sr-prometheus"
+          },
+          "expr": "sr_app_ready",
+          "legendFormat": "app_ready {{workload}}",
+          "refId": "A",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "description": "健康探针与业务就绪分开；ready 取内存标志，不每次抓取探 DB。",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bool"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

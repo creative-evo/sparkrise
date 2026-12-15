@@ -75,11 +75,16 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      # 私网 mTLS 指标虚机（31 §22 / 59 W-17）：只绑私网/回环地址，不绑 0.0.0.0
+      - "${SR_METRICS_BIND:-127.0.0.1}:8443:8443"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf.template:ro
       - ${SR_TLS_ROOT:?external TLS directory required}:/etc/nginx/certs:ro
       - ./nginx/proxy-common.conf:/etc/nginx/conf.d/proxy-common.conf:ro
       - ./nginx/proxy-sse.conf:/etc/nginx/conf.d/proxy-sse.conf:ro
+      # 渲染后的 metrics-internal.conf（__SR_METRICS_PROXY_VALUE__ 换成只读 Secret 值）；
+      # 目录为空/未提供时 nginx.conf 的 glob include 匹配不到文件，行为与原来一致。
+      - ${SR_METRICS_NGINX_CONF:-./nginx/metrics-internal.conf}:/etc/nginx/conf.d/metrics-internal.d/metrics-internal.conf:ro
       - nginx-logs:/var/log/nginx
     environment:
       SR_CUSTOMER_HOST: ${SR_CUSTOMER_HOST:?customer DNS name required}
