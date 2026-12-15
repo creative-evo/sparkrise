@@ -827,6 +827,63 @@ describe('授权管理页（/auth）', () => {
     wrapper.unmount()
   })
 
+  it('未带 ?platform= 时，授权管理弹窗为原型 2 列平台卡（授权状态 · 有效期 + 重新授权 / 配置）', async () => {
+    prime({})
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const session = useSessionStore()
+    session.authenticated = true
+    session.tenantId = 'tenant-1'
+    session.libraryId = 'lib-1'
+    session.capabilities = ['publish', 'account_manage']
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+    await router.push('/')
+    await router.isReady()
+    const wrapper = mount(
+      { template: '<AuthorizationDialog :open="true" :accounts="accounts" :can-manage="true" />', components: { AuthorizationDialog }, setup: () => ({ accounts: [DOUYIN, { ...XHS, auth_status: 'authorized', auth_expire: '2027-03-12T00:00:00Z' }] }) },
+      { global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] }, attachTo: document.body },
+    )
+    await flushPromises()
+    expect(wrapper.find('[data-testid="auth-overview-cards"]').exists()).toBe(true)
+    expect(wrapper.findAll('.auth__card')).toHaveLength(7)
+    expect(wrapper.text()).toContain('授权状态：已授权')
+    expect(wrapper.text()).toContain('有效期 2027-01-01')
+    expect(wrapper.text()).toContain('重新授权 / 配置')
+    expect(wrapper.text()).toContain('关闭')
+    wrapper.unmount()
+  })
+
+  it('点「重新授权 / 配置」→ 先看该平台已登记账号明细（状态/同步频率/撤销），可进绑定表单', async () => {
+    prime({})
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const session = useSessionStore()
+    session.authenticated = true
+    session.tenantId = 'tenant-1'
+    session.libraryId = 'lib-1'
+    session.capabilities = ['publish', 'account_manage']
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: { template: '<div />' } }] })
+    await router.push('/')
+    await router.isReady()
+    const wrapper = mount(
+      { template: '<AuthorizationDialog :open="true" :accounts="accounts" :can-manage="true" />', components: { AuthorizationDialog }, setup: () => ({ accounts: [DOUYIN] }) },
+      { global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] }, attachTo: document.body },
+    )
+    await flushPromises()
+    await wrapper.find('.auth__card button[data-platform="douyin"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('抖音 已登记账号（1）')
+    expect(wrapper.text()).toContain('dy_001')
+    expect(wrapper.text()).toContain('同步频率：每天')
+    expect(wrapper.text()).toContain('撤销授权')
+    await wrapper.findAll('button').find((b) => b.text() === '绑定账号')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('提交授权')
+    const select = wrapper.find('select').element as HTMLSelectElement
+    expect(select.value).toBe('douyin')
+    wrapper.unmount()
+  })
+
   it('`?platform=` 深链（/publish 的「去授权」）→ 自动打开对话框并预选', async () => {
     const { wrapper } = await mountAuth({ platform: 'xiaohongshu' })
 

@@ -54,10 +54,21 @@ const emit = defineEmits<{
 
 const platformOptions = Object.entries(PLATFORM_LABELS)
 
-const mode = ref<'list' | 'bind'>('list')
+/**
+ * 视图：`overview` = 原型「授权管理」的 5 张平台卡（默认入口）；
+ * `accounts` = 某一平台已登记账号的明细（状态/凭据/同步频率 + 撤销）；
+ * `bind` = 登记授权表单。
+ *
+ * 为什么默认是 overview 而不是旧版「账号列表」：原型 `SparkRise(2).html:2193`
+ * 的授权管理是 5 张固定平台卡（平台名 / 授权状态 / 有效期 / 重新授权 / 配置），
+ * 用户点「重新授权 / 配置」时应看到按平台聚合的状态，而不是空列表。
+ */
+const mode = ref<'overview' | 'accounts' | 'bind'>('overview')
 const notice = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 const busy = ref(false)
+/** 当前查看的账号明细所属平台（overview → accounts 用） */
+const activePlatform = ref('')
 
 const form = reactive({
   platform: '',
@@ -116,11 +127,12 @@ watch(
     notice.value = null
     actionError.value = null
     // 预选平台说明用户点的是「去授权」，直接进绑定表单
+    activePlatform.value = ''
     if (preselect) {
       mode.value = 'bind'
       resetForm(preselect)
     } else {
-      mode.value = 'list'
+      mode.value = 'overview'
     }
   },
   { immediate: true },
@@ -136,6 +148,71 @@ function startBind(platform = ''): void {
   notice.value = null
   actionError.value = null
 }
+
+/** 一个平台的「授权管理」卡片数据（原型 `reauth` 入口前的那张卡）。 */
+function platformCard(platform: string) {
+  // 取该平台最新一条账号（后端裸列表按创建倒序，多条时取第一条即最近登记的那条）
+  const account = props.accounts.find((item) => item.platform === platform) ?? null
+  const state = account ? accountSelectability(account) : null
+  return {
+    platform,
+    label: platformLabel(platform),
+    account,
+    statusText: account ? authStatusLabel(account.auth_status) : '未授权',
+    expireText: account?.auth_expire
+      ? `有效期 ${formatExpire(account.auth_expire)}`
+      : '有效期 —',
+    selectable: state?.selectable ?? false,
+    reason: state?.reason ?? '还没有登记该平台的授权账号',
+    accounts: props.accounts.filter((item) => item.platform === platform),
+  }
+}
+
+/** 同步频率的中文说法（后端 `sync_frequency` 是受控枚举）。 */
+function syncFrequencyLabel(value: string): string {
+  switch (value) {
+    case 'hourly':
+      return '每小时'
+    case 'daily':
+      return '每天'
+    case 'weekly':
+      return '每周'
+    case 'manual':
+      return '手动'
+    default:
+      return value || '—'
+  }
+}
+
+/** 有效期只展示日期（与原型「2027-03-12」同精度），避免原始 ISO 串截断。 */
+function formatExpire(raw: string): string {
+  const date = raw.slice(0, 10)
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : raw
+}
+
+/** overview 中某个平台「查看已登记账号」/「重新授权 / 配置」两个入口。 */
+function openAccounts(platform: string): void {
+  notice.value = null
+  actionError.value = null
+  activePlatform.value = platform
+  mode.value = 'accounts'
+}
+
+function accountsOf(platform: string): PlatformAccountView[] {
+  return props.accounts.filter((item) => item.platform === platform)
+}
+
+function backToOverview(): void {
+  activePlatform.value = ''
+  mode.value = 'overview'
+}
+
+const overviewCards = computed(() =>
+  Object.keys(PLATFORM_LABELS).map((platform) => platformCard(platform)),
+)
+
+const activeAccounts = computed(() => accountsOf(activePlatform.value))
+const activeLabel = computed(() => platformLabel(activePlatform.value))
 
 async function submitBind(): Promise<void> {
   if (bindBlocker.value) {
@@ -162,7 +239,9 @@ async function submitBind(): Promise<void> {
       bindCommandId,
     )
     notice.value = `已登记授权（${result.status}），账号 ${result.pa_id} 等待后台校验：${result.note}`
-    mode.value = 'list'
+    // 回到该平台的账号明细，让用户看到刚登记的这条（而不是凭空回列表）
+    activePlatform.value = form.platform.trim()
+    mode.value = 'accounts'
     emit('refresh')
   } catch (error) {
     actionError.value = asMessage(error)
@@ -204,25 +283,49 @@ function asMessage(error: unknown): string {
     <p v-if="notice" class="sr-banner sr-banner--success">{{ notice }}</p>
     <p v-if="actionError" class="sr-banner sr-banner--danger">{{ actionError }}</p>
 
-    <!-- 列表态：每个平台账号的授权状态 + 入口 -->
-    <template v-if="mode === 'list'">
-      <p class="sr-muted">
-        授权只登记「用哪条凭据」：平台凭据由密钥系统托管，前端不接收平台密码或 token。
-        提交后由后台校验，校验通过才可用于外发。
-      </p>
-
+    <!-- overview：原型「授权管理」的 2 列平台卡（平台名 / 授权状态 · 有效期 / 重新授权 / 配置） -->
+    <template v-if="mode === 'overview'">
       <p v-if="props.loading" class="sr-muted">正在加载平台账号…</p>
+      <p v-else-if="props.error" class="sr-field__error">{{ props.error.message }}</p>
+      <div class="auth__cards" data-testid="auth-overview-cards">
+        <div v-for="card in overviewCards" :key="card.platform" class="panel auth__card">
+          <b>{{ card.label }}</b>
+          <div class="small muted">
+            授权状态：{{ card.statusText }} · {{ card.expireText }}
+          </div>
+          <div class="auth__card-actions">
+            <button
+              type="button"
+              class="link auth__detail-link"
+              :data-platform="card.platform"
+              @click="openAccounts(card.platform)"
+            >
+              查看已登记账号（{{ card.accounts.length }}）
+            </button>
+            <Button
+              variant="ghost"
+              class="auth__card-btn"
+              :data-platform="card.platform"
+              @click="openAccounts(card.platform)"
+            >
+              重新授权 / 配置
+            </Button>
+          </div>
+        </div>
+      </div>
+    </template>
 
-      <p v-else-if="props.error" class="sr-field__error">
-        {{ props.error.message }}
+    <!-- accounts：某一平台已登记账号的明细（凭证引用、同步策略、撤销入口） -->
+    <template v-else-if="mode === 'accounts'">
+      <p class="sr-muted">
+        {{ activeLabel }} 已登记账号（{{ activeAccounts.length }}）：授权只登记「用哪条凭据」，
+        平台凭据由密钥系统托管，前端不接收平台密码或 token。
       </p>
-
-      <p v-else-if="props.accounts.length === 0" class="sr-muted">
-        还没有绑定任何平台账号。先登记一条授权，才能选择外发平台。
+      <p v-if="activeAccounts.length === 0" class="sr-muted">
+        还没有绑定该平台的授权账号。点下方「绑定账号」登记一条授权，校验通过后才可用于外发。
       </p>
-
       <ul v-else class="auth__list">
-        <li v-for="account in props.accounts" :key="account.pa_id" class="auth__item">
+        <li v-for="account in activeAccounts" :key="account.pa_id" class="auth__item">
           <div>
             <strong>{{ platformLabel(account.platform) }}</strong>
             <span class="sr-muted"> · {{ account.external_account_id }}</span>
@@ -233,25 +336,21 @@ function asMessage(error: unknown): string {
                 · {{ accountSelectability(account).reason }}
               </template>
             </p>
+            <p class="sr-muted auth__meta">
+              同步频率：{{ syncFrequencyLabel(account.sync_frequency) }} ·
+              {{ account.sync_time_of_day }}（{{ account.timezone }}）
+            </p>
           </div>
           <div class="sr-row">
             <template v-if="revokingId === account.pa_id">
-              <Button
-                variant="danger"
-                :loading="busy"
-                @click="confirmRevoke(account)"
-              >
-                确认撤销
-              </Button>
+              <Button variant="danger" :loading="busy" @click="confirmRevoke(account)">确认撤销</Button>
               <Button @click="revokingId = null">取消</Button>
             </template>
             <Button
               v-else
               variant="ghost"
               :disabled="!props.canManage || account.auth_status === 'revoked'"
-              :disabled-reason="
-                !props.canManage ? '需要 account_manage' : '该账号已撤销授权'
-              "
+              :disabled-reason="!props.canManage ? '需要 account_manage' : '该账号已撤销授权'"
               @click="revokingId = account.pa_id"
             >
               撤销授权
@@ -259,13 +358,12 @@ function asMessage(error: unknown): string {
           </div>
         </li>
       </ul>
-
       <p class="sr-muted auth__hint">
         撤销只停止新的外发，不会追回已经发出的内容——在途请求请按平台回执核对。
       </p>
     </template>
 
-    <!-- 绑定态 -->
+    <!-- bind：登记授权（凭据引用，不是平台密码/token） -->
     <template v-else>
       <div class="auth__grid">
         <label class="sr-field">
@@ -322,21 +420,24 @@ function asMessage(error: unknown): string {
       </p>
     </template>
 
-    <!-- 页脚只能有一份：两套命名插槽会互相覆盖 -->
+    <!-- 页脚：overview 的关闭在右；原型为「关闭」主按钮，这里保留为可点关闭 -->
     <template #footer>
-      <template v-if="mode === 'list'">
-        <Button @click="close">关闭</Button>
+      <template v-if="mode === 'overview'">
+        <Button variant="primary" @click="close">关闭</Button>
+      </template>
+      <template v-else-if="mode === 'accounts'">
+        <Button @click="backToOverview">返回</Button>
         <Button
           variant="primary"
           :disabled="!props.canManage"
           :disabled-reason="props.canManage ? undefined : '需要 account_manage 能力'"
-          @click="startBind()"
+          @click="startBind(activePlatform)"
         >
-          绑定平台账号
+          绑定账号
         </Button>
       </template>
       <template v-else>
-        <Button @click="mode = 'list'">返回列表</Button>
+        <Button @click="activePlatform ? openAccounts(activePlatform) : backToOverview()">返回</Button>
         <Button
           variant="primary"
           :loading="busy"
@@ -352,6 +453,40 @@ function asMessage(error: unknown): string {
 </template>
 
 <style scoped>
+.auth__cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sr-space-2);
+}
+
+.auth__card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--sr-space-3);
+  border: 1px solid var(--sr-color-border);
+  border-radius: var(--sr-radius-sm);
+}
+
+.auth__card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sr-space-2);
+  margin-top: 8px;
+}
+
+.auth__detail-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--sr-color-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 .auth__list {
   list-style: none;
   margin: var(--sr-space-3) 0 0;

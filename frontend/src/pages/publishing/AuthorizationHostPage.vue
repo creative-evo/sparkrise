@@ -37,8 +37,18 @@ const accountsQuery = usePlatformAccounts()
 const accounts = computed(() => accountsQuery.accounts.value)
 
 /** 平台取展示白名单（与授权对话框里的下拉同源），不伪造「已授权」。 */
+/** 原型 `PLATFORMS` 展示顺序（5 个主力平台），其余平台追加在后。 */
+const CARD_ORDER = ['douyin', 'xiaohongshu', 'shipinhao', 'kuaishou', 'bilibili']
+
+const orderedPlatforms = computed(() => {
+  const all = Object.keys(PLATFORM_LABELS)
+  const head = CARD_ORDER.filter((platform) => all.includes(platform))
+  const tail = all.filter((platform) => !head.includes(platform))
+  return [...head, ...tail]
+})
+
 const platformCards = computed(() =>
-  Object.keys(PLATFORM_LABELS).map((platform) => {
+  orderedPlatforms.value.map((platform) => {
     const account = accounts.value.find((item) => item.platform === platform) ?? null
     const state = account ? accountSelectability(account) : null
     return {
@@ -46,7 +56,7 @@ const platformCards = computed(() =>
       label: platformLabel(platform),
       accountId: account?.external_account_id ?? '',
       statusText: account ? authStatusLabel(account.auth_status) : '未授权',
-      expireText: account?.auth_expire ? `有效期至 ${account.auth_expire}` : '有效期 —',
+      expireText: account?.auth_expire ? `有效期 ${account.auth_expire.slice(0, 10)}` : '有效期 —',
       selectable: state?.selectable ?? false,
       reason: state?.reason ?? '还没有登记该平台的授权账号',
     }
@@ -124,9 +134,6 @@ watch(
         Token 加密存储、权限隔离；授权过期将停止拉取并提醒。
       </p>
 
-      <div class="sr-row">
-        <Button variant="primary" @click="openDialog()">打开授权对话框</Button>
-      </div>
     </template>
 
     <AuthorizationDialog
