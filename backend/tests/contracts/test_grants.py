@@ -113,8 +113,23 @@ class TestSensitiveTables:
 
 
 class TestControlAccount:
-    def test_control_only_infra_tables(self) -> None:
-        """`24` §16：control 只轮询基础设施表，不碰业务表。"""
+    #: `25` §145/§149：control 的 scan_ports 要 UPDATE 的业务状态表，与
+    #: gen_grants.tables_for_account(sr_control) 的 control_scan_tables 保持一致。
+    #: 原 `24` §16「只轮询基础设施表」已被此恢复需求取代（用户裁决）。
+    _CONTROL_SCAN_TABLES = frozenset({
+        "account_recharge_order", "account_points_account",
+        "account_points_reservation", "ai_budget_account",
+        "ai_budget_reservation", "ai_provider_call",
+        "asset_index_sync_task", "conversation_conversation",
+    })
+    _CONTROL_WORKFLOW_SUFFIXES = ("_workflow_run", "_workflow_approval")
+
+    def test_control_infra_and_scan_tables_only(self) -> None:
+        """control 可访问 = 基础设施表 + 恢复所需业务状态表，其余业务表一律禁止。
+
+        白名单外仍拒绝：放开的是「未终结 run/step/due 恢复」这几种具名表，
+        不是把 control 变成第二个 web（口令表 asset_asset/account_account 仍不可碰）。
+        """
         tables = _granted_tables(_read("sr_control"))
         infra_suffixes = (
             "_outbox_event", "_inbox_receipt", "_idempotency_record",
@@ -122,13 +137,23 @@ class TestControlAccount:
             "_configuration_version", "_configuration_binding",
         )
         for t in tables:
-            assert any(t.endswith(s) for s in infra_suffixes), (
-                f"control 不应访问业务表 {t}"
-            )
+            if any(t.endswith(s) for s in infra_suffixes):
+                continue
+            if t in self._CONTROL_SCAN_TABLES:
+                continue
+            if t.endswith(self._CONTROL_WORKFLOW_SUFFIXES):
+                continue
+            pytest.fail(f"control 不应访问白名单外的业务表 {t}")
+
+    def test_control_has_all_recovery_scan_tables(self) -> None:
+        """正向锁定恢复链路依赖的 8 张表，防生成规则回退到「仅基础设施」。"""
+        tables = _granted_tables(_read("sr_control"))
+        missing = sorted(self._CONTROL_SCAN_TABLES - tables)
+        assert not missing, f"control 缺恢复所需表: {missing}"
 
     def test_control_has_no_business_module_prefix(self) -> None:
         tables = _granted_tables(_read("sr_control"))
-        # account_account 是业务表，不应出现
+        # account_account 是业务表（口令哈希），即使放开恢复也不应出现
         assert "account_account" not in tables
 
 
