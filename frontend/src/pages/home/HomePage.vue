@@ -36,6 +36,7 @@ import { CAPABILITY } from '@/shared/api/types'
 import type {
   AssetView,
   BrandView,
+  BusinessNodeView,
   ContentItemView,
   MetricObservationList,
   Page,
@@ -327,6 +328,18 @@ const brandsQuery = useQuery({
 })
 
 const brands = computed(() => brandsQuery.data.value?.items ?? [])
+
+/** 业务节点（取品牌节点的 display_name 当展示名；BrandView 没有 name 字段）。 */
+const nodesQuery = useQuery({
+  queryKey: computed(() => scopedQueryKey(context.scopeKey, 'asset', 'business-nodes', 'home', session.libraryId)),
+  queryFn: ({ signal }) =>
+    api.get<Page<BusinessNodeView>>('/api/v1/asset/business-nodes', {
+      query: { library_id: session.libraryId ?? undefined, limit: 200 },
+      signal,
+    }),
+  enabled: computed(() => session.authenticated && Boolean(session.libraryId)),
+})
+const nodes = computed<BusinessNodeView[]>(() => nodesQuery.data.value?.items ?? [])
 /**
  * 品牌展示名：档案里没有「名字」字段（`brand_id` 就是业务树节点 id），
  * 与品牌管理页（`BrandsPage.vue:379`）保持同一优先级：
@@ -335,7 +348,13 @@ const brands = computed(() => brandsQuery.data.value?.items ?? [])
 const brandName = computed(() => {
   const brand = brands.value[0]
   if (!brand) return '未建立品牌档案'
-  return brand.slogan || brand.industry || brand.brand_id
+  // 品牌展示名 = 业务节点 display_name（与品牌管理页 / 顶栏同源）；档案本身没有 name 列，
+  // 不能把 brand_id 当名字让用户看到内部 id。
+  const nodeName = nodes.value.find((node) => node.node_id === brand.brand_id)?.display_name?.trim()
+  if (nodeName) return nodeName
+  const ruleName = brand.logo_rules?.name
+  if (typeof ruleName === 'string' && ruleName.trim() !== '') return ruleName.trim()
+  return '品牌 1'
 })
 /** 有品牌就隐藏引导条；查询还没回来 / 失败时也不弹（避免误判「没建档案」）。未登录不弹。 */
 const showOnboard = computed(

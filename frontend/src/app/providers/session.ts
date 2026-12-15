@@ -185,7 +185,7 @@ export const useSessionStore = defineStore('session', () => {
       const payload = await api.get<{
         kind: 'customer' | 'anonymous'
         authenticated: boolean
-        account?: { account_id: string; display_name: string | null } | null
+        account?: { account_id: string; account_name?: string | null; display_name: string | null } | null
         session_expires_at?: string | null
         csrf_token?: string | null
         notice?: string | null
@@ -199,6 +199,8 @@ export const useSessionStore = defineStore('session', () => {
       authenticated.value = true
       status.value = 'authenticated'
       accountId.value = payload.account?.account_id ?? null
+      // AC-02 响应现在带 account_name；刷新后顶栏用它，不再把 account_id 当名字显示
+      accountName.value = payload.account?.account_name ?? null
       displayName.value = payload.account?.display_name ?? null
       sessionExpiresAt.value = payload.session_expires_at ?? null
       // 后端只在登录/改密时给明文；刷新后通常为 null（见 writeCredentialsMissing）

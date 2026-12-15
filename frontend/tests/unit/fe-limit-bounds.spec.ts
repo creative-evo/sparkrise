@@ -111,6 +111,10 @@ function collectBackendUpperBounds(): number[] {
  * 现在同时核对取值：值变了就必须重新登记并说明理由，否则红。
  */
 const REVIEWED: Record<string, { value: number; why: string }> = {
+  'frontend/src/pages/home/HomePage.vue:337': {
+    value: 200,
+    why: '业务节点列表 GET /asset/business-nodes → hierarchy.py:402 list_business_nodes（`limit: int = Query(default=50, ge=1, le=200)`）le=200；首页取品牌节点 display_name',
+  },
   'frontend/src/pages/insight/InsightPage.vue:126': {
     value: 200,
     why: 'IN-04 metric-observations → metrics.py:465（`limit: int = Query(default=50, ge=1, le=200)`）le=200；去掉「空态演示」分支后调用点移动到 :126',

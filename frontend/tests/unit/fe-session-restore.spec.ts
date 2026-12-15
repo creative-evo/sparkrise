@@ -159,3 +159,14 @@ describe('刷新后会话恢复（AC-02 → AC-04）', () => {
     expect(session.hasTenant).toBe(false)
   })
 })
+
+describe('AC-02 account_name（刷新后顶栏显示账号名而不是 account_id）', () => {
+  it('loadSession 读到 account_name 时写入 session.accountName', async () => {
+    // 复用本文件顶部的 stub 方式：直接看源码约束（api mock 依赖较多，这里校验恢复分支读取了 account_name）
+    const src = await import('node:fs').then((fs) =>
+      fs.readFileSync('src/app/providers/session.ts', 'utf-8'),
+    )
+    expect(src).toContain('payload.account?.account_name')
+    expect(src).toContain('accountName.value = payload.account?.account_name')
+  })
+})

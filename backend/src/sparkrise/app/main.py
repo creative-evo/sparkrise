@@ -75,6 +75,10 @@ def main() -> None:
         workers=1,
         log_config=None,  # 日志由 lifespan 的 configure_logging 接管
         access_log=False,  # 访问日志由 Nginx 记，应用侧只记结构化事件
+        # 默认 5s 太短：nginx upstream keepalive 池会拿到已关闭的连接 →
+        # 用户「隔一会儿再用」偶发 502 / 网络异常。调到 65s，并让 nginx
+        # 池空闲 4s 先淘汰；proxy_next_upstream error 再兜一层重试。
+        timeout_keep_alive=65,
     )
 
 

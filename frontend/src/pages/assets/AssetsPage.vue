@@ -144,6 +144,7 @@ const filters = reactive({
   businessNodeId: initialBusinessNodeId,
 })
 
+
 // 项目选择同步给顶栏（顶栏只读，不会反向改这里；初值来自 `?business_node_id=`）
 watch(
   () => filters.businessNodeId,
@@ -197,13 +198,27 @@ const STAT_CARDS = [
 /** 单次上限 200（`31` §1 ListQuery 上界），够撑起统计又不至于拖慢首屏。 */
 const CATALOG_LIMIT = 200
 
+/**
+ * 列表实际下推的节点：选了具体项目用项目；没选项目但选了品牌，用**品牌节点**
+ * （后端 `business_node_id` 按闭包子树过滤，= 该品牌下全部项目素材）。
+ * 之前「全部项目」时完全不带节点 → 选中 b 品牌（没素材）仍列出 a 品牌素材。
+ */
+const listBusinessNodeId = computed<string>(() => {
+  if (filters.businessNodeId) {
+    return filters.businessNodeId
+  }
+  // `selectedBrandId` 只从品牌列表回填（等于品牌节点 node_id）；无需再依赖 brandsQuery，
+  // 这样 queryKey 能在 setup 期安全求值。
+  return brandCtx.selectedBrandId || ''
+})
+
 const catalogQuery = useQuery({
   /**
    * `queryKey` 必须带 `businessNodeId`：统计范围跟着项目走，key 里没有它
    * 就会沿用上一个项目的缓存，切项目后数字不变（BUG-002 的另一半）。
    */
   queryKey: computed(() =>
-    scopedQueryKey(context.scopeKey, 'asset', 'catalog', session.libraryId, filters.businessNodeId),
+    scopedQueryKey(context.scopeKey, 'asset', 'catalog', session.libraryId, listBusinessNodeId.value),
   ),
   /**
    * 统计口径 = **当前选中的项目**（后端 `business_node_id` 是含子树语义，
@@ -214,7 +229,7 @@ const catalogQuery = useQuery({
     api.get<Page<AssetView>>('/api/v1/asset/assets', {
       query: {
         library_id: session.libraryId,
-        business_node_id: filters.businessNodeId || undefined,
+        business_node_id: listBusinessNodeId.value || undefined,
         limit: CATALOG_LIMIT,
       },
       signal,
@@ -309,7 +324,7 @@ const listQuery = useInfiniteQuery({
       filters.assetType,
       filters.status,
       filters.tag,
-      filters.businessNodeId,
+      listBusinessNodeId.value,
     ),
   ),
   queryFn: ({ pageParam, signal }) =>
@@ -321,7 +336,7 @@ const listQuery = useInfiniteQuery({
         asset_type: filters.assetType || undefined,
         status: filters.status || undefined,
         tag: filters.tag || undefined,
-        business_node_id: filters.businessNodeId || undefined,
+        business_node_id: listBusinessNodeId.value || undefined,
       },
       signal,
     }),
@@ -407,6 +422,8 @@ const brandsQuery = useQuery({
 
 const brands = computed<BrandView[]>(() => brandsQuery.data.value?.items ?? [])
 
+
+
 /**
  * 当前选中的品牌。下拉里没有「全部品牌」这一档，所以只要库里有品牌，
  * 这个值就必须是某个具体品牌——右侧「品牌档案」靠它决定显示谁的档案。
@@ -417,6 +434,8 @@ const selectedBrandId = computed({
   get: () => brandCtx.selectedBrandId,
   set: (value: string) => brandCtx.setSelectedBrand(value),
 })
+
+
 
 watch(
   brands,

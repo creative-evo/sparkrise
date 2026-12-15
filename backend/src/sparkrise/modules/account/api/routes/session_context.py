@@ -90,11 +90,12 @@ class PageView(BaseModel, Generic[T]):
 
 
 class SessionAccountView(BaseModel):
-    """`AC-02`：账号公开字段。**只有 id 与显示名**。"""
+    """`AC-02`：账号公开字段。**只有 id、账号名与显示名**。"""
 
     model_config = ConfigDict(extra="forbid")
 
     account_id: str
+    account_name: str | None = None
     display_name: str | None = None
 
 
@@ -244,8 +245,10 @@ async def get_current_session(request: Request) -> CurrentSessionView:
     async with session_scope(state.engine) as db:
         account = await AccountRepository().get_account(db, str(actor.actor_id))
         await db.commit()
+    account_name: str | None = None
     if account is not None:
         display_name = account.display_name
+        account_name = account.account_name
 
     # CSRF 明文：会话里存的是密文，这里解密回给前端（前端刷新后靠它继续写操作）
     csrf_token: str | None = None
@@ -256,7 +259,9 @@ async def get_current_session(request: Request) -> CurrentSessionView:
         kind="customer",
         authenticated=True,
         account=SessionAccountView(
-            account_id=str(actor.actor_id), display_name=display_name
+            account_id=str(actor.actor_id),
+            account_name=account_name,
+            display_name=display_name,
         ),
         # 滑动的空闲到期时间：中间件每次请求都会 touch，前端据此安排续期提示
         session_expires_at=_idle_expires_at(session),

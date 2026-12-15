@@ -1016,3 +1016,14 @@ class TestPreauthChallenge:
 
         assert _is_public("/api/v1/account/sessions") is True
         assert _is_public("/api/v1/account/sessions/current") is False
+
+
+class TestSessionAccountName:
+    """AC-02 现在带 account_name，刷新后顶栏显示登录账号名而不是 account_id。"""
+
+    def test_session_account_view_has_account_name_optional(self) -> None:
+        from sparkrise.modules.account.api.routes import session_context
+
+        fields = session_context.SessionAccountView.model_fields
+        assert "account_name" in fields
+        assert fields["account_name"].is_required() is False
