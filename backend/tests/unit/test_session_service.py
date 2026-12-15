@@ -139,8 +139,9 @@ class TestCookieAttrs:
 
 
 class TestTimeouts:
-    def test_idle_30_minutes(self) -> None:
-        assert IDLE_TIMEOUT == timedelta(minutes=30)
+    def test_idle_timeout_disabled(self) -> None:
+        # 用户 2026-12-15 要求：不要空闲超时（只保留绝对超时）
+        assert IDLE_TIMEOUT is None
 
     def test_absolute_8_hours(self) -> None:
         assert ABSOLUTE_TIMEOUT == timedelta(hours=8)
@@ -259,16 +260,18 @@ class TestExpiry:
         fake.store[key] = json.dumps(d)
         assert await service.load(issued.token) is None
 
-    async def test_idle_expired(self, svc) -> None:
+    async def test_long_idle_not_expired(self, svc) -> None:
+        """空闲很久也不再判过期（用户要求取消闲置超时）；仍受绝对过期约束。"""
         service, fake = svc
         issued = await service.issue(
             account_id="a", credential_version=1, tenant_id="t", permission_version=1,
         )
         key = f"{KEY_PREFIX}{_hash(issued.token)}"
         d = json.loads(fake.store[key])
-        d["last_active_at"] = (datetime.now(UTC) - IDLE_TIMEOUT - timedelta(seconds=1)).isoformat()
+        d["last_active_at"] = (datetime.now(UTC) - timedelta(days=3)).isoformat()
         fake.store[key] = json.dumps(d)
-        assert await service.load(issued.token) is None
+        loaded = await service.load(issued.token)
+        assert loaded is not None
 
     async def test_touch_extends_idle_not_absolute(self, svc) -> None:
         """touch 只刷空闲，**不延长**绝对过期。"""

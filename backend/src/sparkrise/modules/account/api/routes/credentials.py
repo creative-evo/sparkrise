@@ -221,10 +221,12 @@ async def change_password(
 # ---------------------------------------------------------------------------
 
 
-def _idle_expires_at(last_active_at: str) -> str:
-    """``last_active_at + 30 分钟``（会话空闲到期时间）。"""
+def _idle_expires_at(last_active_at: str) -> str | None:
+    """空闲到期时间；用户已取消空闲超时（``IDLE_TIMEOUT is None``）→ ``None``。"""
     from datetime import datetime
 
+    if IDLE_TIMEOUT is None:
+        return None
     return (datetime.fromisoformat(last_active_at) + IDLE_TIMEOUT).isoformat()
 
 

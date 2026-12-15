@@ -317,7 +317,7 @@ class SessionView(BaseModel):
     roles: list[str]
     capabilities: list[str]
     csrf_token: str
-    idle_expires_at: str
+    idle_expires_at: str | None = None
     absolute_expires_at: str
 
 
@@ -624,8 +624,12 @@ async def login(
         capabilities=sorted(caps),
         csrf_token=issued.csrf_token,
         idle_expires_at=(
-            datetime.fromisoformat(issued.data.last_active_at) + IDLE_TIMEOUT
-        ).isoformat(),
+            (
+                datetime.fromisoformat(issued.data.last_active_at) + IDLE_TIMEOUT
+            ).isoformat()
+            if IDLE_TIMEOUT is not None
+            else None
+        ),
         absolute_expires_at=issued.data.absolute_expires_at,
     )
 
@@ -711,8 +715,12 @@ async def current_session(request: Request) -> SessionView:
         capabilities=list(a.capabilities),
         csrf_token="",  # 只能在登录时返回一次，这里不回显
         idle_expires_at=(
-            datetime.fromisoformat(s.last_active_at) + IDLE_TIMEOUT
-        ).isoformat(),
+            (
+                datetime.fromisoformat(s.last_active_at) + IDLE_TIMEOUT
+            ).isoformat()
+            if IDLE_TIMEOUT is not None
+            else None
+        ),
         absolute_expires_at=s.absolute_expires_at,
     )
 

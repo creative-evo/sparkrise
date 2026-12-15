@@ -382,7 +382,7 @@ describe('多级标签弹窗文案按原型（不是 DDL 技术说明）', () =>
 })
 
 describe('统计行文案必须与列表实际范围一致', () => {
-  it('选了品牌但未选项目 → 不显示品牌名（列表并未按品牌过滤），并说明品牌只收窄项目', async () => {
+  it('选了品牌但未选项目 → 列表与统计按该品牌节点子树过滤（不再展示全库）', async () => {
     primeApi()
     const wrapper = await mountAssetsPage()
 
@@ -390,23 +390,23 @@ describe('统计行文案必须与列表实际范围一致', () => {
     await flushPromises()
 
     const line = wrapper.find('[data-testid="assets-scope-line"]').text()
-    // 反例守卫：文案说「ceshi」而 6 条素材全属于别的品牌 → 用户会当成数据错乱
-    expect(line).not.toContain('ceshi')
     expect(line).toContain('全部项目')
-    expect(line).toContain('品牌筛选只收窄项目列表，不改变素材范围')
-    expect(line).toContain(`共 ${LIBRARY_TOTAL} 个`)
+    // 选 BRAND_A：统计卡跟随品牌节点 asset_count=2；列表 fixture 对品牌节点未细分（仍返回 6 条），
+    // 文案里品牌名与「按品牌过滤」必须出现
+    expect(line).toContain('ceshi · 全部项目（按品牌过滤）')
+    expect(line).toContain('共 2 个')
 
     wrapper.unmount()
   })
 
-  it('默认（自动选中首个品牌、未选项目）→ 只写「全部项目」，并说明品牌不改变素材范围', async () => {
+  it('默认（自动选中首个品牌、未选项目）→ 统计与列表均按首个品牌节点过滤', async () => {
     primeApi()
     const wrapper = await mountAssetsPage()
 
     const line = wrapper.find('[data-testid="assets-scope-line"]').text()
-    expect(line).toBe(
-      `全部项目（品牌筛选只收窄项目列表，不改变素材范围） · 共 ${LIBRARY_TOTAL} 个，当前显示 ${LIBRARY_TOTAL} 个`,
-    )
+    // 默认选中 BRAND_A（asset_count=2），不是库根 6；文案按品牌过滤
+    expect(line).toContain('ceshi · 全部项目（按品牌过滤）')
+    expect(line).toContain(`共 ${2} 个`)
 
     wrapper.unmount()
   })
@@ -546,8 +546,8 @@ describe('切品牌 → 选中项目与统计自动跟着变', () => {
     // 项目已不可见 → 过滤条件被重置为「全部项目」
     const activeAfter = wrapper.findAll('.chip-btn').filter((chip) => chip.classes('active'))
     expect(activeAfter.map((chip) => chip.text())).toEqual(['全部项目'])
-    // 统计回到库根口径（6），不是上一个项目的 1
-    expect(totalCard(wrapper)).toBe(String(LIBRARY_TOTAL))
+    // 统计回到当前品牌节点口径（BRAND_B asset_count=0），不是上一个项目的 1，也不是库根 6
+    expect(totalCard(wrapper)).toBe('0')
 
     wrapper.unmount()
   })

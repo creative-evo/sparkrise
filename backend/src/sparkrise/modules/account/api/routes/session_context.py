@@ -263,8 +263,8 @@ async def get_current_session(request: Request) -> CurrentSessionView:
             account_name=account_name,
             display_name=display_name,
         ),
-        # 滑动的空闲到期时间：中间件每次请求都会 touch，前端据此安排续期提示
-        session_expires_at=_idle_expires_at(session),
+        # 会话到期时间（空闲超时已取消：返回绝对到期时间，前端据此安排续期提示）
+        session_expires_at=_idle_expires_at(session) or getattr(session, "absolute_expires_at", None),
         csrf_token=csrf_token,
     )
 
@@ -719,6 +719,8 @@ def _idle_expires_at(session: Any) -> str | None:
 
     空值或解析失败返回 ``None``——宁可少一个字段，也不要抛 500。
     """
+    if IDLE_TIMEOUT is None:
+        return None
     raw = getattr(session, "last_active_at", None)
     if not raw:
         return None

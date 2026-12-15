@@ -497,10 +497,9 @@ const selectedBrandLabel = computed(() => {
 /**
  * 「项目素材」面板头里的范围文案（`{范围} · 共 N 个，当前显示 M 个`）。
  *
- * 必须与**列表实际范围**一致：后端列表没有 `brand_id` 参数，选品牌只收窄
- * 「项目」chip，不改变素材范围。所以未选具体项目时不能再拼品牌名——否则会出现
- * 「ceshi · 全部项目 · 共 6 个」而 6 条素材全属于别的品牌（QA 实测，文案在撒谎）。
- * 选了项目时品牌名与项目确实对应，可以照旧写全。
+ * 现在列表/统计都按 `listBusinessNodeId`（选了具体项目→项目节点；未选项目→
+ * 当前**品牌节点**子树）过滤，所以文案与范围必须一致：未选项目时显示
+ * 「{品牌名} · 全部项目（按品牌过滤）」；库里没有品牌档案时只说「全部项目」。
  */
 const scopeLine = computed(() => {
   if (filters.businessNodeId) {
@@ -517,9 +516,9 @@ const scopeLine = computed(() => {
     const brandName = parentBrand?.display_name?.trim() || selectedBrandLabel.value
     return `${brandName} · 已按项目过滤`
   }
-  // 有品牌时说明「品牌不改变素材范围」；库里没有品牌档案时只说「全部项目」
+  // 未选具体项目：列表/统计按当前品牌节点子树过滤（见 listBusinessNodeId）
   return brands.value.length > 0
-    ? '全部项目（品牌筛选只收窄项目列表，不改变素材范围）'
+    ? `${selectedBrandLabel.value} · 全部项目（按品牌过滤）`
     : '全部项目'
 })
 

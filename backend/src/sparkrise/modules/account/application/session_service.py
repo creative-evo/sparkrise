@@ -53,8 +53,11 @@ log = get_logger("account.session")
 #: Cookie 名（`27` §5）。``__Host-`` 前缀由浏览器强制 Secure/Path=/ 无 Domain。
 CUSTOMER_COOKIE = "__Host-sr_customer"
 
-#: 空闲超时 30 分钟（`27` §5）
-IDLE_TIMEOUT = timedelta(minutes=30)
+#: 空闲超时：**已按用户要求取消**（2026-12-15，用户反馈「不要设置闲置超时了」）。
+#: 保留常量与字段（旧会话/前端口径仍引用）但置为 ``None``，表示不按空闲判过期；
+#: 会话只受 ABSOLUTE_TIMEOUT 约束（另可随时注销/撤销）。``is_idle_expired`` 对
+#: ``None`` 恒返回 False。
+IDLE_TIMEOUT: timedelta | None = None
 
 #: 绝对超时 8 小时（`27` §5）
 ABSOLUTE_TIMEOUT = timedelta(hours=8)
@@ -169,6 +172,8 @@ class SessionData:
         return (now or datetime.now(UTC)) >= exp
 
     def is_idle_expired(self, now: datetime | None = None) -> bool:
+        if IDLE_TIMEOUT is None:
+            return False
         last = datetime.fromisoformat(self.last_active_at)
         return (now or datetime.now(UTC)) - last >= IDLE_TIMEOUT
 

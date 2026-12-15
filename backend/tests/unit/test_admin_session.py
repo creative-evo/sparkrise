@@ -81,8 +81,8 @@ class TestSeparationFromCustomer:
         assert not ADMIN_KEY_PREFIX.startswith("sr:session:")
 
     def test_shorter_timeouts(self) -> None:
-        """后台更短：15 分钟 / 4 小时（客户 30 分钟 / 8 小时）。"""
-        assert ADMIN_IDLE_TIMEOUT < IDLE_TIMEOUT
+        """后台更短：15 分钟 / 4 小时（客户已取消空闲超时，仅 8 小时绝对超时）。"""
+        assert IDLE_TIMEOUT is None
         assert ADMIN_ABSOLUTE_TIMEOUT < ABSOLUTE_TIMEOUT
         assert ADMIN_IDLE_TIMEOUT == timedelta(minutes=15)
         assert ADMIN_ABSOLUTE_TIMEOUT == timedelta(hours=4)
