@@ -475,7 +475,13 @@ describe('页面控件不再是灰着的死控件', () => {
     await flushPromises()
     // 不写库：PATCH 一次都不发
     expect(postMock).not.toHaveBeenCalled()
+    // 选择必须留在下拉框上（不能悄悄弹回旧值，用户会以为「没反应」）
+    expect((select.element as HTMLSelectElement).value).toBe('launch')
     expect(wrapper.text()).toContain('产品阶段不能就地修改')
+    // 并打开按新阶段预填的新建计划弹窗
+    const dialogs = wrapper.findAll('dialog')
+    const newPlan = dialogs.find((d) => d.text().includes('新建营销计划'))
+    expect(newPlan?.attributes('open')).toBeDefined()
     wrapper.unmount()
   })
 

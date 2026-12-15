@@ -279,7 +279,7 @@ function asMessage(error: unknown): string {
 </script>
 
 <template>
-  <Dialog :open="props.open" title="平台授权" @update:open="emit('update:open', $event)">
+  <Dialog :open="props.open" title="授权管理" @update:open="emit('update:open', $event)">
     <p v-if="notice" class="sr-banner sr-banner--success">{{ notice }}</p>
     <p v-if="actionError" class="sr-banner sr-banner--danger">{{ actionError }}</p>
 
@@ -313,6 +313,7 @@ function asMessage(error: unknown): string {
           </div>
         </div>
       </div>
+      <p class="auth__notice">Token 加密存储、权限隔离；授权过期将停止拉取并提醒。</p>
     </template>
 
     <!-- accounts：某一平台已登记账号的明细（凭证引用、同步策略、撤销入口） -->
@@ -466,13 +467,26 @@ function asMessage(error: unknown): string {
   padding: var(--sr-space-3);
   border: 1px solid var(--sr-color-border);
   border-radius: var(--sr-radius-sm);
+  background: var(--sr-color-surface);
+  min-width: 0;
+}
+
+.auth__notice {
+  margin: var(--sr-space-3) 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--sr-color-border);
+  border-radius: var(--sr-radius-sm);
+  background: var(--sr-color-surface-muted);
+  color: var(--sr-color-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .auth__card-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sr-space-2);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   margin-top: 8px;
 }
 

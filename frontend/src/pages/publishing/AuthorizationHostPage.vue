@@ -150,10 +150,61 @@ watch(
 </template>
 
 <style scoped>
+/* 全局样式里 .panel / .page-head / .sr-muted / .small 等只在各自页面作用域
+   （.sr-plan/.sr-assets…）下定义；本页不在那些作用域里，照搬 class 名会变成
+   裸样式（用户反馈「点击授权管理，样式还是乱的」）。这里显式补齐。 */
+.sr-page {
+  padding: var(--sr-space-5);
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sr-space-4);
+  margin-bottom: var(--sr-space-4);
+}
+
+.page-head h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 800;
+}
+
+.page-sub {
+  margin: 6px 0 0;
+  color: var(--sr-color-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.small {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.muted {
+  color: var(--sr-color-text-muted);
+}
+
+.sr-muted {
+  color: var(--sr-color-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 .auth-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sr-space-3);
+}
+
+.panel {
+  background: var(--sr-color-surface);
+  border: 1px solid var(--sr-color-border);
+  border-radius: var(--sr-radius-md);
+  padding: var(--sr-space-4);
+  min-width: 0;
 }
 
 .auth-card {
@@ -163,11 +214,33 @@ watch(
   align-items: flex-start;
 }
 
+.auth-card b {
+  font-size: 14px;
+  font-weight: 800;
+}
+
 .auth-card__btn {
   margin-top: 8px;
 }
 
+.notice {
+  margin: var(--sr-space-3) 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--sr-color-warning-weak);
+  border-radius: var(--sr-radius-sm);
+  background: var(--sr-color-warning-weak);
+  color: var(--sr-color-warning);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .auth-host__notice {
   margin-top: var(--sr-space-3);
+}
+
+@media (max-width: 720px) {
+  .auth-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

@@ -1597,6 +1597,8 @@ const uploadBlockedReason = computed(() => {
 })
 
 const showUpload = ref(false)
+/** 上传被拦下时的原因（页面可见，不能只当按钮 title 藏起来）。 */
+const uploadNotice = ref<string | null>(null)
 const uploadPanel = ref<{ openPicker: () => void } | null>(null)
 const uploadQueue = useUploadQueue({
   api,
@@ -1604,9 +1606,12 @@ const uploadQueue = useUploadQueue({
 })
 
 function startUpload(): void {
+  // 不可上传时把原因**说出来**：之前直接 return，用户只看到按钮「点了没反应”。
   if (uploadBlockedReason.value) {
+    uploadNotice.value = uploadBlockedReason.value
     return
   }
+  uploadNotice.value = null
   showUpload.value = true
   void nextTick(() => uploadPanel.value?.openPicker())
 }
@@ -1891,6 +1896,10 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </header>
+
+    <p v-if="uploadNotice" class="sr-banner sr-banner--warning" role="alert" data-testid="upload-blocked-notice">
+      {{ uploadNotice }}
+    </p>
 
     <UploadPanel
       v-if="showUpload"

@@ -447,6 +447,13 @@ const form = reactive({
 })
 
 const promptScript = ref('')
+/** 配套文案（与成片匹配的多平台标题/简介；本地按营销目标合成，随 prompt_script 一起存在 custom_fields）。 */
+interface ScriptCopyCard {
+  plat: string
+  title: string
+  body: string
+}
+const scriptCopy = ref<ScriptCopyCard[]>([])
 
 /** 商品链接输入框（仅本页草稿：暂无提取能力，不落库、不提交） */
 const extractLink = ref('')
@@ -663,6 +670,17 @@ function adoptPlan(next: PlanView | null): void {
   form.platforms = [...next.platforms]
   form.assetIds = readStringArray(custom, 'asset_ids')
   promptScript.value = readString(custom, 'prompt_script')
+  const rawCopy = custom['script_copy']
+  scriptCopy.value = Array.isArray(rawCopy)
+    ? rawCopy
+        .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+        .map((item) => ({
+          plat: readString(item, 'plat'),
+          title: readString(item, 'title'),
+          body: readString(item, 'body'),
+        }))
+        .filter((item) => item.plat !== '' || item.title !== '' || item.body !== '')
+    : []
 }
 
 watch(() => plan.value?.plan_id, () => adoptPlan(plan.value), { immediate: true })
@@ -791,7 +809,11 @@ async function persistPromptScript(): Promise<void> {
     const updated = await updatePlan(
       {
         plan_id: current.plan_id,
-        custom_fields: { ...current.custom_fields, prompt_script: text },
+        custom_fields: {
+          ...current.custom_fields,
+          prompt_script: text,
+          ...(scriptCopy.value.length > 0 ? { script_copy: scriptCopy.value } : {}),
+        },
       },
       current.revision,
     )
@@ -907,8 +929,24 @@ function generatePromptScript(): void {
       .map(assetDisplayName),
     views: form.views,
   })
+  scriptCopy.value = composeCopyFromForm()
   formNotice.value = '提示词脚本已按当前营销目标整理好了，可直接修改；修改后会自动保存到当前计划。'
   void persistPromptScript()
+}
+
+/** 与原型 `buildScriptCopy` 同口径的配套文案（每平台一条标题+简介，本地合成）。 */
+function composeCopyFromForm(): ScriptCopyCard[] {
+  const brand = brandName.value?.trim() || '未命名品牌'
+  const plats = form.platforms.length > 0 ? form.platforms.map(platformLabel) : ['抖音']
+  const selling = form.selling.trim()
+  const firstSelling = selling.split(/[、,，]/)[0]?.trim() || brand
+  const scene = form.scene.trim() || '日常'
+  const price = form.price.trim() ? `限时 ${form.price.trim()}。` : ''
+  return plats.map((plat) => ({
+    plat,
+    title: `${plat}｜${firstSelling}也能这样选`,
+    body: `基于「${scene}」场景：${selling || '按品牌真实卖点填写'}。${price}点击了解 ${brand}。`,
+  }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1095,7 +1133,12 @@ function openAddDialog(date?: string): void {
 }
 
 async function submitAdd(): Promise<void> {
-  if (!planId.value || !addDraft.date) {
+  if (!planId.value) {
+    addError.value = '还没有营销计划：请先新建计划，再往日历里添加条目'
+    return
+  }
+  if (!addDraft.date) {
+    addError.value = '请选择排期日期'
     return
   }
   addSaving.value = true
@@ -1109,10 +1152,17 @@ async function submitAdd(): Promise<void> {
     })
     addDialogOpen.value = false
     await itemsQuery.refetch()
-    selectContent(created.content_id)
+    // 新增后把条目插进当前列表立即可见（不等 refetch 回来），再打开脚本抽屉
+    if (created && created.content_id) {
+      const current = itemsQuery.data.value
+      if (Array.isArray(current) && !current.some((row) => row.content_id === created.content_id)) {
+        itemsQuery.data.value = [...current, created]
+      }
+      selectContent(created.content_id)
+    }
   } catch (error) {
     const failure = asError(error)
-    addError.value = failure ? `${failure.message}（${failure.code}）` : '新增条目失败'
+    addError.value = failure ? `${failure.message}${failure.code ? `（${failure.code}）` : ''}` : '新增条目失败，请稍后重试'
   } finally {
     addSaving.value = false
   }
@@ -1659,15 +1709,18 @@ function onStageChange(): void {
   if (picked === '' || picked === saved) {
     return
   }
-  // 选区回弹到服务端值：界面不能显示一个存不进去的值
-  form.stage = saved
+  // 不把下拉框悄悄弹回旧值（用户会以为 dropdown「没反应」）：保留所选值让选择可见，
+  // 同时说明该字段是计划固定属性，并打开按新阶段预填的「新建计划」。
   planDraft.product_stage = picked
   if (!plan.value) {
+    planDialogOpen.value = planDraftValid.value
     return
   }
   planDraft.audience = plan.value.audience || planDraft.audience
   planDraft.selling_points = plan.value.selling_points.join('、')
   planDraft.plan_period = plan.value.plan_period ?? planDraft.plan_period
+  planDraft.audience = planDraft.audience || form.audience
+  planDraft.selling_points = planDraft.selling_points || form.selling
   formNotice.value =
     `产品阶段不能就地修改（当前为「${saved === '' ? '未设置' : productStageLabel(saved)}」）：` +
     `已按「${productStageLabel(picked)}」预填新建计划，确认后创建即可。`
@@ -2303,6 +2356,16 @@ const saveStateLabel = computed(() => {
           <p class="field-note">
             脚本按上面的营销目标自动整理，可直接修改；修改后会保存到当前计划。
           </p>
+
+          <!-- 配套文案（原型 renderCopySection / buildScriptCopy）：与成片匹配的多平台标题 / 简介 -->
+          <div v-if="scriptCopy.length > 0" class="copy-section" data-testid="plan-copy-section">
+            <div class="divider"></div>
+            <div class="small muted" style="margin-bottom: 8px">配套文案</div>
+            <div v-for="copy in scriptCopy" :key="copy.plat" class="copy-card">
+              <b>{{ copy.plat }} · {{ copy.title }}</b>
+              <p>{{ copy.body }}</p>
+            </div>
+          </div>
         </section>
       </div>
 
