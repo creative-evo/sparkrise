@@ -8,7 +8,7 @@
 --   - 43 §4.2：按实际 inventory 下发
 --
 -- **不授**：CREATE/ALTER/DROP（属 sr_migrate）、GRANT OPTION、FILE、SUPER
--- 表数：63 / 185
+-- 表数：85 / 185
 
 SET NAMES utf8mb4;
 USE `sparkrise`;
@@ -34,15 +34,21 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_dead_letter` TO 'sr
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_inbox_receipt` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_points_account` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_points_reservation` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_recharge_order` TO 'sr_control'@'%';
 
 -- ---- ai ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_alert_record` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_budget_account` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_budget_reservation` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_configuration_binding` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_configuration_version` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_dead_letter` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_inbox_receipt` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_provider_call` TO 'sr_control'@'%';
 
 -- ---- asset ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_alert_record` TO 'sr_control'@'%';
@@ -51,16 +57,22 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_configuration_version
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_dead_letter` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_inbox_receipt` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_index_sync_task` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_workflow_approval` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_workflow_run` TO 'sr_control'@'%';
 
 -- ---- conversation ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_alert_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_configuration_binding` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_configuration_version` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_conversation` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_dead_letter` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_inbox_receipt` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_workflow_approval` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`conversation_workflow_run` TO 'sr_control'@'%';
 
 -- ---- distribution ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`distribution_alert_record` TO 'sr_control'@'%';
@@ -70,6 +82,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`distribution_dead_letter` T
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`distribution_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`distribution_inbox_receipt` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`distribution_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`distribution_workflow_approval` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`distribution_workflow_run` TO 'sr_control'@'%';
 
 -- ---- insight ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_alert_record` TO 'sr_control'@'%';
@@ -79,6 +93,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_dead_letter` TO 'sr
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_inbox_receipt` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_workflow_approval` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_workflow_run` TO 'sr_control'@'%';
 
 -- ---- plan ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`plan_alert_record` TO 'sr_control'@'%';
@@ -88,6 +104,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`plan_dead_letter` TO 'sr_co
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`plan_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`plan_inbox_receipt` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`plan_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`plan_workflow_approval` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`plan_workflow_run` TO 'sr_control'@'%';
 
 -- ---- production ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`production_alert_record` TO 'sr_control'@'%';
@@ -97,6 +115,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`production_dead_letter` TO 
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`production_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`production_inbox_receipt` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`production_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`production_workflow_approval` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`production_workflow_run` TO 'sr_control'@'%';
 
 -- ---- viral ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`viral_alert_record` TO 'sr_control'@'%';
@@ -106,5 +126,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`viral_dead_letter` TO 'sr_c
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`viral_idempotency_record` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`viral_inbox_receipt` TO 'sr_control'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`viral_outbox_event` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`viral_workflow_approval` TO 'sr_control'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`viral_workflow_run` TO 'sr_control'@'%';
 
 FLUSH PRIVILEGES;

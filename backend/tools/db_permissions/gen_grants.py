@@ -112,10 +112,30 @@ def tables_for_account(account: str, all_tables: list[str]) -> list[str]:
     - ``sr_control``：所有域的基础设施表（它要轮询所有模块）
     """
     if account == "sr_control":
-        return [
+        # `25` §145/§149 原文：「control 须含 sent 未终结 run/provider_call/step/due 恢复」——
+        # control 的 scan_ports 要 UPDATE 各模块的 workflow_run / workflow_approval 等
+        # 业务状态表（回收过期租约、到期恢复）。原先只授「基础设施表」会让 control 扫描
+        # 全部 OperationalError(1142)（实测 `UPDATE plan_workflow_run` 被拒）。
+        infra = [
             t for t in all_tables
             if any(t.endswith(f"_{tpl}") for tpl in INFRA_TEMPLATES)
         ]
+        # control 扫描直接 UPDATE 的业务状态表（见 runtime/scan_ports.py）
+        control_scan_tables = {
+            "account_recharge_order",
+            "account_points_account",
+            "account_points_reservation",
+            "ai_budget_account",
+            "ai_budget_reservation",
+            "ai_provider_call",
+            "asset_index_sync_task",
+            "conversation_conversation",
+        }
+        workflow_suffixes = ("_workflow_run", "_workflow_approval")
+        return sorted(set(infra) | {
+            t for t in all_tables
+            if t in control_scan_tables or t.endswith(workflow_suffixes)
+        })
 
     allowed_modules = WORKLOAD_MODULES[account]
     out: set[str] = set()
