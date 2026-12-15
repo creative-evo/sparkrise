@@ -250,11 +250,21 @@ const catalog = computed<AssetView[]>(() => catalogQuery.data.value?.items ?? []
  * 范围：选中项目 → 该项目节点；未选项目 → 库根节点（等价全库活跃素材数，
  * 不用再拉一次全库列表）。节点还没读到时退回已加载条数，不假装知道更多。
  */
-const scopedNode = computed<BusinessNodeView | null>(() =>
-  filters.businessNodeId
-    ? (nodes.value.find((node) => node.node_id === filters.businessNodeId) ?? null)
-    : rootNode.value,
-)
+const scopedNode = computed<BusinessNodeView | null>(() => {
+  if (filters.businessNodeId) {
+    return nodes.value.find((node) => node.node_id === filters.businessNodeId) ?? null
+  }
+  // 未选具体项目时跟随当前品牌节点（与列表的 listBusinessNodeId 同口径）：
+  // 之前这里固定回退 rootNode（全库）→ 选「无素材的品牌」数字卡还显示全库/别的品牌的素材数。
+  const brandId = brandCtx.selectedBrandId
+  if (brandId) {
+    const brandNode = nodes.value.find((node) => node.node_id === brandId)
+    if (brandNode) {
+      return brandNode
+    }
+  }
+  return rootNode.value
+})
 
 const scopedAssetCount = computed(() =>
   scopedNode.value ? scopedNode.value.asset_count : catalog.value.length,
