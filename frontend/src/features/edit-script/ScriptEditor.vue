@@ -423,10 +423,8 @@ async function submitRevert(): Promise<void> {
         <p
           v-if="saveError"
           class="script__error"
-          :title="saveError.code ? '原码 ' + saveError.code : undefined"
         >
           {{ saveError.message }}
-          <span v-if="saveError.traceId">追踪编号 {{ saveError.traceId }}</span>
         </p>
         <div class="sr-row">
           <Button variant="primary" :loading="saving" :disabled="!draftTitle.trim() || !draftScript.trim()"
@@ -486,7 +484,6 @@ async function submitRevert(): Promise<void> {
         <p
           v-if="confirmError"
           class="script__error"
-          :title="confirmError.code ? '原码 ' + confirmError.code : undefined"
         >
           {{ confirmError.message }}
         </p>
@@ -516,7 +513,6 @@ async function submitRevert(): Promise<void> {
         <p
           v-if="revertError"
           class="script__error"
-          :title="revertError.code ? '原码 ' + revertError.code : undefined"
         >
           {{ revertError.message }}
         </p>

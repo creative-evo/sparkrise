@@ -466,7 +466,7 @@ const scopeLine = computed(() => {
 
 const brandUnavailableReason = computed(() => {
   if (!canBrand.value) {
-    return '当前角色没有品牌档案能力（brand_profile），无法读取 / 保存品牌档案。'
+    return '当前角色没有品牌档案能力，无法读取 / 保存品牌档案。'
   }
   if (brandsQuery.error.value) {
     return '读取品牌档案失败，请稍后重试。'
@@ -788,10 +788,10 @@ const deleteTagTarget = ref<CategoryView | null>(null)
 /** 写操作为什么不能点（能力 / CSRF）。 */
 const tagWriteBlockedReason = computed(() => {
   if (!canManage.value) {
-    return '当前角色没有素材管理能力（asset_manage），不能新增或删除标签'
+    return '当前角色没有素材管理能力，不能新增或删除标签'
   }
   if (session.writeCredentialsMissing) {
-    return '缺少写操作凭据（会话里没有 CSRF token），请重新登录后再试'
+    return '当前登录状态已过期，请重新登录后再试'
   }
   return undefined
 })
@@ -977,20 +977,20 @@ const avatarSpeedOptions = computed(() => withCurrentOption(AVATAR_SPEEDS, avata
 /** 配置按钮为什么不能点（配置不需要再选节点：档案本身已经挂在节点上）。 */
 const avatarEditBlockedReason = computed<string | undefined>(() => {
   if (!canManage.value) {
-    return '当前角色没有素材管理能力（asset_manage），不能修改数字人'
+    return '当前角色没有素材管理能力，不能修改数字人'
   }
   if (session.writeCredentialsMissing) {
-    return '缺少写操作凭据（会话里没有 CSRF token），请重新登录后再试'
+    return '当前登录状态已过期，请重新登录后再试'
   }
   return undefined
 })
 
 const avatarBlockedReason = computed<string | undefined>(() => {
   if (!canManage.value) {
-    return '当前角色没有素材管理能力（asset_manage），不能新建数字人'
+    return '当前角色没有素材管理能力，不能新建数字人'
   }
   if (session.writeCredentialsMissing) {
-    return '缺少写操作凭据（会话里没有 CSRF token），请重新登录后再试'
+    return '当前登录状态已过期，请重新登录后再试'
   }
   if (!hasLibrary.value) {
     return '请先选择素材库'
@@ -1187,10 +1187,10 @@ const recycleClearFailure = ref<{ message: string; code: string; traceId: string
 /** 清空为什么不能点（能力 / 写凭据 / 正忙）。 */
 const recycleClearBlockedReason = computed<string | undefined>(() => {
   if (!canManage.value) {
-    return '当前角色没有素材管理能力（asset_manage），不能清空回收站'
+    return '当前角色没有素材管理能力，不能清空回收站'
   }
   if (session.writeCredentialsMissing) {
-    return '缺少写操作凭据（会话里没有 CSRF token），请重新登录后再试'
+    return '当前登录状态已过期，请重新登录后再试'
   }
   if (deleteBusy.value || recycleClearBusy.value) {
     return '正在处理，请稍候…'
@@ -1533,7 +1533,7 @@ const uploadTargetLabel = computed<string | null>(() => {
 
 const uploadBlockedReason = computed(() => {
   if (!canManage.value) {
-    return '当前角色没有素材管理能力（asset_manage）'
+    return '当前角色没有素材管理能力'
   }
   if (!hasLibrary.value) {
     return '请先选择素材库'
@@ -1670,10 +1670,10 @@ const failedAssets = computed(() => catalog.value.filter((asset) => asset.status
 
 const retryBlockedReason = computed(() => {
   if (!canManage.value) {
-    return '当前角色没有素材管理能力（asset_manage），不能重试解析'
+    return '当前角色没有素材管理能力，不能重试解析'
   }
   if (session.writeCredentialsMissing) {
-    return '缺少写操作凭据（会话里没有 CSRF token），请重新登录后再试'
+    return '当前登录状态已过期，请重新登录后再试'
   }
   if (!hasLibrary.value) {
     return '请先选择素材库'
@@ -1867,20 +1867,21 @@ onBeforeUnmount(() => {
       @clear-finished="uploadQueue.clearFinished"
     />
 
-    <!-- 没有选定素材库：不是错误，是范围还没定 -->
-    <template v-if="!hasLibrary">
-      <States
-        kind="empty"
-        title="当前范围没有选定素材库"
-        description="素材按库隔离。请在左侧「当前已核验范围」面板里选定一个素材库，本页会自动加载该库的素材；还没有素材库时先去素材库页新建一个。"
-      />
-      <div class="row">
-        <RouterLink class="link" to="/libraries">去素材库页新建 / 管理素材库</RouterLink>
-      </div>
-    </template>
+    <!-- 没有选定素材库：不是错误，是范围还没定。
+         照原型把整页结构摆出来（各区块给空态），只在顶部给一条可操作的引导。 -->
+    <p
+      v-if="!hasLibrary"
+      class="sr-banner sr-banner--warning"
+      role="status"
+      data-testid="assets-no-library-hint"
+    >
+      还没有选定素材库：请先在页头「切换范围」选择一个素材库，或
+      <RouterLink class="link" to="/libraries">去素材库页新建一个</RouterLink>
+      。选定后本页会自动加载该库的素材。
+    </p>
 
-    <template v-else>
-      <p v-if="deleteNotice" class="notice">{{ deleteNotice }}</p>
+    <p v-if="deleteNotice" class="notice">{{ deleteNotice }}</p>
+
 
       <!-- 区块 1：品牌 / 项目筛选条（原型 `:1344-1352`） -->
       <div class="brandbar">
@@ -2133,14 +2134,14 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- 区块 6：asset-grid -->
-          <States v-if="listQuery.isPending.value" kind="loading" />
+          <!-- 区块 6：asset-grid
+               查询被 `enabled` 关掉时 vue-query 的 isPending 恒真 → 先看范围是否就绪 -->
+          <States v-if="scopeReady && listQuery.isPending.value" kind="loading" />
 
           <States
             v-else-if="listError"
             kind="error"
             :title="listError.message"
-            :description="`error=${listError.code}${listError.reason ? ` / reason=${listError.reason}` : ''}`"
             :trace-id="listError.traceId"
             retryable
             @retry="listQuery.refetch()"
@@ -2151,6 +2152,12 @@ onBeforeUnmount(() => {
             <b>没有命中素材</b>
             <span>尝试清空筛选条件或更换关键词。</span>
             <button type="button" class="btn-ghost btn-sm" @click="resetFilters">重置筛选</button>
+          </div>
+
+          <!-- 范围还没就绪（没选素材库）：列表区如实说这里没有可列的东西 -->
+          <div v-else-if="!scopeReady" class="empty-block">
+            <b>还没有可列出的素材</b>
+            <span>选定素材库后，这里会列出该库的素材。</span>
           </div>
 
           <!-- 无条件时的空态 -->
@@ -2251,12 +2258,12 @@ onBeforeUnmount(() => {
         <p class="small muted">误删素材可一键恢复至原项目，超过 30 天自动清理。</p>
         <p v-if="deleteNotice" class="notice" data-testid="recycle-notice">{{ deleteNotice }}</p>
 
-        <States v-if="recycleQuery.isPending.value" kind="loading" />
+        <States v-if="scopeReady && recycleQuery.isPending.value" kind="loading" />
         <States
           v-else-if="recycleError"
           kind="error"
           :title="recycleError.message"
-          :description="`失败原因：${errorCodeLabel(recycleError.code)}（原码 ${recycleError.code}）`"
+          :description="`失败原因：${errorCodeLabel(recycleError.code)}`"
           :trace-id="recycleError.traceId"
           retryable
           @retry="recycleQuery.refetch()"
@@ -2295,12 +2302,10 @@ onBeforeUnmount(() => {
         <p
           v-if="recycleClearFailure"
           class="field-error"
-          :title="recycleClearFailure.code ? `原码 ${recycleClearFailure.code}` : undefined"
           data-testid="recycle-clear-failure"
         >
           {{ recycleClearFailure.message }}
           <template v-if="recycleClearFailure.code">（{{ errorCodeLabel(recycleClearFailure.code) }}）</template>
-          <template v-if="recycleClearFailure.traceId"> · 追踪编号 {{ recycleClearFailure.traceId }}</template>
         </p>
 
         <!-- 二次确认就地展开（不再套一层 Dialog：原生 <dialog> 嵌套会抢焦点，写法同「删除标签确认」） -->
@@ -2367,7 +2372,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <States v-if="avatarsQuery.isPending.value" kind="loading" />
+        <States v-if="scopeReady && avatarsQuery.isPending.value" kind="loading" />
         <div v-else-if="avatars.length === 0" class="empty-block">
           <b>暂无数字人</b>
           <span>点击右上角「+ 新建数字人」配置专属口播形象。</span>
@@ -2463,7 +2468,6 @@ onBeforeUnmount(() => {
                   <span
                     v-if="asset.status === 'failed'"
                     class="fail-reason"
-                    :title="asset.error_code ? '原码 ' + asset.error_code : undefined"
                   >
                     {{ asset.error_code ? errorCodeLabel(asset.error_code) : '解析异常，请重试或替换' }}
                   </span>
@@ -2496,7 +2500,6 @@ onBeforeUnmount(() => {
         <p
           v-if="retryFailure"
           class="field-error"
-          :title="retryFailure.code ? `原码 ${retryFailure.code}` : undefined"
           data-testid="retry-failure"
         >
           {{ retryFailure.message }}
@@ -2508,7 +2511,6 @@ onBeforeUnmount(() => {
               v-for="outcome in retryOutcomes"
               :key="outcome.assetId"
               :class="outcome.ok ? 'ok' : 'bad'"
-              :title="outcome.code ? `原码 ${outcome.code}` : undefined"
             >
               <span class="name">{{ outcome.name }}</span>
               <template v-if="outcome.ok">已受理，解析任务 {{ outcome.taskId }}（已进入队列，结果以任务状态为准）</template>
@@ -2520,7 +2522,6 @@ onBeforeUnmount(() => {
           </ul>
         </div>
       </section>
-    </template>
 
     <!-- 新建 / 配置数字人（`AS-19 POST` / `PATCH /avatars`）：字段照原型
          `renderDigitalModalHTML`（`SparkRise(2).html:1747-1764`），另补 `auth_expire`——
@@ -2569,7 +2570,7 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
-      <p v-if="avatarError" class="field-error" :title="avatarError.code ? `原码 ${avatarError.code}` : undefined">
+      <p v-if="avatarError" class="field-error">
         {{ avatarError.message }}
       </p>
 
@@ -2613,11 +2614,10 @@ onBeforeUnmount(() => {
         </span>
       </div>
 
-      <div v-if="tagTreeQuery.isPending.value" class="small muted">正在读取标签树…</div>
+      <div v-if="scopeReady && tagTreeQuery.isPending.value" class="small muted">正在读取标签树…</div>
       <p
         v-else-if="tagTreeError"
         class="field-error"
-        :title="`原码 ${tagTreeError.code}`"
         data-testid="tag-tree-error"
       >
         {{ tagTreeError.message }}（{{ errorCodeLabel(tagTreeError.code) }}）
@@ -2714,7 +2714,6 @@ onBeforeUnmount(() => {
       <p
         v-if="tagError"
         class="field-error"
-        :title="tagError.code ? `原码 ${tagError.code}` : undefined"
         data-testid="tag-error"
       >
         {{ tagError.message }}
@@ -2797,7 +2796,7 @@ onBeforeUnmount(() => {
         </p>
       </div>
 
-      <p v-if="deleteFailure" class="field-error" :title="deleteFailure.code ? `原码 ${deleteFailure.code}` : undefined">
+      <p v-if="deleteFailure" class="field-error">
         <template v-if="deleteFailure.hint">
           <strong>{{ deleteFailure.hint }}</strong><br />
         </template>
@@ -2805,7 +2804,6 @@ onBeforeUnmount(() => {
       </p>
       <p v-if="deleteFailure && deleteFailure.code" class="small muted">
         失败原因：{{ errorCodeLabel(deleteFailure.code) }}
-        <template v-if="deleteFailure.traceId"> · 追踪编号 {{ deleteFailure.traceId }}</template>
       </p>
 
       <template #footer>

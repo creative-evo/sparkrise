@@ -172,7 +172,7 @@ const fieldsError = computed(() => {
         v-else-if="modelOptionsFailure === 'policy_missing' || modelOptionsFailure === 'catalog_unavailable'"
         kind="disabled"
         :title="failureMessage?.title"
-        :description="`${failureMessage?.description}（error=${modelOptionsError?.code}${modelOptionsError?.reason ? ` / reason=${modelOptionsError.reason}` : ''}）`"
+        :description="`${failureMessage?.description}`"
         :trace-id="modelOptionsError?.traceId"
       />
 
@@ -180,7 +180,7 @@ const fieldsError = computed(() => {
         v-else-if="modelOptionsFailure === 'fault'"
         kind="error"
         :title="failureMessage?.title"
-        :description="`${failureMessage?.description}（error=${modelOptionsError?.code}）`"
+        :description="`${failureMessage?.description}`"
         :trace-id="modelOptionsError?.traceId"
         retryable
         @retry="queryModelOptions"
@@ -219,7 +219,6 @@ const fieldsError = computed(() => {
         v-else-if="policiesError"
         kind="error"
         :title="policiesError.message"
-        :description="`error=${policiesError.code}${policiesError.reason ? ` / reason=${policiesError.reason}` : ''}`"
         :trace-id="policiesError.traceId"
         retryable
         @retry="policiesQuery.refetch()"
@@ -285,7 +284,6 @@ const fieldsError = computed(() => {
         v-else-if="fieldsError"
         kind="error"
         :title="fieldsError.message"
-        :description="`error=${fieldsError.code}${fieldsError.reason ? ` / reason=${fieldsError.reason}` : ''}`"
         :trace-id="fieldsError.traceId"
         retryable
         @retry="fieldsQuery.refetch()"

@@ -524,25 +524,27 @@ describe('解析重试', () => {
     expect(summary).toContain('受理 1 条')
     expect(summary).toContain('未受理 1 条')
     expect(wrapper.text()).toContain('这个文件还没通过对象校验')
-    // 原始码进 title（正文是人话 + 服务端 message）
+    // 正文是人话 + 服务端 message；原始码（E0001）不再上屏、也不再进 title
     const bad = wrapper.findAll('.retry-outcomes li.bad')
     expect(bad.length).toBe(1)
-    expect(bad[0]?.attributes('title')).toContain('E0001')
+    expect(wrapper.text()).not.toContain('E0001')
+    expect(bad[0]?.attributes('title') ?? '').not.toContain('E0001')
 
     wrapper.unmount()
   })
 
-  it('没有 asset_manage 时按钮 disabled，title 说明真实原因', async () => {
+  it('没有素材管理能力时按钮 disabled，title 说明真实原因（不露能力码）', async () => {
     primeApi({ assets: [makeAsset({ asset_id: 'asset-c', status: 'failed' })] })
     const { wrapper } = await mountAssetsPage({ capabilities: [] })
 
     const row = wrapper.find('[data-testid="asset-retry-asset-c"]')
     expect(row.attributes('disabled')).toBeDefined()
-    expect(row.attributes('title')).toContain('asset_manage')
+    expect(row.attributes('title')).toContain('素材管理能力')
+    expect(row.attributes('title')).not.toContain('asset_manage')
 
     const all = findButton(wrapper, '重试全部失败')
     expect(all.attributes('disabled')).toBeDefined()
-    expect(all.attributes('title')).toContain('asset_manage')
+    expect(all.attributes('title')).toContain('素材管理能力')
 
     wrapper.unmount()
   })

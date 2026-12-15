@@ -64,25 +64,25 @@ const downloadReason = computed(() => {
   if (!hasOutput.value) {
     return '任务尚未产出成品，没有可下载的对象'
   }
-  return props.canExport ? undefined : '当前角色没有数据查看/导出能力（data_view_export）'
+  return props.canExport ? undefined : '当前角色没有数据查看/导出能力'
 })
 
 const exportReason = computed(() => {
   if (!hasOutput.value) {
     return '任务尚未产出成品，没有可导出的对象'
   }
-  return props.canExport ? undefined : '当前角色没有数据查看/导出能力（data_view_export）'
+  return props.canExport ? undefined : '当前角色没有数据查看/导出能力'
 })
 
 const archiveReason = computed(() => {
   if (!hasOutput.value) {
     return '任务尚未产出成品，无可归档的产物'
   }
-  return props.canManage ? undefined : '当前角色没有素材管理能力（asset_manage）'
+  return props.canManage ? undefined : '当前角色没有素材管理能力'
 })
 
 const editReason = computed(() =>
-  props.canEdit ? undefined : '当前角色没有内容编辑能力（content_edit）',
+  props.canEdit ? undefined : '当前角色没有内容编辑能力',
 )
 
 const versionsReason = editReason
@@ -109,7 +109,6 @@ const shortId = (value: string | null): string => (value ? value.slice(0, 8) : '
     <p
       v-if="props.task.error_code"
       class="product__error"
-      :title="'原码 ' + props.task.error_code"
     >
       失败原因 {{ errorCodeLabel(props.task.error_code) }}（原始状态：{{ props.task.status }}）
     </p>

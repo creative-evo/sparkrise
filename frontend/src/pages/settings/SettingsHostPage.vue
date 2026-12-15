@@ -191,7 +191,6 @@ async function handleLogout(): Promise<void> {
           v-else-if="pointsError"
           kind="error"
           :title="pointsError.message"
-          :description="`error=${pointsError.code}${pointsError.reason ? ` / reason=${pointsError.reason}` : ''}`"
           :trace-id="pointsError.traceId"
           retryable
           @retry="pointsQuery.refetch()"

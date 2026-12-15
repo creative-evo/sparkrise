@@ -602,13 +602,13 @@ const submitBlockReason = computed<string | null>(() => {
     return '需要先登录'
   }
   if (!canEdit.value) {
-    return '当前角色没有生成能力（content_edit）'
+    return '当前角色没有生成能力'
   }
   if (!canPlan.value) {
-    return '当前角色没有规划能力（plan_manage），无法读取已确认条目'
+    return '当前角色没有规划能力，无法读取已确认条目'
   }
   if (writeCredentialsMissing.value) {
-    return '会话写凭据已失效（刷新页面后需重新登录），现在提交会被 CSRF 拒绝'
+    return '当前登录状态已过期，请重新登录后再试'
   }
   if (!selectedItem.value) {
     return '没有已确认的内容条目：请先在规划工作台确认规划（FR-018）'
@@ -882,7 +882,7 @@ function goPlan(): void {
 
 const quoteBlockReason = computed(() => {
   if (quoteFailure.value === 'policy_missing') {
-    return `该动作暂未开放（定价未配置）${quoteError.value?.traceId ? ` · 追踪编号 ${quoteError.value.traceId}` : ''}`
+    return '该动作暂未开放（定价未配置）'
   }
   if (quoteError.value) {
     return `报价失败：${quoteError.value.message}（${quoteError.value.code}）`
@@ -944,16 +944,14 @@ onBeforeRouteLeave(() => {
     <template v-else>
       <!-- 2. 前置条件提示条 -->
       <div v-if="!canPlan" class="hint">
-        当前角色没有规划能力（plan_manage），读不到已确认的内容条目，因此不能生成。
+        当前角色没有规划能力，读不到已确认的内容条目，因此不能生成。
       </div>
       <div v-else-if="contentItemsQuery.isPending.value" class="hint p">正在读取已确认的内容条目…</div>
       <div
         v-else-if="itemsError"
         class="hint hint--error"
-        :title="itemsError.code ? '原码 ' + itemsError.code : undefined"
       >
         读取内容条目失败：{{ itemsError.message }}
-        <template v-if="itemsError.traceId"> · 追踪编号 {{ itemsError.traceId }}</template>
       </div>
       <div v-else-if="confirmedItems.length === 0" class="hint">
         当前没有已确认的内容条目，请先在规划工作台确认规划（FR-018）。
@@ -974,10 +972,8 @@ onBeforeRouteLeave(() => {
       <div
         v-if="submitError && !dialogOpen"
         class="hint hint--error"
-        :title="submitError.code ? '原码 ' + submitError.code : undefined"
       >
         上次提交未完成：{{ submitError.message }}
-        <template v-if="submitError.traceId"> · 追踪编号 {{ submitError.traceId }}</template>
       </div>
       <div v-if="quoteBlockReason && !dialogOpen" class="hint hint--error">{{ quoteBlockReason }}</div>
 
@@ -1082,7 +1078,6 @@ onBeforeRouteLeave(() => {
             <div v-else-if="mixAssetsError" class="src-list">
               <span
                 class="small muted"
-                :title="mixAssetsError.code ? '原码 ' + mixAssetsError.code : undefined"
               >
                 素材匹配失败：{{ mixAssetsError.message }}
               </span>
@@ -1287,7 +1282,6 @@ onBeforeRouteLeave(() => {
           v-else-if="tasksError"
           kind="error"
           :title="tasksError.message"
-          :description="`error=${tasksError.code}`"
           :trace-id="tasksError.traceId"
           retryable
           @retry="tasksQuery.refetch()"
@@ -1320,7 +1314,6 @@ onBeforeRouteLeave(() => {
                 <span
                   v-if="task.error_code"
                   class="tmeta"
-                  :title="'原码 ' + task.error_code"
                 >失败原因 {{ errorCodeLabel(task.error_code) }}</span>
               </td>
               <td>{{ task.cost_points }} 点</td>
@@ -1347,7 +1340,6 @@ onBeforeRouteLeave(() => {
           v-else-if="scriptRevisionError"
           kind="error"
           :title="scriptRevisionError.message"
-          :description="`error=${scriptRevisionError.code}`"
           :trace-id="scriptRevisionError.traceId"
           retryable
           @retry="scriptRevisionQuery.refetch()"
@@ -1406,7 +1398,6 @@ onBeforeRouteLeave(() => {
             v-else-if="billingError"
             kind="error"
             :title="billingError.message"
-            :description="`error=${billingError.code}`"
             :trace-id="billingError.traceId"
             retryable
             @retry="billingQuery.refetch()"

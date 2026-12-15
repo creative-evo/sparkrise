@@ -3,16 +3,14 @@
  * P-016 数据页 —— 按原型 `docs/materials/SparkRise(2).html:1624-1643`
  * （`renderData`）整页重做。
  *
- * ## 两个分支、七块内容（顺序与文案照原型）
+ * ## 单页、七块内容（顺序与文案照原型）
  *
- * **A. 空态分支**（`branch === 'empty'`，或自动判定「库里没有任何指标」）
- *   1. pageHead：「数据回流与 AI 分析迭代 Agent」/「暂无数据时展示空态引导」/「返回演示数据」
- *   2. `.empty`：「暂无数据，请先完成发布或授权」+「MVP 阶段可手动导入数据后生成分析报告」
- *      +「手动导入数据」「去分发内容」（跳 `/publish`）
+ * 原型 `renderData` 有一个「空态演示 / 返回演示数据」的演示开关，那是给原型
+ * 自己看的。真实页面**始终是这个页面**：没有数据时 KPI 显示 `—`、表格给空态
+ * 提示，整页结构不塌（用户明确要求去掉演示按钮）。
  *
- * **B. 有数据分支**
  *   1. pageHead：标题 /「指标看板、单素材报告、批次对比与迭代建议一键回流」
- *      /「空态演示」「手动导入数据」「同步数据」（primary）
+ *      /「手动导入数据」「同步数据」（primary）
  *   2. 提示条：导入受理 / 同步受理（文案改动见下「原型的两个假话」）
  *   3. `.kpis` 5 张卡：播放量 / 互动率 / 完播率 / ROI / 新增粉丝
  *   4. 左栏「素材表现趋势」：7 根柱 + 6 列表格（点击行开单素材报告）
@@ -25,7 +23,7 @@
  * 本页所有数值都来自 `GET /api/v1/insight/metric-observations`：
  * 计数按同义词表求和（`features/insight/metrics.ts`），比率分母为 0 或缺失
  * 一律显示 `—`（不是 `0%`，也不会算出 `Infinity`）。库里没有指标时
- * 整页走空态分支，**不会**用原型数字把页面填满。
+ * 各区块给空态，**不会**用原型数字把页面填满。
  *
  * ## 原型的两个「假话」，改写而不是照抄
  *
@@ -117,9 +115,6 @@ const writeReason = computed(() =>
   canWrite.value ? undefined : '需要 data_view_export + plan_manage（viewer 只读，不能导入/同步/生成报告）',
 )
 
-/** 分支控制：`auto` 由「库里有没有数据」决定，两个演示按钮显式切换。 */
-const branch = ref<'auto' | 'empty' | 'data'>('auto')
-
 // ---------------------------------------------------------------------------
 // IN-04 指标
 // ---------------------------------------------------------------------------
@@ -147,9 +142,6 @@ const hasData = computed(() => observations.value.length > 0)
 /** `IN-04` 的 `limit` 上界是 200；取满就提示「可能有更早的数据没显示」。 */
 const hitLimit = computed(() => observations.value.length >= 200)
 
-const showEmptyBranch = computed(
-  () => branch.value === 'empty' || (branch.value === 'auto' && !isPending.value && !loadError.value && !hasData.value),
-)
 
 /** 近 7 天窗口（以数据里最新的一天为准，不用浏览器当前日期去猜）。 */
 const range = computed(() => latestRange(observations.value, 7))
@@ -642,19 +634,8 @@ function authChipClass(status: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 演示切换
+// 空态引导 / 跳转
 // ---------------------------------------------------------------------------
-
-function showEmptyDemo(): void {
-  branch.value = 'empty'
-}
-
-function showDataDemo(): void {
-  branch.value = 'data'
-  if (!hasData.value) {
-    void observationsQuery.refetch()
-  }
-}
 
 function goPublish(): void {
   void router.push('/publish')
@@ -681,50 +662,12 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
 
 <template>
   <div class="sr-data">
-    <!-- ================= A. 空态分支（原型 :1625-1626） ================= -->
-    <template v-if="showEmptyBranch">
-      <div class="page-head">
-        <div>
-          <h1 class="page-title">数据回流与 AI 分析迭代 Agent</h1>
-          <p class="page-sub">暂无数据时展示空态引导</p>
-        </div>
-        <div class="page-actions">
-          <button class="btn-primary" type="button" @click="showDataDemo">返回演示数据</button>
-        </div>
-      </div>
-
-      <section class="panel">
-        <div class="empty">
-          <b>暂无数据，请先完成发布或授权</b>
-          <p>MVP 阶段可手动导入数据后生成分析报告</p>
-          <div class="row" style="justify-content: center; margin-top: 18px">
-            <button
-              class="btn-ghost"
-              type="button"
-              :disabled="!canWrite || !canUpload"
-              :title="writeReason ?? (canUpload ? undefined : '文件导入需要 asset_manage（上传走素材对象存储）')"
-              @click="importOpen = true"
-            >
-              手动导入数据
-            </button>
-            <button class="btn-primary btn-sm" type="button" @click="goPublish">去分发内容</button>
-          </div>
-          <p v-if="!canWrite || !canUpload" class="small muted empty__reason">
-            {{ writeReason ?? '文件导入还需 asset_manage 能力；没有该能力时可到分发页完成平台授权后同步' }}
-          </p>
-        </div>
-      </section>
-    </template>
-
-    <!-- ================= B. 有数据分支（原型 :1628-1642） ================= -->
-    <template v-else>
       <div class="page-head">
         <div>
           <h1 class="page-title">数据回流与 AI 分析迭代 Agent</h1>
           <p class="page-sub">指标看板、单素材报告、批次对比与迭代建议一键回流</p>
         </div>
         <div class="page-actions">
-          <button class="btn-ghost" type="button" @click="showEmptyDemo">空态演示</button>
           <button
             class="btn-ghost"
             type="button"
@@ -749,6 +692,12 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
 
       <p v-if="syncDisabledReason" class="small muted sync-reason">{{ syncDisabledReason }}</p>
 
+      <!-- 没有数据时整页结构照原型，只在这里给一条可操作的引导（不再有「空态演示」） -->
+      <p v-if="!hasData && !isPending && !loadError" class="hint" data-testid="insight-empty-hint">
+        暂无指标数据：点右上「手动导入数据」导入一份指标文件，或先到分发页完成平台授权后点「同步数据」。
+        <button class="link" type="button" @click="goPublish">去分发内容</button>
+      </p>
+
       <!-- 提示条：受理 ≠ 完成，文案见文件头「原型的两个假话」 -->
       <div v-if="importedFile" class="hint p">
         已导入文件：<b>{{ importedFile.name }}</b> · 批次已受理（{{ statusLabel(importedFile.status) }}），
@@ -757,7 +706,7 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
           · run {{ statusLabel(runSnapshots.import.status) }}
           <template v-if="runSnapshots.import.error_code">
             · 失败原因（排查用）
-            <code :title="'原码 ' + runSnapshots.import.error_code">
+            <code>
               {{ errorCodeLabel(runSnapshots.import.error_code) }}
             </code>
           </template>
@@ -771,7 +720,7 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
           · 状态 {{ statusLabel(syncRun.status) }}
           <template v-if="syncRun.error_code">
             · 失败原因（排查用）
-            <code :title="'原码 ' + syncRun.error_code">{{ errorCodeLabel(syncRun.error_code) }}</code>
+            <code>{{ errorCodeLabel(syncRun.error_code) }}</code>
           </template>
         </template>
         <template v-else-if="runErrors.sync"> · {{ runErrors.sync }}</template>
@@ -924,7 +873,7 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
               </p>
 
               <p v-if="reportRunFailed" class="hint hint--error">
-                报告生成失败<template v-if="reportRun?.error_code">：<code :title="'原码 ' + reportRun.error_code">{{ errorCodeLabel(reportRun.error_code) }}</code></template>
+                报告生成失败<template v-if="reportRun?.error_code">：<code>{{ errorCodeLabel(reportRun.error_code) }}</code></template>
                 <template v-if="reportRun">（run {{ statusLabel(reportRun.status) }}）</template>。
                 <template v-if="reportRun?.error_code === 'PortNotConfiguredError'">
                   本环境未注册 insight.report 端口（未接入模型），结论不会被回填。
@@ -1013,7 +962,6 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
           </section>
         </aside>
       </div>
-    </template>
 
     <!-- 导入弹层：复用既有 ImportPanel（含 IN-02 失败行、重复窗口确认） -->
     <Dialog v-model:open="importOpen" title="手动导入数据">

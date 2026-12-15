@@ -98,7 +98,7 @@ defineExpose({ openPicker })
     <header class="upload__head">
       <h2 id="upload-title" class="sr-card__title">上传素材</h2>
       <div class="sr-row">
-        <Button variant="primary" :disabled="!canManage" :disabled-reason="canManage ? undefined : '当前角色没有素材管理能力（asset_manage）'" @click="openPicker">
+        <Button variant="primary" :disabled="!canManage" :disabled-reason="canManage ? undefined : '当前角色没有素材管理能力'" @click="openPicker">
           选择文件
         </Button>
         <Button v-if="hasFinished" variant="ghost" @click="emit('clearFinished')">清除已结束</Button>

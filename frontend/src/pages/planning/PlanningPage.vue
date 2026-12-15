@@ -96,7 +96,7 @@ import {
   runIsTerminal,
   runStatusLabel,
 } from '@/features/plan-calendar/labels'
-import { errorCodeLabel, errorCodeWithRaw } from '@/shared/lib/errorLabels'
+import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import {
   checkBannedWords,
   collectPlanCheckText,
@@ -146,10 +146,10 @@ const libraryId = computed(() => session.libraryId)
 
 /** 读接口一律要 plan_manage；写计划字段也是。 */
 const manageReason = computed(() =>
-  canManage.value ? undefined : '当前角色没有计划管理能力（plan_manage）',
+  canManage.value ? undefined : '当前角色没有计划管理能力',
 )
 const contentReason = computed(() =>
-  canEditContent.value ? undefined : '当前角色没有内容编辑能力（content_edit）',
+  canEditContent.value ? undefined : '当前角色没有内容编辑能力',
 )
 
 function asError(value: unknown): ApiError | null {
@@ -447,6 +447,9 @@ const form = reactive({
 })
 
 const promptScript = ref('')
+
+/** 商品链接输入框（仅本页草稿：暂无提取能力，不落库、不提交） */
+const extractLink = ref('')
 
 // ---------------------------------------------------------------------------
 // 品牌禁用词：本地前置提示（不是合规检查，见 `compliance.ts` 文件头）
@@ -964,7 +967,7 @@ const generationNotice = computed<GenerationRunState | null>(() => {
 
 const generationDisabledReason = computed<string | undefined>(() => {
   if (!canManage.value) {
-    return '当前角色没有计划管理能力（plan_manage）'
+    return '当前角色没有计划管理能力'
   }
   if (missingFields.value.length > 0) {
     return `还有 ${missingFields.value.length} 项必填未完成：${missingFields.value.join('、')}`
@@ -1125,7 +1128,7 @@ const dndBusy = ref(false)
 
 const dndDisabledReason = computed<string | undefined>(() => {
   if (!canManage.value) {
-    return '当前角色没有计划管理能力（plan_manage）：改排期要求 plan_manage'
+    return '当前角色没有计划管理能力：改排期要求 plan_manage'
   }
   return undefined
 })
@@ -1399,7 +1402,7 @@ const serverComplianceRejected = computed<boolean>(
  * 未开通的分支正文只放结论句，码值映射进 tooltip，避免一句里出现两次「未配置」。
  */
 const serverComplianceTooltip = computed<string | undefined>(() =>
-  serverCompliance.value.phase === 'not_enabled' ? errorCodeWithRaw('E0011') : undefined,
+  serverCompliance.value.phase === 'not_enabled' ? errorCodeLabel('E0011') : undefined,
 )
 
 function complianceStateOf(outcome: ComplianceOutcome): ServerComplianceState {
@@ -1412,7 +1415,7 @@ function complianceStateOf(outcome: ComplianceOutcome): ServerComplianceState {
   // 任务终结但没有判定（runner 失败 / 结果未投影）：既不是通过，也不是「已受理」
   return {
     phase: 'error',
-    message: `服务端任务已结束，但没有给出合规判定（${errorCodeWithRaw(outcome.task.error_code)}）。这不代表通过。`,
+    message: `服务端任务已结束，但没有给出合规判定（${errorCodeLabel(outcome.task.error_code)}）。这不代表通过。`,
   }
 }
 
@@ -1477,7 +1480,7 @@ async function runServerComplianceCheck(): Promise<ServerComplianceState> {
     } else {
       serverCompliance.value = {
         phase: 'error',
-        message: `${failure.message}（${errorCodeWithRaw(failure.code)}）`,
+        message: `${failure.message}（${errorCodeLabel(failure.code)}）`,
       }
     }
   } finally {
@@ -1490,7 +1493,7 @@ async function runServerComplianceCheck(): Promise<ServerComplianceState> {
 
 const confirmDisabledReason = computed<string | undefined>(() => {
   if (!canManage.value) {
-    return '当前角色没有计划管理能力（plan_manage）'
+    return '当前角色没有计划管理能力'
   }
   if (items.value.length === 0) {
     return '日历里还没有内容条目，先新增条目并写好脚本'
@@ -1518,6 +1521,25 @@ const firstConfirmedContentId = computed<string | null>(() => {
   const found = items.value.find(isItemConfirmed)
   return found?.content_id ?? null
 })
+
+/**
+ * 「生成视频和文案 →」始终可点：
+ * - 有已确认条目 → 带 `content_id` 进生产页（正常路径）
+ * - 还没有 → 带 `from=script&prompt=<脚本>` 进生产页（生产页支持脚本驱动模式），
+ *   提交仍以「已确认条目」为准，生成页会说明缺什么
+ */
+function goGenerate(): void {
+  const confirmedId = firstConfirmedContentId.value
+  if (confirmedId) {
+    void router.push({ name: 'generate', query: { content_id: confirmedId } })
+    return
+  }
+  const prompt = promptScript.value.trim()
+  void router.push({
+    name: 'generate',
+    query: prompt === '' ? {} : { from: 'script', prompt },
+  })
+}
 
 async function confirmPlanAndProduce(): Promise<void> {
   if (confirmDisabledReason.value) {
@@ -1625,6 +1647,33 @@ async function submitPlan(): Promise<void> {
   }
 }
 
+/**
+ * 「产品阶段」是计划的**固定属性**：后端 `UpdatePlanRequest` 是
+ * `extra="forbid"` 且不含 `product_stage`，PATCH 带上它只会 422。
+ * 所以不做「改了却存不进去」的假编辑——用户选了别的阶段时，按新阶段
+ * 预填「+ 新建计划」，把真实可行的路径给他。
+ */
+function onStageChange(): void {
+  const saved = plan.value?.product_stage ?? ''
+  const picked = form.stage
+  if (picked === '' || picked === saved) {
+    return
+  }
+  // 选区回弹到服务端值：界面不能显示一个存不进去的值
+  form.stage = saved
+  planDraft.product_stage = picked
+  if (!plan.value) {
+    return
+  }
+  planDraft.audience = plan.value.audience || planDraft.audience
+  planDraft.selling_points = plan.value.selling_points.join('、')
+  planDraft.plan_period = plan.value.plan_period ?? planDraft.plan_period
+  formNotice.value =
+    `产品阶段不能就地修改（当前为「${saved === '' ? '未设置' : productStageLabel(saved)}」）：` +
+    `已按「${productStageLabel(picked)}」预填新建计划，确认后创建即可。`
+  planDialogOpen.value = true
+}
+
 // ---------------------------------------------------------------------------
 // 导出（PL-08 提交 + PL-11 轮询产物，不伪造成功）
 // ---------------------------------------------------------------------------
@@ -1703,10 +1752,10 @@ let exportPollTimer: number | null = null
 /** 只在没有 `data_view_export` 或 `plan_manage` 时禁用——不再有「链路未就绪」。 */
 const exportDisabledReason = computed<string | undefined>(() => {
   if (!canManage.value) {
-    return '当前角色没有计划管理能力（plan_manage）'
+    return '当前角色没有计划管理能力'
   }
   if (!canExport.value) {
-    return '当前角色没有导出能力（data_view_export）'
+    return '当前角色没有导出能力'
   }
   return undefined
 })
@@ -1950,7 +1999,6 @@ const saveStateLabel = computed(() => {
       v-else-if="plansError"
       kind="error"
       :title="plansError.message"
-      :description="`error=${plansError.code}`"
       :trace-id="plansError.traceId"
       retryable
       @retry="plansQuery.refetch()"
@@ -2066,20 +2114,36 @@ const saveStateLabel = computed(() => {
             <button type="button" class="link" @click="planDialogOpen = true">+ 新建计划</button>
           </div>
 
-          <!-- 提取栏：后端没有 extract 路由，按钮 disabled 并写明原因 -->
+          <!-- 提取栏：输入框可填（方便先把手上的链接记下来），
+               「一键提取」暂无后端能力，按钮禁用并说明原因——不做一个点了没反应的按钮 -->
           <div class="field">
-            <label>商品链接提取</label>
+            <label for="plan-extract-link">商品链接提取</label>
             <div class="extract">
               <input
+                id="plan-extract-link"
+                v-model="extractLink"
                 type="text"
-                disabled
                 placeholder="粘贴淘宝 / 京东 / 抖音小店商品链接，一键提取主图、360°展示与价格规格"
               />
-              <button type="button" class="btn-ghost btn-sm" disabled>填入示例</button>
-              <button type="button" class="btn-primary btn-sm" disabled>一键提取</button>
+              <button
+                type="button"
+                class="btn-ghost btn-sm"
+                disabled
+                title="链接提取暂未开放"
+              >
+                填入示例
+              </button>
+              <button
+                type="button"
+                class="btn-primary btn-sm"
+                disabled
+                title="链接提取暂未开放，可先到素材库手动上传素材"
+              >
+                一键提取
+              </button>
             </div>
             <p class="field-note">
-              商品链接提取暂未开放，请先到素材库手动上传素材。
+              链接提取暂未开放：可以先到素材库手动上传素材与商品图。
             </p>
           </div>
 
@@ -2110,13 +2174,18 @@ const saveStateLabel = computed(() => {
           <div class="form-grid">
             <div class="field">
               <label for="plan-stage">产品阶段 <span class="req">*</span></label>
-              <select id="plan-stage" v-model="form.stage" class="field-select" disabled>
+              <select
+                id="plan-stage"
+                v-model="form.stage"
+                class="field-select"
+                @change="onStageChange"
+              >
                 <option value="">未设置</option>
                 <option v-for="stage in PRODUCT_STAGE_OPTIONS" :key="stage.value" :value="stage.value">
                   {{ stage.label }}
                 </option>
               </select>
-              <p class="field-note">创建计划时确定，暂不支持修改。</p>
+              <p class="field-note">产品阶段属于计划的固定属性，改它等于「新建一份计划」。</p>
             </div>
             <div class="field">
               <label for="plan-audience">目标人群 <span class="req">*</span></label>
@@ -2218,16 +2287,13 @@ const saveStateLabel = computed(() => {
               <button
                 type="button"
                 class="btn-primary"
-                :disabled="firstConfirmedContentId === null"
+                data-testid="plan-go-generate"
                 :title="
                   firstConfirmedContentId === null
-                    ? '还没有已确认的内容条目：先生成脚本并在日历里确认，再进入生产'
-                    : undefined
+                    ? '还没有已确认的内容条目：将带着当前提示词脚本进入生产页（脚本为空时只打开生产页），需在生产页选定条目后提交'
+                    : '带着已确认的内容条目进入生产页'
                 "
-                @click="
-                  firstConfirmedContentId &&
-                  router.push({ name: 'generate', query: { content_id: firstConfirmedContentId } })
-                "
+                @click="goGenerate"
               >
                 生成视频和文案 →
               </button>
@@ -2285,7 +2351,6 @@ const saveStateLabel = computed(() => {
           v-else-if="itemsError"
           kind="error"
           :title="itemsError.message"
-          :description="`error=${itemsError.code}`"
           :trace-id="itemsError.traceId"
           retryable
           @retry="itemsQuery.refetch()"

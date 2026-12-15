@@ -43,6 +43,7 @@ vi.mock('@/app/providers/http', () => ({
 import { api } from '@/app/providers/http'
 import { AuthorizationDialog } from '@/features/connect-platform'
 import PublishingPage from '@/pages/publishing/PublishingPage.vue'
+import AuthorizationHostPage from '@/pages/publishing/AuthorizationHostPage.vue'
 
 const getMock = api.get as unknown as Mock
 const postMock = api.post as unknown as Mock
@@ -749,6 +750,90 @@ describe('深链 ?content_id=：精确联动，不静默换内容', () => {
       wrapper.findAll('[role="alert"]').filter((el) => el.text().includes('content_id')).length,
     ).toBe(0)
 
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 问题 7：`/publish` 的「去授权」落到原型样式的「授权管理」页
+// ---------------------------------------------------------------------------
+
+describe('授权管理页（/auth）', () => {
+  async function mountAuth(query: Record<string, string> = {}) {
+    prime({})
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const session = useSessionStore()
+    session.authenticated = true
+    session.status = 'authenticated'
+    session.tenantId = 'tenant-1'
+    session.libraryId = 'lib-1'
+    session.capabilities = ['publish', 'account_manage']
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component: { template: '<div />' } },
+        { path: '/auth', component: AuthorizationHostPage },
+      ],
+    })
+    await router.push({ path: '/auth', query })
+    await router.isReady()
+
+    const wrapper = mount(AuthorizationHostPage, {
+      global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    await flushPromises()
+    return { wrapper, router }
+  }
+
+  const openDialog = (wrapper: VueWrapper) =>
+    wrapper.findAll('dialog').find((d) => d.attributes('open') !== undefined)
+
+  it('照原型渲染平台卡片网格 + 底部提示，进页面不自动弹对话框', async () => {
+    const { wrapper } = await mountAuth()
+
+    const text = wrapper.text()
+    expect(text).toContain('授权管理')
+    expect(wrapper.find('[data-testid="auth-platform-grid"]').exists()).toBe(true)
+    // 7 个平台的卡片都在（没账号的显示「未授权」，不伪造已授权）
+    expect(wrapper.findAll('.auth-card')).toHaveLength(7)
+    expect(text).toContain('授权状态：已授权')
+    expect(text).toContain('授权状态：未授权')
+    expect(text).toContain('重新授权 / 配置')
+    expect(text).toContain('Token 加密存储、权限隔离；授权过期将停止拉取并提醒。')
+    // 默认不弹（原型是页面，不是一进就弹框）
+    expect(openDialog(wrapper)).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('点某个平台的「重新授权 / 配置」→ 打开对话框并进绑定表单（预选该平台）', async () => {
+    const { wrapper } = await mountAuth()
+
+    // Button 的根是 span 外壳，真正可点的 `<button>` 在里面
+    const target = wrapper.find('[data-platform="kuaishou"] button')
+    expect(target.exists()).toBe(true)
+    await target.trigger('click')
+    await flushPromises()
+
+    const dialog = openDialog(wrapper)
+    expect(dialog, '应打开授权对话框').toBeTruthy()
+    // 绑定态：出现「提交授权」按钮，且平台已预选
+    expect(dialog!.text()).toContain('提交授权')
+    const select = dialog!.find('select').element as HTMLSelectElement
+    expect(select.value).toBe('kuaishou')
+    wrapper.unmount()
+  })
+
+  it('`?platform=` 深链（/publish 的「去授权」）→ 自动打开对话框并预选', async () => {
+    const { wrapper } = await mountAuth({ platform: 'xiaohongshu' })
+
+    const dialog = openDialog(wrapper)
+    expect(dialog).toBeTruthy()
+    const select = dialog!.find('select').element as HTMLSelectElement
+    expect(select.value).toBe('xiaohongshu')
     wrapper.unmount()
   })
 })

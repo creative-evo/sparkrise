@@ -258,7 +258,6 @@ const createDialogOpen = ref(false)
             v-else-if="listError"
             kind="error"
             :title="listError.message"
-            :description="`error=${listError.code}${listError.reason ? ` / reason=${listError.reason}` : ''}`"
             :trace-id="listError.traceId"
             retryable
             @retry="librariesQuery.refetch()"

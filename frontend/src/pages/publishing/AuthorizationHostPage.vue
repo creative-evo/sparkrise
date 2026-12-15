@@ -2,20 +2,25 @@
 /**
  * P-015 平台授权宿主（`23` §3 `/auth`）。
  *
- * `23` §3 原文：`/auth` 与 `/publish?auth=1` **共用同一个 `AuthorizationDialog`**。
- * 所以这一页不做任何授权交互——它只是「把同一个 dialog 以页面形态打开」的宿主：
- * 同一个组件、同一套校验、同一段确认文案。写两份 UI 就会有一份漏掉确认，
- * 而授权是有外部副作用的动作。
+ * 页面形态照原型 `SparkRise(2).html:2193` 的「授权管理」：
+ * 平台卡片网格（授权状态 · 有效期）+ 每张卡「重新授权 / 配置」
+ * + 底部「Token 加密存储、权限隔离；授权过期将停止拉取并提醒」。
  *
- * 关闭对话框不跳走：页面留下账号状态总览与「重新打开」入口，避免用户在
- * 授权未完成时被甩回上一页而不自知。
+ * `23` §3 原文：`/auth` 与 `/publish?auth=1` **共用同一个 `AuthorizationDialog`**。
+ * 所以这一页自己不做授权交互——点任意一张卡的「重新授权 / 配置」都是把同一个
+ * dialog 打开并预选该平台。写两份 UI 就会有一份漏掉确认，而授权是有外部副作用的动作。
+ *
+ * `/publish` 的「去授权」带 `?platform=xxx` 进来：直接打开对话框并预选该平台，
+ * 用户不用再点一次。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import { useSessionStore } from '@/app/providers/session'
 import { CAPABILITY } from '@/shared/api/types'
 import {
   AuthorizationDialog,
+  PLATFORM_LABELS,
   accountSelectability,
   authStatusLabel,
   platformLabel,
@@ -24,31 +29,64 @@ import {
 import Button from '@/shared/ui/Button/Button.vue'
 import States from '@/shared/ui/States/States.vue'
 
+const route = useRoute()
 const session = useSessionStore()
 const canPublish = computed(() => session.hasCapability(CAPABILITY.PUBLISH))
 
 const accountsQuery = usePlatformAccounts()
 const accounts = computed(() => accountsQuery.accounts.value)
 
-/** 进页面即打开（深链目的就是来授权的）；关掉后可用按钮重开。 */
-const open = ref(true)
+/** 平台取展示白名单（与授权对话框里的下拉同源），不伪造「已授权」。 */
+const platformCards = computed(() =>
+  Object.keys(PLATFORM_LABELS).map((platform) => {
+    const account = accounts.value.find((item) => item.platform === platform) ?? null
+    const state = account ? accountSelectability(account) : null
+    return {
+      platform,
+      label: platformLabel(platform),
+      accountId: account?.external_account_id ?? '',
+      statusText: account ? authStatusLabel(account.auth_status) : '未授权',
+      expireText: account?.auth_expire ? `有效期至 ${account.auth_expire}` : '有效期 —',
+      selectable: state?.selectable ?? false,
+      reason: state?.reason ?? '还没有登记该平台的授权账号',
+    }
+  }),
+)
+
+const open = ref(false)
+const preselectPlatform = ref('')
+
+function openDialog(platform = ''): void {
+  preselectPlatform.value = platform
+  open.value = true
+}
+
+// `/publish` 的「去授权」带 `?platform=` 进来：直接开对话框并预选该平台
+watch(
+  () => route.query.platform,
+  (platform) => {
+    if (typeof platform === 'string' && platform !== '') {
+      openDialog(platform)
+    }
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
   <div class="sr-page auth-host">
-    <header>
-      <h1>平台授权</h1>
-      <p class="sr-muted">
-        授权用于「能不能把内容发到该平台」。凭据由密钥系统托管，本页只登记凭据引用。
-        发布页（/publish）里「去授权」打开的是同一个对话框。
-      </p>
+    <header class="page-head">
+      <div>
+        <h1>授权管理</h1>
+        <p class="page-sub">查看各平台授权状态与有效期，重新授权或调整同步配置</p>
+      </div>
     </header>
 
     <States
       v-if="!canPublish"
       kind="permission"
       title="没有发布权限"
-      description="授权入口属于发布链路，需要 publish 能力。"
+      description="授权入口属于发布链路，需要发布能力；能力由租户管理员配置。"
     />
 
     <template v-else>
@@ -63,28 +101,31 @@ const open = ref(true)
         @retry="accountsQuery.query.refetch()"
       />
 
-      <States
-        v-else-if="accounts.length === 0"
-        kind="empty"
-        title="还没有绑定平台账号"
-        description="登记一条平台授权后，后台会校验凭据可用性与授权范围。"
-      />
+      <div v-else class="auth-grid" data-testid="auth-platform-grid">
+        <section v-for="card in platformCards" :key="card.platform" class="panel auth-card">
+          <b>{{ card.label }}</b>
+          <div class="small muted">
+            授权状态：{{ card.statusText }} · {{ card.expireText }}
+          </div>
+          <div v-if="card.accountId" class="small muted">平台账号：{{ card.accountId }}</div>
+          <div v-if="!card.selectable" class="small muted">{{ card.reason }}</div>
+          <Button
+            class="auth-card__btn"
+            variant="ghost"
+            :data-platform="card.platform"
+            @click="openDialog(card.platform)"
+          >
+            重新授权 / 配置
+          </Button>
+        </section>
+      </div>
 
-      <ul v-else class="auth-host__list">
-        <li v-for="account in accounts" :key="account.pa_id">
-          <strong>{{ platformLabel(account.platform) }}</strong>
-          <span class="sr-muted"> · {{ account.external_account_id }}</span>
-          <p class="sr-muted">
-            {{ authStatusLabel(account.auth_status) }}
-            <template v-if="!accountSelectability(account).selectable">
-              · {{ accountSelectability(account).reason }}
-            </template>
-          </p>
-        </li>
-      </ul>
+      <p class="notice auth-host__notice">
+        Token 加密存储、权限隔离；授权过期将停止拉取并提醒。
+      </p>
 
       <div class="sr-row">
-        <Button variant="primary" @click="open = true">打开授权对话框</Button>
+        <Button variant="primary" @click="openDialog()">打开授权对话框</Button>
       </div>
     </template>
 
@@ -94,6 +135,7 @@ const open = ref(true)
       :loading="accountsQuery.query.isPending.value"
       :error="accountsQuery.error.value"
       :can-manage="session.hasCapability(CAPABILITY.ACCOUNT_MANAGE)"
+      :preselect-platform="preselectPlatform"
       @update:open="open = $event"
       @refresh="accountsQuery.query.refetch()"
     />
@@ -101,17 +143,24 @@ const open = ref(true)
 </template>
 
 <style scoped>
-.auth-host__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sr-space-2);
+.auth-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--sr-space-3);
 }
 
-.auth-host__list p {
-  margin: 2px 0 0;
-  font-size: 13px;
+.auth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.auth-card__btn {
+  margin-top: 8px;
+}
+
+.auth-host__notice {
+  margin-top: var(--sr-space-3);
 }
 </style>

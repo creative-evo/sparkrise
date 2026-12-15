@@ -27,6 +27,7 @@ import { ApiError } from '@/shared/api/errors'
 import { CAPABILITY } from '@/shared/api/types'
 import type { ViralItemView, ViralRewriteAccepted } from '@/shared/api/types'
 import { formatDateTime } from '@/shared/lib/dates'
+import { userErrorText } from '@/shared/lib/errors'
 import Button from '@/shared/ui/Button/Button.vue'
 import States from '@/shared/ui/States/States.vue'
 
@@ -113,11 +114,7 @@ const rewriteBlockedReason = computed<string | null>(() => {
 })
 
 function describeError(error: unknown): string {
-  if (error instanceof ApiError) {
-    const reason = error.reason ? `（reason=${error.reason}）` : ''
-    return `${error.message}${reason}`
-  }
-  return '操作失败，请稍后重试'
+  return userErrorText(error)
 }
 
 async function requestRewrite(): Promise<void> {
@@ -179,7 +176,6 @@ async function requestRewrite(): Promise<void> {
       v-else-if="itemError"
       kind="error"
       :title="itemError.message"
-      :description="`error=${itemError.code}${itemError.reason ? ` / reason=${itemError.reason}` : ''}`"
       :trace-id="itemError.traceId"
       retryable
       @retry="itemQuery.refetch()"

@@ -161,7 +161,6 @@ async function submit(): Promise<void> {
 
     <p v-if="error" class="sr-banner sr-banner--danger">
       {{ error }}
-      <template v-if="traceId">（追踪编号 {{ traceId }}）</template>
     </p>
 
     <p v-if="created" class="sr-banner" :class="created.evidence_status === 'sufficient' ? 'sr-banner--success' : 'sr-banner--warning'">

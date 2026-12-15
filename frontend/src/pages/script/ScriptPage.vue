@@ -38,6 +38,7 @@ import { useContextStore } from '@/app/providers/context'
 import { scopedQueryKey } from '@/app/providers/query'
 import { useSessionStore } from '@/app/providers/session'
 import { ApiError } from '@/shared/api/errors'
+import { userErrorText } from '@/shared/lib/errors'
 import { CAPABILITY } from '@/shared/api/types'
 import type {
   ConfirmationResult,
@@ -223,11 +224,7 @@ const actionError = ref<string | null>(null)
 const notice = ref<string | null>(null)
 
 function describeError(error: unknown): string {
-  if (error instanceof ApiError) {
-    const reason = error.reason ? `（reason=${error.reason}）` : ''
-    return `${error.message}${reason}`
-  }
-  return '操作失败，请稍后重试'
+  return userErrorText(error)
 }
 
 async function refreshAll(): Promise<void> {
@@ -458,7 +455,6 @@ watch(
       v-else-if="contentError"
       kind="error"
       :title="contentError.message"
-      :description="`error=${contentError.code}${contentError.reason ? ` / reason=${contentError.reason}` : ''}`"
       :trace-id="contentError.traceId"
       retryable
       @retry="contentQuery.refetch()"
@@ -520,7 +516,6 @@ watch(
             v-else-if="revisionsError"
             kind="error"
             :title="revisionsError.message"
-            :description="`error=${revisionsError.code}${revisionsError.reason ? ` / reason=${revisionsError.reason}` : ''}`"
             :trace-id="revisionsError.traceId"
             retryable
             @retry="revisionsQuery.refetch()"
@@ -530,7 +525,6 @@ watch(
             v-else-if="viewingRevisionError"
             kind="error"
             :title="viewingRevisionError.message"
-            :description="`完整分镜读取失败：error=${viewingRevisionError.code}`"
             :trace-id="viewingRevisionError.traceId"
             retryable
             @retry="viewingRevisionQuery.refetch()"

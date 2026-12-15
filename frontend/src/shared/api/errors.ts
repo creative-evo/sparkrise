@@ -4,20 +4,25 @@
  * 原则：
  * 1. 后端 `message` 是**受审模板**，可以直接展示；但**分支判断必须看 `error`
  *    字段**（11 个系统码），不看 HTTP 状态、不解析 message 文案。
- * 2. 未知码统一「请求未完成，请提供追踪编号联系支持」，绝不展示 provider 原文。
+ * 2. 未知码统一走兜底文案，绝不展示 provider 原文。
  * 3. 不提供「全局 retryable=true」——写/收费类请求绝不自动重试（`03` §19 结尾）。
  * 4. **内部校验原文不下发给用户**（本轮修复）：后端 `E0001` 的 `message`
  *    有时是给开发者看的（例如 `scope_kind=workspace 时 workspace_id 必填`、
  *    `非法 scope_kind ['tenant']`）。这类文案直接摊给用户既看不懂、又暴露了
  *    内部字段名。所以这里做**最小一层文案替换**：识别出“技术腔”的 message
  *    就换成该码的默认人话，原始 message 只留在 `developerMessage` 里供排查，
- *    `trace_id` 一律保留并照常展示。
+ *    `trace_id` 也仍然保留在异常对象上（不进页面正文）。
  */
 
 import type { ApiErrorCode, ApiErrorData, ApiErrorEnvelope, ApiFieldError } from './types'
 
-/** 未知错误码时的兜底提示（`03` §19 原文）。 */
-export const UNKNOWN_ERROR_MESSAGE = '请求未完成，请提供追踪编号联系支持'
+/**
+ * 未知错误码时的兜底提示。
+ *
+ * 原先是「请求未完成，请提供追踪编号联系支持」，但页面上已经不展示追踪编号
+ * （见 `shared/lib/errors.ts`）——让用户「提供」一个他看不到的东西只会更困惑。
+ */
+export const UNKNOWN_ERROR_MESSAGE = '请求未完成，请稍后重试或联系管理员'
 
 /** 系统码 → 默认提示（`03` §19 客户/管理端默认提示列）。 */
 const DEFAULT_MESSAGE_BY_CODE: Record<string, string> = {

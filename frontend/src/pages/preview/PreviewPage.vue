@@ -474,7 +474,6 @@ onBeforeUnmount(() => {
           事件流游标失效（服务端拒绝续流）。已停止重试——重复重连只会得到同样的错误，请点「刷新」从新快照重新接流。
         </template>
         <template v-else>{{ streamError.message }}</template>
-        <template v-if="streamError.traceId">（追踪编号 {{ streamError.traceId }}）</template>
       </p>
 
       <p v-if="statusMeta.hint" class="preview__banner preview__banner--info">
@@ -510,7 +509,6 @@ onBeforeUnmount(() => {
             <dt>错误码（排查用）</dt>
             <dd
               :class="{ 'preview__bad': snapshot.error_code }"
-              :title="snapshot.error_code ? '原码 ' + snapshot.error_code : undefined"
             >{{ snapshot.error_code ? errorCodeLabel(snapshot.error_code) : '—' }}</dd>
           </div>
           <div>

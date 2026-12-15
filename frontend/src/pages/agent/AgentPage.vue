@@ -408,7 +408,7 @@ async function send(): Promise<void> {
   } catch (error) {
     sendError.value =
       error instanceof ApiError
-        ? `${error.message}（error=${error.code}${error.reason ? ` / ${error.reason}` : ''}）`
+        ? error.message
         : '发送未完成，请稍后重试'
   } finally {
     sending.value = false
@@ -476,7 +476,7 @@ async function createConversation(): Promise<void> {
     await router.push(`/agent/${created.conversation_id}`)
   } catch (error) {
     createError.value =
-      error instanceof ApiError ? `${error.message}（error=${error.code}）` : '新建未完成'
+      error instanceof ApiError ? error.message : '新建未完成'
   } finally {
     creating.value = false
   }
@@ -635,7 +635,6 @@ const pageError = computed(() => listError.value ?? messagesError.value)
           <States
             kind="error"
             :title="detailError.message"
-            :description="`error=${detailError.code}${detailError.reason ? ` / reason=${detailError.reason}` : ''}`"
             :trace-id="detailError.traceId"
             retryable
             @retry="detailQuery.refetch()"
@@ -709,7 +708,7 @@ const pageError = computed(() => listError.value ?? messagesError.value)
           <div v-if="quoteBlocked" class="sr-banner sr-banner--warning" role="alert">
             <p style="margin: 0">{{ quoteBlocked.message }}</p>
             <p class="sr-muted" style="margin: 0">
-              后端 `CH-08` 在计费策略配置前一律拒绝（原因：<code :title="'原码 ' + quoteBlocked.code">{{ errorCodeLabel(quoteBlocked.code) }}</code>）。
+              后端 `CH-08` 在计费策略配置前一律拒绝（原因：<code>{{ errorCodeLabel(quoteBlocked.code) }}</code>）。
               这不是故障，也不会静默按 0 点跑——配置好 `conversation.reply` 定价后本页即可发送。
             </p>
           </div>
@@ -742,7 +741,6 @@ const pageError = computed(() => listError.value ?? messagesError.value)
             <p
               v-if="streamError"
               class="sr-field__error"
-              :title="streamError.code ? '原码 ' + streamError.code : undefined"
             >
               事件流中断：{{ streamError.message }}
               <Button @click="refreshFromStall">手动恢复</Button>

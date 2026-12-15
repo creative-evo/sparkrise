@@ -195,12 +195,13 @@ afterEach(() => {
 })
 
 describe('导出按钮的禁用只看能力', () => {
-  it('没有 data_view_export → 按钮 disabled，title 写明缺哪项能力', async () => {
+  it('没有 data_view_export → 按钮 disabled，title 写明缺哪项能力（不露能力码）', async () => {
     const wrapper = await mountPage(['plan_manage', 'content_edit'])
 
     const exportButton = wrapper.find('[data-testid="plan-export"]')
     expect(exportButton.attributes('disabled')).toBeDefined()
-    expect(exportButton.attributes('title')).toContain('data_view_export')
+    expect(exportButton.attributes('title')).toContain('导出能力')
+    expect(exportButton.attributes('title')).not.toContain('data_view_export')
 
     // 底部的「批量导出」同样禁用（不是只有一个按钮在挡）
     const batch = wrapper.find('[data-testid="plan-export-batch"]')

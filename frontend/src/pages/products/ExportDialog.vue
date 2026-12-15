@@ -91,7 +91,7 @@ function submit(): void {
     </label>
     <p v-if="props.resolving" class="sr-muted export__note">正在从产物详情带出业务节点…</p>
     <p v-else-if="!props.defaultBusinessNodeId" class="sr-muted export__note">
-      当前角色没有素材管理能力（asset_manage），无法列出/读取业务节点，请手填。
+      当前角色没有素材管理能力，无法列出/读取业务节点，请手填。
     </p>
 
     <label class="sr-field">

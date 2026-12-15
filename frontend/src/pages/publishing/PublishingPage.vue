@@ -41,7 +41,7 @@ import { scopedQueryKey } from '@/app/providers/query'
 import { useSessionStore } from '@/app/providers/session'
 import { ApiError } from '@/shared/api/errors'
 import { newIdempotencyKey } from '@/shared/api/idempotency'
-import { errorCodeWithRaw } from '@/shared/lib/errorLabels'
+import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import { CAPABILITY } from '@/shared/api/types'
 import type {
   ArtifactView,
@@ -121,7 +121,7 @@ function flash(message: string): void {
 function fail(error: unknown): void {
   const apiError = asApiError(error)
   actionError.value = apiError.traceId
-    ? `${apiError.message}（追踪编号 ${apiError.traceId}）`
+    ? apiError.message
     : apiError.message
 }
 
@@ -1342,7 +1342,7 @@ async function requestExport(formats: string[], label: string): Promise<void> {
             <dd>
               {{
                 viewTarget.error_code || viewRun?.error_code
-                  ? errorCodeWithRaw(viewTarget.error_code ?? viewRun?.error_code)
+                  ? errorCodeLabel(viewTarget.error_code ?? viewRun?.error_code)
                   : '—'
               }}
             </dd>

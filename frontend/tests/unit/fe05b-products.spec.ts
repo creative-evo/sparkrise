@@ -195,7 +195,8 @@ describe('能力分离：三个能力各管一摊', () => {
     const editBtn = buttonByText(wrapper, '编辑')
 
     expect(exportBtn?.attributes('disabled')).toBeDefined()
-    expect(exportBtn?.attributes('title')).toContain('data_view_export')
+    expect(exportBtn?.attributes('title')).toContain('导出能力')
+    expect(exportBtn?.attributes('title')).not.toContain('data_view_export')
     expect(downloadBtn?.attributes('disabled')).toBeDefined()
     // 关键：导出被禁用不代表编辑被禁用
     expect(editBtn?.attributes('disabled')).toBeUndefined()
@@ -213,7 +214,8 @@ describe('能力分离：三个能力各管一摊', () => {
     const { wrapper } = await mountPage(['content_edit', 'data_view_export'])
 
     expect(buttonByText(wrapper, '归档')?.attributes('disabled')).toBeDefined()
-    expect(buttonByText(wrapper, '归档')?.attributes('title')).toContain('asset_manage')
+    expect(buttonByText(wrapper, '归档')?.attributes('title')).toContain('素材管理能力')
+    expect(buttonByText(wrapper, '归档')?.attributes('title')).not.toContain('asset_manage')
     expect(buttonByText(wrapper, '导出')?.attributes('disabled')).toBeUndefined()
 
     wrapper.unmount()

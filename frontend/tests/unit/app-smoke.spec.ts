@@ -39,8 +39,10 @@ describe('应用装配', () => {
       },
     })
 
+    // 未登录首页 = 工作台首页的公开形态：顶部有「登录」「注册」入口
     expect(wrapper.text()).toContain('SparkRise')
-    expect(wrapper.text()).toContain('登录工作台')
+    expect(wrapper.find('[data-testid="home-visitor-login"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="home-visitor-register"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

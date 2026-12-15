@@ -650,11 +650,20 @@ function openCreateDialog() {
   if (!confirmLeave()) {
     return
   }
+  // 没有素材库就没有可写的位置：不进表单（填完也存不了），直接说清要先建库
+  if (!libraryId.value) {
+    noLibraryNotice.value = true
+    return
+  }
+  noLibraryNotice.value = false
   editingBrand.value = null
   resetForm(emptyForm())
   resetProductBinding()
   dialogOpen.value = true
 }
+
+/** 「还没有素材库」的引导提示：只在用户点了「+ 新建品牌」之后出现。 */
+const noLibraryNotice = ref(false)
 
 function openEditDialog(brand: BrandView) {
   if (editingBrand.value?.brand_id !== brand.brand_id && !confirmLeave()) {
@@ -1230,8 +1239,8 @@ watch(brands, (items) => {
       <div class="row">
         <Button
           variant="primary"
-          :disabled="writeBlocked || !libraryId"
-          :disabled-reason="writeBlocked ? WRITE_BLOCKED_REASON : '还没有核验到当前素材库'"
+          :disabled="writeBlocked"
+          :disabled-reason="writeBlocked ? WRITE_BLOCKED_REASON : undefined"
           @click="openCreateDialog()"
         >
           + 新建品牌
@@ -1281,14 +1290,23 @@ watch(brands, (items) => {
 
       <p v-if="retireNote" class="sr-banner sr-banner--success" role="status">{{ retireNote }}</p>
 
-      <!-- 上下文没核验完 ≠ 没有品牌：先明确说清「还没选库」。这一支必须排在 isPending 之前
-           （vue-query v5 里被 enabled 关掉的查询 isPending 恒 true） -->
-      <States
-        v-if="!libraryId"
-        kind="empty"
-        title="正在核验上下文…"
-        description="品牌档案按素材库隔离（后端缺 library_id 直接 400）。还没拿到当前素材库，拿到后这里会自动加载；也可以在左侧「当前已核验范围」手动选一个库。"
-      />
+      <!-- 还没有素材库：照原型摆空态，并给一条可操作的去处（不说内部字段名）。
+           这一支必须排在 isPending 之前（vue-query v5 里被 enabled 关掉的查询 isPending 恒 true） -->
+      <div v-if="!libraryId" class="bm-empty-state" data-testid="brands-no-library">
+        <p><b>暂无品牌档案</b></p>
+        <p class="muted">管理多个品牌与各品牌下的项目素材库，点击项目进入素材库管理。</p>
+        <p v-if="noLibraryNotice" class="sr-banner sr-banner--warning" role="alert">
+          新建品牌需要先有一个素材库：品牌档案与项目素材都保存在素材库里。
+          请先在页头「切换范围」里选择素材库，或
+          <button type="button" class="link" @click="router.push('/libraries')">
+            去素材库页新建
+          </button>
+          。
+        </p>
+        <div class="row">
+          <Button @click="router.push('/libraries')">去素材库页新建 / 选择</Button>
+        </div>
+      </div>
 
       <States v-else-if="brandsQuery.isPending.value" kind="loading" title="加载品牌…" />
 
@@ -1296,7 +1314,6 @@ watch(brands, (items) => {
         v-else-if="listError"
         kind="error"
         :title="listError.message"
-        :description="`error=${listError.code}${listError.reason ? ` / reason=${listError.reason}` : ''}`"
         :trace-id="listError.traceId"
         retryable
         @retry="brandsQuery.refetch()"

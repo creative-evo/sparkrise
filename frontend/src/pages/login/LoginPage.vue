@@ -27,16 +27,23 @@ const password = ref('')
 const submitting = ref(false)
 const fieldIssues = ref<Record<string, string>>({})
 const errorMessage = ref<string | null>(null)
-const errorTraceId = ref<string | null>(null)
 const retryAfter = ref<number | null>(null)
 
 // 无 returnTo 时落地到「品牌」（原型 `SparkRise(2).html:1039` `state.view='brands'`）
 const returnTo = computed(() => sanitizeReturnTo(route.query.returnTo, '/brands'))
 const canSubmit = computed(() => !submitting.value)
 
+/**
+ * 自助注册成功后会把账号名带在 `?account=` 上（口令永不进 URL、不进任何存储），
+ * 这里只预填账号名，省用户再敲一遍。
+ */
+const initialAccount = typeof route.query.account === 'string' ? route.query.account.trim() : ''
+if (initialAccount !== '') {
+  accountName.value = initialAccount
+}
+
 async function onSubmit() {
   errorMessage.value = null
-  errorTraceId.value = null
   retryAfter.value = null
 
   const issues = validateLoginForm({ accountName: accountName.value, password: password.value })
@@ -54,7 +61,6 @@ async function onSubmit() {
   } catch (error) {
     if (error instanceof ApiError) {
       errorMessage.value = error.message
-      errorTraceId.value = error.traceId || null
       retryAfter.value = error.retryAfterSeconds ?? null
     } else {
       errorMessage.value = '登录未完成，请稍后重试'
@@ -113,9 +119,6 @@ async function onSubmit() {
             <p v-if="retryAfter" class="sr-muted" style="margin: 0">
               请 {{ retryAfter }} 秒后再试。
             </p>
-            <p v-if="errorTraceId" class="sr-muted" style="margin: 0">
-              追踪编号：<code>{{ errorTraceId }}</code>
-            </p>
           </div>
         </div>
 
@@ -125,7 +128,10 @@ async function onSubmit() {
       </form>
 
       <p class="sr-muted login__foot">
-        没有账号？邀请链接由租户管理员发放。
+        还没有账号？<RouterLink to="/register" data-testid="login-go-register">立即注册</RouterLink>
+      </p>
+      <p class="sr-muted login__foot-note">
+        也可通过管理员发放的邀请链接加入。
         <RouterLink to="/">返回首页</RouterLink>
       </p>
     </div>
@@ -152,5 +158,10 @@ async function onSubmit() {
 .login__foot {
   margin: var(--sr-space-4) 0 0;
   font-size: 13px;
+}
+
+.login__foot-note {
+  margin: var(--sr-space-1) 0 0;
+  font-size: 12px;
 }
 </style>

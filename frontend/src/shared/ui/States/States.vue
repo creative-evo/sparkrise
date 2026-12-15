@@ -6,7 +6,11 @@
  * 各写一遍，就会出现「有的页面把 403 说成不存在」「有的页面 loading 没有
  * aria-busy」。统一在这里，页面只给语义。
  *
- * `error` 态必须带 `traceId`（`03` §19：未知码要能把追踪编号给支持）。
+ * ## 为什么 `traceId` 不再渲染成可见文本
+ *
+ * `03` §19 要求「能凭追踪编号找支持」，但把它印在页面上只是把内部标识摊给用户：
+ * 用户看不懂、截图外泄、且真正的排查靠的是服务端日志。所以这里只把它挂到
+ * `data-trace-id` 属性 + `console.debug`，页面正文只留人话。
  */
 import { computed } from 'vue'
 
@@ -15,7 +19,7 @@ const props = withDefaults(
     kind: 'loading' | 'empty' | 'error' | 'permission' | 'disabled' | 'success'
     title?: string
     description?: string
-    /** 错误态展示追踪编号 */
+    /** 排查用追踪编号：只进 `data-trace-id`，不渲染成可见文本 */
     traceId?: string
     /** 是否显示重试按钮（只在纯读、用户显式点击时用） */
     retryable?: boolean
@@ -41,13 +45,16 @@ const role = computed(() => (props.kind === 'loading' ? 'status' : 'alert'))
 </script>
 
 <template>
-  <div class="sr-state" :class="`sr-state--${props.kind}`" :role="role" aria-live="polite">
+  <div
+    class="sr-state"
+    :class="`sr-state--${props.kind}`"
+    :role="role"
+    aria-live="polite"
+    :data-trace-id="props.traceId || undefined"
+  >
     <span v-if="props.kind === 'loading'" class="sr-state__spinner" aria-hidden="true" />
     <p class="sr-state__title">{{ resolvedTitle }}</p>
     <p v-if="props.description" class="sr-state__desc">{{ props.description }}</p>
-    <p v-if="props.traceId" class="sr-state__trace">
-      追踪编号：<code>{{ props.traceId }}</code>
-    </p>
     <button v-if="props.retryable" type="button" class="sr-state__retry" @click="emit('retry')">
       重试
     </button>
@@ -82,8 +89,7 @@ const role = computed(() => (props.kind === 'loading' ? 'status' : 'alert'))
   font-weight: 600;
 }
 
-.sr-state__desc,
-.sr-state__trace {
+.sr-state__desc {
   margin: 0;
   color: var(--sr-color-text-muted);
   font-size: 13px;

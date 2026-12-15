@@ -130,13 +130,13 @@ function stubApi(): void {
   })
 }
 
-async function mountPage() {
+async function mountPage(libraryId: string | null = 'library-1') {
   const pinia = createPinia()
   setActivePinia(pinia)
   const session = useSessionStore()
   session.authenticated = true
   session.tenantId = 'tenant-1'
-  session.libraryId = 'library-1'
+  session.libraryId = libraryId
   session.capabilities = ['brand_profile', 'asset_manage']
   session.csrfToken = 'csrf-test'
 
@@ -286,6 +286,67 @@ describe('/brands 骨架：纵向品牌卡 + 卡内项目行', () => {
     // 表单真的开了，并且是原型那套两列结构
     expect(wrapper.findAll('.sr-dialog input#bfName')).toHaveLength(1)
 
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 没有素材库 / 空数据时：不再摆技术提示，新建品牌可点
+// ---------------------------------------------------------------------------
+
+describe('没有素材库时的空态（问题 3）', () => {
+  it('不出现「正在核验上下文」「后端缺 library_id 直接 400」这类内部说明', async () => {
+    stubApi()
+    const { wrapper } = await mountPage(null)
+
+    const text = wrapper.text()
+    expect(text).not.toContain('正在核验上下文')
+    expect(text).not.toContain('library_id')
+    expect(text).not.toContain('400')
+    expect(text).not.toContain('已核验范围')
+    // 原型空态文案照旧
+    expect(text).toContain('暂无品牌档案')
+    expect(text).toContain('管理多个品牌与各品牌下的项目素材库')
+    expect(wrapper.find('[data-testid="brands-no-library"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('「+ 新建品牌」可点：点了给「先去建库」的可行去处，而不是灰着', async () => {
+    stubApi()
+    const { wrapper } = await mountPage(null)
+
+    const create = wrapper.findAll('button').find((btn) => btn.text().includes('新建品牌'))
+    expect(create, '页头应有「+ 新建品牌」').toBeTruthy()
+    expect(create!.attributes('disabled')).toBeUndefined()
+
+    await create!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('新建品牌需要先有一个素材库')
+    // 没有库就不打开表单（填完也存不了）
+    expect(wrapper.findAll('.sr-dialog').some((dlg) => dlg.attributes('open') !== undefined)).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('有库但空数据时「+ 新建品牌」可点，且能打开表单（走通创建流程）', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      const parsed = new URL(url, 'http://localhost')
+      if (parsed.pathname === '/api/v1/asset/brands') {
+        return jsonResponse(200, { items: [], next_cursor: null })
+      }
+      if (parsed.pathname === '/api/v1/asset/business-nodes') {
+        return jsonResponse(200, { items: [node({ node_id: 'nod-root', node_type_code: 'library_root' })], next_cursor: null })
+      }
+      return jsonResponse(200, { items: [], next_cursor: null })
+    })
+    const { wrapper } = await mountPage()
+
+    expect(wrapper.text()).toContain('这个库还没有品牌档案')
+    const create = wrapper.findAll('button').find((btn) => btn.text().includes('新建品牌'))
+    expect(create!.attributes('disabled')).toBeUndefined()
+    await create!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.sr-dialog').some((dlg) => dlg.attributes('open') !== undefined)).toBe(true)
+    expect(wrapper.find('input#bfName').exists()).toBe(true)
     wrapper.unmount()
   })
 })

@@ -378,7 +378,8 @@ describe('从回收站恢复（restore）', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('同节点已有相同内容的素材')
-    expect(wrapper.text()).toContain('trace-restore')
+    // 追踪编号不上屏（内部标识），只留在 title 供排查
+    expect(wrapper.text()).not.toContain('trace-restore')
     // 弹层不关闭：用户要能读到原因
     expect(findButton(wrapper, '确认恢复').exists()).toBe(true)
 
@@ -410,8 +411,8 @@ describe('删除失败：409 仍被活跃引用', () => {  it('原样显示服�
     expect(text).toContain('素材仍被活跃引用，不能删除')
     // 人类可读的原因来自 errorCodeLabel('E0005')，而不是再贴一次原始码
     expect(text).toContain('失败原因：当前状态不允许这个操作')
-    // 诚实展示追踪编号，便于排查
-    expect(text).toContain('trace-409')
+    // 追踪编号不上屏（内部标识）
+    expect(text).not.toContain('trace-409')
     // 弹层不关闭：用户要能读到原因再决定（这里没有「重试自动成功」的假象）
     expect(findButton(wrapper, '确认移入回收站').exists()).toBe(true)
 
@@ -688,9 +689,9 @@ describe('清空回收站（POST /recycle-bin/clear-requests）', () => {
 
     const text = wrapper.text()
     expect(text).toContain('回收站里仍有素材被活跃引用，本次未清空')
-    // 人话原因来自 errorCodeLabel('E0005')，追踪编号便于排查
+    // 人话原因来自 errorCodeLabel('E0005')；追踪编号不上屏
     expect(text).toContain('当前状态不允许这个操作')
-    expect(text).toContain('trace-clear')
+    expect(text).not.toContain('trace-clear')
     wrapper.unmount()
   })
 

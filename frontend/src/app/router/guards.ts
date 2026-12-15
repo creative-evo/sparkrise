@@ -53,6 +53,10 @@ export function installGuards(router: Router): void {
       if (to.name === 'login' && (await ensureSessionProbed())) {
         return sanitizeReturnTo(to.query.returnTo, LANDING_AFTER_LOGIN)
       }
+      // 已登录再访问 /register：没必要再看注册表单，直接进工作台
+      if (to.name === 'register' && (await ensureSessionProbed())) {
+        return { path: LANDING_AFTER_LOGIN }
+      }
       return true
     }
 

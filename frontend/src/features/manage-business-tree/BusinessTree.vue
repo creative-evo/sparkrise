@@ -91,7 +91,6 @@ function select(node: BusinessNodeView) {
       v-else-if="error"
       kind="error"
       :title="error.message"
-      :description="`error=${error.code}${error.reason ? ` / reason=${error.reason}` : ''}`"
       :trace-id="error.traceId"
       retryable
       @retry="nodesQuery.refetch()"

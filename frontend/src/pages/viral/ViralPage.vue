@@ -50,6 +50,7 @@ import type {
   ViralVersionView,
 } from '@/shared/api/types'
 import { formatDateTime } from '@/shared/lib/dates'
+import { userErrorText } from '@/shared/lib/errors'
 import { sha256Hex, versionFingerprint } from '@/features/rewrite-viral/viralRewrite'
 import { listAllBusinessNodes } from '@/features/manage-business-tree'
 import {
@@ -101,14 +102,7 @@ function asApiError(value: unknown): ApiError | null {
 }
 
 function describeError(error: unknown): string {
-  if (error instanceof ApiError) {
-    const reason = error.reason ? `，reason=${error.reason}` : ''
-    return `${error.message}（${error.code}${reason}）`
-  }
-  if (error instanceof Error) {
-    return error.message
-  }
-  return '操作失败，请稍后重试'
+  return userErrorText(error)
 }
 
 // ---------------------------------------------------------------------------
@@ -192,7 +186,7 @@ const inputProblem = computed<string | null>(() => {
  */
 const importBlockReason = computed<string | null>(() => {
   if (!canEdit.value) {
-    return '当前角色没有内容编辑能力（content_edit）'
+    return '当前角色没有内容编辑能力'
   }
   if (session.writeCredentialsMissing) {
     return '会话写凭据已失效，请重新登录后再导入'
@@ -201,7 +195,9 @@ const importBlockReason = computed<string | null>(() => {
     return COMPLIANCE_BLOCK_REASON
   }
   if (!defaultNodeId.value) {
-    return '当前素材库还没有业务节点，请先到素材页建立业务树'
+    return session.libraryId
+      ? '当前素材库还没有业务节点，请先到素材页建立业务树'
+      : '请先在页头「切换范围」选择一个工作空间与素材库'
   }
   return inputProblem.value
 })
@@ -320,7 +316,7 @@ const rewriteError = ref<string | null>(null)
 
 const rewriteBlockReason = computed<string | null>(() => {
   if (!canEdit.value) {
-    return '当前角色没有内容编辑能力（content_edit）'
+    return '当前角色没有内容编辑能力'
   }
   if (!compliance.value) {
     return COMPLIANCE_BLOCK_REASON
@@ -501,7 +497,7 @@ watch(
 
 const handoffBlockReason = computed<string | null>(() => {
   if (!canEdit.value) {
-    return '当前角色没有内容编辑能力（content_edit）'
+    return '当前角色没有内容编辑能力'
   }
   // 硬门槛：原型 `viralProduce` 会绕过这一条直接生产，本页不允许
   if (!compliance.value) {
@@ -521,7 +517,7 @@ const handoffBlockReason = computed<string | null>(() => {
   }
   if (!quote.value) {
     const detail = quoteError.value
-      ? `报价不可用（${quoteError.value.code}）：${quoteError.value.message}`
+      ? `报价不可用：${quoteError.value.message}`
       : '尚未拿到生产报价'
     return detail
   }
@@ -667,7 +663,7 @@ const quoteText = computed(() => {
     return `生产将冻结 ${quote.value.cost_points} 点（定价 ${quote.value.pricing_policy_id}，动作 ${VIRAL_HANDOFF_ACTION}）`
   }
   if (quoteError.value) {
-    return `报价不可用：${quoteError.value.message}（${quoteError.value.code}）`
+    return `报价不可用：${quoteError.value.message}`
   }
   return '选择版本后展示真实报价'
 })
@@ -710,14 +706,10 @@ const quoteText = computed(() => {
     />
 
     <template v-else>
-      <!-- 系统性提示：节点 / 列表错误 -->
-      <div
-        v-if="nodesError"
-        class="hint hint--error"
-        :title="nodesError.code ? '原码 ' + nodesError.code : undefined"
-      >
-        业务节点读取失败：{{ nodesError.message }}
-        <template v-if="nodesError.traceId"> · 追踪编号 {{ nodesError.traceId }}</template>
+      <!-- 系统性提示：节点 / 列表错误。面向用户只说「没读到数据 + 怎么办」，不带内部标识 -->
+      <div v-if="nodesError" class="hint hint--error" data-testid="viral-nodes-error">
+        暂未加载到业务数据，请先在页头选择工作空间与素材库后再试。
+        <button type="button" class="link" @click="nodesQuery.refetch()">重试</button>
       </div>
 
       <div class="grid-2">
@@ -833,7 +825,6 @@ const quoteText = computed(() => {
             v-else-if="listError"
             kind="error"
             :title="listError.message"
-            :description="`error=${listError.code}${listError.reason ? ` / reason=${listError.reason}` : ''}`"
             :trace-id="listError.traceId"
             retryable
             @retry="listQuery.refetch()"
@@ -1032,7 +1023,6 @@ const quoteText = computed(() => {
           v-else-if="versionsError"
           kind="error"
           :title="versionsError.message"
-          :description="`error=${versionsError.code}${versionsError.reason ? ` / reason=${versionsError.reason}` : ''}`"
           :trace-id="versionsError.traceId"
           retryable
           @retry="versionsQuery.refetch()"
@@ -1094,10 +1084,7 @@ const quoteText = computed(() => {
           </div>
           <div v-else-if="handoffNotice" class="hint hint--ok" role="status">
             <p>{{ handoffNotice }}</p>
-            <p class="small">
-              幂等键 <code>{{ handoffResult ? `viral-handoff:${handoffResult.version_id}` : '—' }}</code>
-              （同一版本连点不会重复建单）
-            </p>
+            <p class="small">同一版本重复提交不会重复建单。</p>
             <p v-if="handoffStatusUrl" class="small">
               状态地址：<a :href="handoffStatusUrl">{{ handoffStatusUrl }}</a>
             </p>

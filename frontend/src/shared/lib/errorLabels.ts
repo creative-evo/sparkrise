@@ -99,10 +99,13 @@ export function isKnownErrorCode(raw: string | null | undefined): boolean {
 }
 
 /**
- * 组合成「人话（原始码）」——**正文首选这个**。
+ * 组合成「人话（原始码）」——**只用于日志与排查，不要渲染到页面**。
  *
  * 例如 `后台的这项能力还没有接上…（PortNotConfiguredError）`。
  * 认不出的码只回人话 + 原码，不做任何猜测。
+ *
+ * 页面正文一律用 `errorCodeLabel`（人话），原始码不进 DOM ——
+ * 见 `shared/lib/errors.ts` 的硬规则。
  */
 export function errorCodeWithRaw(raw: string | null | undefined): string {
   if (!raw) {

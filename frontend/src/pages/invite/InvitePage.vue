@@ -194,9 +194,7 @@ onMounted(() => {
         <div v-if="failure" class="sr-banner sr-banner--danger" role="alert">
           <p style="margin: 0">{{ failure.message }}</p>
           <p class="sr-muted" style="margin: 0">
-            原因（排查用）：<code :title="'原码 ' + failure.code">{{ errorCodeLabel(failure.code) }}</code>
-            <template v-if="failure.reason"> · reason=<code>{{ failure.reason }}</code></template>
-            <template v-if="failure.traceId"> · 追踪编号 <code>{{ failure.traceId }}</code></template>
+            原因：<code>{{ errorCodeLabel(failure.code) }}</code>
           </p>
         </div>
 

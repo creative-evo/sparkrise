@@ -50,7 +50,7 @@
  * | `regenVoice` / `replaceBgm`（PR-08） | 接口在，但 `points-pricing.v1` 里**没有** `video.audio_regen` | 先取报价，503 `E0011` 即显示「该动作暂未开放（定价未配置）」并禁用提交 |
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 
 import { api } from '@/app/providers/http'
@@ -1101,7 +1101,7 @@ async function requestAudioQuote(kind: 'voice' | 'bgm'): Promise<void> {
     if (isPolicyMissing(error)) {
       audioPolicyMissing.value = true
       const apiError = error as ApiError
-      audioPolicyDetail.value = `报价接口返回 HTTP ${apiError.httpStatus || '—'} / ${apiError.code}（reason=${apiError.reason ?? '—'}）：${apiError.developerMessage || '动作未配置定价'}`
+      audioPolicyDetail.value = `报价暂不可用（HTTP ${apiError.httpStatus || '—'}），请稍后重试`
       return
     }
     if (error instanceof ApiError && error.kind === 'abort') {
@@ -1210,28 +1210,18 @@ function focusCue(): void {
 
 const DIRTY_KEY = '编辑草稿（未保存）'
 
-onBeforeRouteLeave(() => {
-  if (!dirty.value) {
-    return true
-  }
-  return window.confirm('有未保存的改动，离开本页会丢弃它。继续吗？')
-})
-
-function onBeforeUnload(event: BeforeUnloadEvent): void {
-  if (dirty.value) {
-    event.preventDefault()
-  }
-}
-
+/**
+ * 离开本页**不拦**（用户明确要求）：不再弹 confirm、也不拦 beforeunload。
+ * `registerDirty` 仍保留——它只服务于「切换范围」这类整代上下文作废的操作，
+ * 与路由跳转无关。
+ */
 onMounted(() => {
   context.registerDirty(DIRTY_KEY, () => dirty.value)
-  window.addEventListener('beforeunload', onBeforeUnload)
 })
 
 onBeforeUnmount(() => {
   cancelAutosave()
   context.unregisterDirty(DIRTY_KEY)
-  window.removeEventListener('beforeunload', onBeforeUnload)
 })
 
 watch(
@@ -1324,11 +1314,6 @@ const editLoading = computed(() => Boolean(effectiveEditId.value) && editQuery.i
          这里照原型摆出「预览与时间轴 + 编辑面板」的空台子（空轨道 / 无产物提示），
          上面给一个真实的选任务入口（编辑版本按 task_id 寻址，不能凭空造一个版本）。 -->
     <template v-if="!taskId">
-      <div class="hint p" data-testid="edit-no-task-hint">
-        剪辑台绑定一次生成任务：编辑版本、时间轴与字幕都按任务寻址。下面选一个最近的生成任务进入；
-        还没有任务就先去「内容生产引擎」提交一次生成。
-      </div>
-
       <section class="panel" data-testid="edit-pick-task">
         <div class="panel-head">
           <div>
@@ -1344,13 +1329,12 @@ const editLoading = computed(() => Boolean(effectiveEditId.value) && editQuery.i
           需要先登录：生成任务按会话范围核验，登录后这里才列得出来。
         </p>
         <p v-else-if="!canEdit" class="small muted">
-          当前角色没有内容编辑能力（content_edit），读不到生成任务列表。
+          当前角色没有内容编辑能力，读不到生成任务列表。
         </p>
         <States
           v-else-if="pickableError"
           kind="error"
           :title="pickableError.message"
-          :description="`error=${pickableError.code}`"
           :trace-id="pickableError.traceId"
           retryable
           @retry="pickableTasksQuery.refetch()"
@@ -1473,7 +1457,6 @@ const editLoading = computed(() => Boolean(effectiveEditId.value) && editQuery.i
       v-else-if="taskError"
       kind="error"
       :title="taskError.message"
-      :description="`error=${taskError.code}${taskError.reason ? ` / reason=${taskError.reason}` : ''}`"
       :trace-id="taskError.traceId"
       retryable
       @retry="taskQuery.refetch()"
@@ -1482,7 +1465,6 @@ const editLoading = computed(() => Boolean(effectiveEditId.value) && editQuery.i
       v-else-if="versionsError"
       kind="error"
       :title="versionsError.message"
-      :description="`error=${versionsError.code}${versionsError.reason ? ` / reason=${versionsError.reason}` : ''}`"
       :trace-id="versionsError.traceId"
       retryable
       @retry="versionsQuery.refetch()"
@@ -1528,7 +1510,6 @@ const editLoading = computed(() => Boolean(effectiveEditId.value) && editQuery.i
         v-else-if="editError"
         kind="error"
         :title="editError.message"
-        :description="`error=${editError.code}${editError.reason ? ` / reason=${editError.reason}` : ''}`"
         :trace-id="editError.traceId"
         retryable
         @retry="editQuery.refetch()"
@@ -1542,7 +1523,6 @@ const editLoading = computed(() => Boolean(effectiveEditId.value) && editQuery.i
               <h3>此版本已被他人修改（冲突，未覆盖）</h3>
               <div class="sub">
                 {{ conflict.message }}
-                <template v-if="conflict.traceId"> · 追踪编号 {{ conflict.traceId }}</template>
               </div>
             </div>
           </div>
@@ -2023,7 +2003,7 @@ const editLoading = computed(() => Boolean(effectiveEditId.value) && editQuery.i
                 · 绑定 revision <b>{{ regenBoundRevision ?? view.revision }}</b>
               </p>
               <p v-if="regenPolicyMissing" class="hint hint--error" role="alert">
-                {{ POLICY_MISSING_TEXT }}——报价接口返回 503 / E0011，未发出任何供应商请求。
+                {{ POLICY_MISSING_TEXT }}
               </p>
               <p v-else-if="regenFailure === 'revision_conflict'" class="hint hint--error" role="alert">
                 父版本已变更：本次结果仅可查看/显式应用，不会自动替换当前画面。

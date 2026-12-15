@@ -435,8 +435,8 @@ describe('重复窗口：不静默覆盖', () => {
 // /data 页面：三层空态
 // ---------------------------------------------------------------------------
 
-describe('/data 空态分支（按原型 renderData 重做后）', () => {
-  it('没有指标 → 走原型空态分支，给「导入 / 去分发」的下一步，而不是空白', async () => {
+describe('/data 无数据（按原型 renderData 重做后；不再有演示开关）', () => {
+  it('没有指标 → 页面结构照旧，KPI 给 — 并给「导入 / 去分发」的下一步', async () => {
     getMock.mockResolvedValue({ items: [], caliber_version: null })
 
     const pinia = createPinia()
@@ -458,15 +458,20 @@ describe('/data 空态分支（按原型 renderData 重做后）', () => {
     await flushPromises()
     await flushPromises()
 
-    // 原型 `SparkRise(2).html:1626` 的空态文案，逐字对齐
-    expect(wrapper.text()).toContain('数据回流与 AI 分析迭代 Agent')
-    expect(wrapper.text()).toContain('暂无数据时展示空态引导')
-    expect(wrapper.text()).toContain('暂无数据，请先完成发布或授权')
-    expect(wrapper.text()).toContain('MVP 阶段可手动导入数据后生成分析报告')
-    expect(wrapper.text()).toContain('去分发内容')
-    // 空态分支**不许**出现原型里的演示 KPI 数字
-    expect(wrapper.text()).not.toContain('128.4')
-    expect(wrapper.text()).not.toContain('8.7%')
+    const text = wrapper.text()
+    // 页头与结构照原型在（无数据时整页不塌）
+    expect(text).toContain('数据回流与 AI 分析迭代 Agent')
+    expect(text).toContain('指标看板、单素材报告、批次对比与迭代建议一键回流')
+    // 没有数据：KPI 是 —，并给一条可操作的引导（含去分发入口）
+    expect(wrapper.find('[data-testid="insight-empty-hint"]').exists()).toBe(true)
+    expect(text).toContain('去分发内容')
+    expect(text).toContain('播放量—')
+    // 原型的「空态演示 / 返回演示数据」两个演示按钮已按用户要求删除
+    expect(text).not.toContain('空态演示')
+    expect(text).not.toContain('返回演示数据')
+    // **不许**出现原型里的演示 KPI 数字
+    expect(text).not.toContain('128.4')
+    expect(text).not.toContain('8.7%')
     wrapper.unmount()
   })
 
@@ -502,7 +507,8 @@ describe('/data 空态分支（按原型 renderData 重做后）', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('指标读取失败')
-    expect(wrapper.text()).toContain('trace-xyz')
+    // 追踪编号不上屏（内部标识），只留 data-trace-id 供排查
+    expect(wrapper.text()).not.toContain('trace-xyz')
     wrapper.unmount()
   })
 })

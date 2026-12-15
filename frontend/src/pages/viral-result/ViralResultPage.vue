@@ -39,6 +39,7 @@ import type {
   ViralVersionView,
 } from '@/shared/api/types'
 import { formatDateTime } from '@/shared/lib/dates'
+import { userErrorText } from '@/shared/lib/errors'
 import Button from '@/shared/ui/Button/Button.vue'
 import States from '@/shared/ui/States/States.vue'
 
@@ -272,11 +273,7 @@ const handedOff = ref<ViralHandoffAccepted | null>(null)
 const canHandoff = computed(() => canEdit.value && detail.value?.status === 'confirmed')
 
 function describeError(error: unknown): string {
-  if (error instanceof ApiError) {
-    const reason = error.reason ? `（reason=${error.reason}）` : ''
-    return `${error.message}${reason}`
-  }
-  return '操作失败，请稍后重试'
+  return userErrorText(error)
 }
 
 async function openHandoff(): Promise<void> {
@@ -369,7 +366,6 @@ async function submitHandoff(): Promise<void> {
       v-else-if="itemError"
       kind="error"
       :title="itemError.message"
-      :description="`error=${itemError.code}${itemError.reason ? ` / reason=${itemError.reason}` : ''}`"
       :trace-id="itemError.traceId"
       retryable
       @retry="itemQuery.refetch()"
@@ -428,7 +424,6 @@ async function submitHandoff(): Promise<void> {
               v-else-if="versionsError"
               kind="error"
               :title="versionsError.message"
-              :description="`error=${versionsError.code}`"
               :trace-id="versionsError.traceId"
               retryable
               @retry="versionsQuery.refetch()"
@@ -476,7 +471,6 @@ async function submitHandoff(): Promise<void> {
             v-else-if="detailError"
             kind="error"
             :title="detailError.message"
-            :description="`error=${detailError.code}`"
             :trace-id="detailError.traceId"
             retryable
             @retry="detailQuery.refetch()"

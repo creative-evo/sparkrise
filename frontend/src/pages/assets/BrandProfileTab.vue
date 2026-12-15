@@ -271,7 +271,7 @@ const syncChip = computed(() => {
 
     <template v-else>
       <p v-if="!canWrite" class="notice">
-        当前角色没有品牌档案写权限（brand_profile）或缺少 CSRF 凭据，只能查看。
+        当前角色没有品牌档案写权限，或登录状态已过期；只能查看。
       </p>
 
       <div class="field">

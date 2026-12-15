@@ -24,7 +24,7 @@
  * 直连 `api`，并在下面注明后端契约出处。写入仍只走 `/ai/brands`（本页不写）。
  */
 import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import { useQuery } from '@tanstack/vue-query'
 
 import { api } from '@/app/providers/http'
@@ -50,6 +50,18 @@ import { RAIL_ICONS } from '@/app/layouts/railIcons'
 const router = useRouter()
 const session = useSessionStore()
 const context = useContextStore()
+
+/**
+ * 未登录首页（`/` 的公开形态）用的就是**这一个**组件。
+ *
+ * 为什么不另写一份 LandingPage：用户要的首页就是这张工作台首页，另写一份
+ * 只会分叉（新功能加了一边忘了另一边）。所以 `visitor` 只做三件事：
+ * 1. 所有会请求客户数据的查询本来就有 `session.authenticated` 开关 → 保持关闭
+ * 2. 所有「进工作台」的动作改成去登录（`returnTo` 带回原目标路径）
+ * 3. 页面顶部补一条顶栏：品牌 + 「登录 / 注册」
+ */
+const props = withDefaults(defineProps<{ visitor?: boolean }>(), { visitor: false })
+const isVisitor = computed(() => props.visitor)
 
 // ---------------------------------------------------------------------------
 // 原型静态数据（`SparkRise(2).html:441-459`，**逐字抄入，未编造**）
@@ -200,6 +212,10 @@ const selectedAssets = computed(() =>
 const referenceAtLimit = computed(() => selectedAssetIds.value.length >= MAX_REFERENCE_ASSETS)
 
 function openAssetDrawer(): void {
+  if (isVisitor.value) {
+    go('/generate')
+    return
+  }
   assetDrawerOpen.value = true
 }
 
@@ -242,6 +258,10 @@ function usePrompt(item: ContentItemView): void {
  * `deliverables/07-工作日志.md` 对应 WL 的「遗留」。
  */
 function createVideo(): void {
+  if (isVisitor.value) {
+    go('/generate')
+    return
+  }
   router.push({
     path: '/generate',
     query: {
@@ -262,6 +282,10 @@ function createVideo(): void {
  * 的 `applyHomePrefill`）。
  */
 function generatePlan(): void {
+  if (isVisitor.value) {
+    go('/plan')
+    return
+  }
   const query: Record<string, string> = { from: 'home' }
   for (const field of PLAN_FIELDS) {
     const value = (planForm[field.key] ?? '').trim()
@@ -272,7 +296,12 @@ function generatePlan(): void {
   router.push({ name: 'plan', query })
 }
 
+/** 未登录时任何「进工作台」的动作都先去登录，并把原目标路径带在 returnTo 上。 */
 function go(path: string): void {
+  if (isVisitor.value) {
+    router.push({ path: '/login', query: { returnTo: path } })
+    return
+  }
   router.push(path)
 }
 
@@ -308,9 +337,13 @@ const brandName = computed(() => {
   if (!brand) return '未建立品牌档案'
   return brand.slogan || brand.industry || brand.brand_id
 })
-/** 有品牌就隐藏引导条；查询还没回来 / 失败时也不弹（避免误判「没建档案」）。 */
+/** 有品牌就隐藏引导条；查询还没回来 / 失败时也不弹（避免误判「没建档案」）。未登录不弹。 */
 const showOnboard = computed(
-  () => !brandsQuery.isPending.value && !brandsQuery.error.value && brands.value.length === 0,
+  () =>
+    !isVisitor.value &&
+    !brandsQuery.isPending.value &&
+    !brandsQuery.error.value &&
+    brands.value.length === 0,
 )
 
 // ---------------------------------------------------------------------------
@@ -448,34 +481,37 @@ function fmt(value: number | null): string {
   return value === null ? '—' : String(value)
 }
 
+/** 未登录时四张卡的数字一律 `—`（拿不到真实数据，不拿 0 冒充）。 */
+const visitorHint = computed(() => (isVisitor.value ? '登录后可查看' : undefined))
+
 const workbench = computed<WorkbenchCard[]>(() => [
   {
     label: '待确认规划',
     value: canPlan.value ? fmt(plansQuery.isPending.value ? null : draftPlanCount.value) : '—',
     action: '继续规划',
     to: '/plan',
-    hint: canPlan.value ? undefined : '当前角色没有规划权限',
+    hint: visitorHint.value ?? (canPlan.value ? undefined : '当前角色没有规划权限'),
   },
   {
     label: '生成中任务',
     value: '—',
     action: '查看任务',
     to: '/generate',
-    hint: '生成任务只能按内容维度查询，首页暂无工作台聚合接口（P0-4）',
+    hint: visitorHint.value ?? '生成任务只能按内容维度查询，首页暂无工作台聚合接口（P0-4）',
   },
   {
     label: '待发布内容',
     value: canPublish.value ? fmt(publishQuery.isPending.value ? null : pendingPublishCount.value) : '—',
     action: '去分发',
     to: '/publish',
-    hint: canPublish.value ? undefined : '当前角色没有分发权限',
+    hint: visitorHint.value ?? (canPublish.value ? undefined : '当前角色没有分发权限'),
   },
   {
     label: '数据报告',
     value: canViewData.value ? fmt(observationsQuery.isPending.value ? null : hasReport.value ? 1 : 0) : '—',
     action: '看数据',
     to: '/data',
-    hint: canViewData.value ? undefined : '当前角色没有数据查看权限',
+    hint: visitorHint.value ?? (canViewData.value ? undefined : '当前角色没有数据查看权限'),
   },
 ])
 
@@ -494,6 +530,18 @@ watch(firstPlan, (plan) => {
 
 <template>
   <div class="sr-home">
+    <!-- 未登录首页顶栏：访问 IP / 域名看到的就是这张首页，右上角给登录与注册入口 -->
+    <header v-if="isVisitor" class="sr-home-topbar">
+      <span class="sr-shell__brand">SparkRise</span>
+      <span class="spacer"></span>
+      <RouterLink :to="{ name: 'login' }" class="btn-ghost btn-sm" data-testid="home-visitor-login">
+        登录
+      </RouterLink>
+      <RouterLink :to="{ name: 'register' }" class="btn-primary btn-sm" data-testid="home-visitor-register">
+        注册
+      </RouterLink>
+    </header>
+
     <!-- 区块 1：首次引导条（品牌档案已建则隐藏） -->
     <div v-if="showOnboard" class="onboard">
       <b>首次使用？</b>
@@ -556,7 +604,10 @@ watch(firstPlan, (plan) => {
               placeholder="描述您的营销视频内容，例如：夏日新品冷萃咖啡上市，晨间通勤场景，暖色调，真人出镜，15 秒..."
             ></textarea>
             <div class="prompt-tip">
-              已绑定品牌档案：<b>{{ brandName }}</b> · 自动校验禁用词 · 自动调用品牌 RAG 素材
+              <template v-if="isVisitor">登录后自动绑定品牌档案 · 自动校验禁用词 · 自动调用品牌 RAG 素材</template>
+              <template v-else>
+                已绑定品牌档案：<b>{{ brandName }}</b> · 自动校验禁用词 · 自动调用品牌 RAG 素材
+              </template>
             </div>
           </div>
         </div>
@@ -647,7 +698,7 @@ watch(firstPlan, (plan) => {
         </button>
       </div>
       <p v-else class="small muted" data-testid="home-gallery-empty">
-        {{ !canPlan ? '当前角色没有规划能力（plan_manage），读不到日历条目。' : firstPlan ? '当前计划的日历条目为空：在规划工作台排期后，这里会出现可点选的提示词卡片。' : '还没有营销计划：在「营销规划」里生成内容日历后，这里会出现可点选的提示词卡片。' }}
+        {{ isVisitor ? '登录后即可看到当前计划的提示词卡片。' : !canPlan ? '当前角色没有规划能力，读不到日历条目。' : firstPlan ? '当前计划的日历条目为空：在规划工作台排期后，这里会出现可点选的提示词卡片。' : '还没有营销计划：在「营销规划」里生成内容日历后，这里会出现可点选的提示词卡片。' }}
       </p>
     </template>
 
@@ -817,8 +868,7 @@ watch(firstPlan, (plan) => {
         </p>
 
         <p v-if="!session.libraryId" class="ref-drawer__empty" data-testid="home-reference-no-library">
-          还没有选择素材库，读不到素材：后端要求按库读取（缺 library_id 直接 400）。
-          请先用顶部范围面板选一个素材库，或去
+          还没有选择素材库，读不到素材。请先用顶部范围面板选一个素材库，或去
           <button type="button" class="link" @click="go('/assets')">素材库</button>
           新建。
         </p>
@@ -877,6 +927,17 @@ watch(firstPlan, (plan) => {
  * 首页其余样式在 `app/styles/components.css` 的 `.sr-home` 段里（原型逐条对照），
  * 这里只补本轮新增的两个组件的内部结构，颜色一律走语义令牌。
  */
+.sr-home-topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0 4px;
+}
+
+.sr-home-topbar .spacer {
+  flex: 1;
+}
+
 .sr-home .ref-chips {
   display: flex;
   flex-wrap: wrap;

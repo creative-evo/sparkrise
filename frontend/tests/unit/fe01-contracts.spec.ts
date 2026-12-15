@@ -72,7 +72,9 @@ describe('错误信封', () => {
     const error = fromErrorEnvelope('<html>502</html>', 502)
     expect(error.code).toBe('NETWORK')
     expect(error.httpStatus).toBe(502)
-    expect(error.message).toContain('追踪编号')
+    // 兜底文案是人话：既不含错误码也不含「追踪编号」（页面不展示内部标识）
+    expect(error.message).toContain('请稍后重试')
+    expect(error.message).not.toContain('追踪编号')
   })
 })
 

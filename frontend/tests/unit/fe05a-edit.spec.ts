@@ -440,8 +440,9 @@ describe('入口：不猜、不自动建版本', () => {
 
     // 不再是「缺 task_id」红框：原型 `renderEdit` 打开就是剪辑台
     expect(text).not.toContain('缺少 task_id')
-    expect(wrapper.find('[data-testid="edit-no-task-hint"]').exists()).toBe(true)
-    expect(text).toContain('剪辑台绑定一次生成任务')
+    // 那句长解释（「剪辑台绑定一次生成任务…按任务寻址」）已按用户要求删掉
+    expect(wrapper.find('[data-testid="edit-no-task-hint"]').exists()).toBe(false)
+    expect(text).not.toContain('剪辑台绑定一次生成任务')
     // 原型里的两块结构都在（空轨道 + 编辑面板四个页签）
     const console_ = wrapper.find('[data-testid="edit-empty-console"]')
     expect(console_.exists()).toBe(true)
@@ -941,14 +942,14 @@ describe('局部再生：父 revision 绑定 + 无报价不提交', () => {
 // ---------------------------------------------------------------------------
 
 describe('脏草稿离开', () => {
-  it('有未保存改动时离开页面要确认；拒绝则留在本页', async () => {
+  it('有未保存改动也直接离开，不弹确认（用户要求「离开页面不需要校验」）', async () => {
     const confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(() => false)
     const { wrapper, router } = await mountPage()
     await makeDirty(wrapper)
     await router.push('/')
     await flushPromises()
-    expect(confirmSpy).toHaveBeenCalled()
-    expect(router.currentRoute.value.path).toBe('/edit')
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.path).toBe('/')
     wrapper.unmount()
   })
 

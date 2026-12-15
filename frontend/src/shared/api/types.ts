@@ -2038,3 +2038,34 @@ export interface ConversationTurnCancelled {
   status: string
   note: string
 }
+
+// ---------------------------------------------------------------------------
+// 自助注册（`POST /api/v1/account/registrations`，后端 `registrations.py`）
+// ---------------------------------------------------------------------------
+
+/**
+ * 注册请求。`password` 只在请求体里出现一次，不写任何存储。
+ *
+ * 没有 `tenant_id` / `role_code` / `account_id`：租户与角色由服务端决定。
+ */
+export interface RegistrationRequest {
+  account_name: string
+  password: string
+  tenant_name: string
+  workspace_name?: string | null
+  display_name?: string | null
+  command_id?: string | null
+}
+
+/**
+ * 注册结果。**不发会话**（`requires_login` 恒为 `true`）：
+ * 前端提示成功后跳登录页，由用户用刚设的口令登录。
+ */
+export interface RegistrationResult {
+  account_name: string
+  tenant_id: string
+  workspace_id: string
+  library_id: string | null
+  requires_login: boolean
+  notes: string[]
+}

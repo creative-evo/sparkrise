@@ -292,7 +292,6 @@ function submitRetire(confirm = false) {
       v-else-if="listError"
       kind="error"
       :title="listError.message"
-      :description="`error=${listError.code}${listError.reason ? ` / reason=${listError.reason}` : ''}`"
       :trace-id="listError.traceId"
       retryable
       @retry="listQuery.refetch()"
@@ -467,7 +466,6 @@ function submitRetire(confirm = false) {
           v-if="createFailure"
           kind="error"
           :title="createFailure.message"
-          :description="`error=${createFailure.code}`"
           :trace-id="createFailure.traceId"
         />
       </form>
@@ -497,7 +495,6 @@ function submitRetire(confirm = false) {
           v-if="editFailure"
           kind="error"
           :title="editFailure.message"
-          :description="`error=${editFailure.code}${editFailure.reason ? ` / reason=${editFailure.reason}` : ''}`"
           :trace-id="editFailure.traceId"
         />
       </form>

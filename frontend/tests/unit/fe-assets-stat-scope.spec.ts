@@ -142,14 +142,14 @@ function primeApi(options: { verify2Items?: number } = {}): { catalogCalls: Cata
   return { catalogCalls }
 }
 
-async function mountAssetsPage(query: Record<string, string> = {}) {
+async function mountAssetsPage(query: Record<string, string> = {}, libraryId: string | null = 'lib-1') {
   const pinia = createPinia()
   setActivePinia(pinia)
   const session = useSessionStore()
   session.authenticated = true
   session.status = 'authenticated'
   session.tenantId = 'tenant-1'
-  session.libraryId = 'lib-1'
+  session.libraryId = libraryId
   session.capabilities = ['asset_manage']
 
   const router = createRouter({
@@ -257,6 +257,37 @@ describe('「共 N 个」：>200 条时不被分页上界截断', () => {
     expect(note.text()).toContain('最近 200 条素材')
     expect(note.text()).toContain('350')
 
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 没有选定素材库：整页结构照原型摆出来，不是整页只剩一行提示（问题 2）
+// ---------------------------------------------------------------------------
+
+describe('没有选定素材库时的页面结构', () => {
+  it('页面主体照原型在（统计卡 / 项目素材面板 / 详情 / 数字人 / 解析任务），并给一条引导', async () => {
+    primeApi()
+    const wrapper = await mountAssetsPage({}, null)
+
+    const text = wrapper.text()
+    // 一条可操作的引导（不是整页空态）
+    const hint = wrapper.find('[data-testid="assets-no-library-hint"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toContain('还没有选定素材库')
+    expect(hint.text()).toContain('去素材库页新建一个')
+
+    // 主体结构都在：四张统计卡、项目素材面板、右侧详情、数字人管理、解析任务列表
+    expect(wrapper.findAll('.stat-card')).toHaveLength(4)
+    expect(text).toContain('项目素材')
+    expect(text).toContain('数字人管理')
+    expect(text).toContain('解析任务列表')
+    // 数字人空态 + 按钮给原因（不是可望不可即）
+    expect(text).toContain('暂无数字人')
+    // 没选库时不再卡在「加载中…」
+    expect(text).not.toContain('正在读取标签树')
+    // 空库时统计数字为 0（库内确实没有素材），不是 NaN
+    expect(wrapper.findAll('.stat-card')[0]!.find('.sv').text()).toBe('0')
     wrapper.unmount()
   })
 })

@@ -451,7 +451,8 @@ describe('报价 → 确认 → 幂等提交', () => {
 
     const text = wrapper.text()
     expect(text).toContain('该动作暂未开放（定价未配置）')
-    expect(text).toContain('tr-policy-1')
+    // 追踪编号不上屏
+    expect(text).not.toContain('tr-policy-1')
     expect(text).not.toContain('免费')
     expect(text).not.toContain('系统错误')
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)

@@ -378,7 +378,6 @@ async function confirmArchive(): Promise<void> {
     <p v-if="notice" class="sr-banner sr-banner--success">{{ notice }}</p>
     <p v-if="actionError" class="sr-banner sr-banner--danger">
       {{ actionError.message }}
-      <template v-if="actionError.traceId">（追踪编号 {{ actionError.traceId }}）</template>
     </p>
 
     <section class="sr-card products__filters" aria-labelledby="products-filters">
@@ -427,7 +426,6 @@ async function confirmArchive(): Promise<void> {
       v-else-if="listError"
       kind="error"
       :title="listError.message"
-      :description="`error=${listError.code}${listError.reason ? ` / reason=${listError.reason}` : ''}`"
       :trace-id="listError.traceId"
       retryable
       @retry="listQuery.refetch()"

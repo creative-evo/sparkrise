@@ -329,10 +329,10 @@ const replaceNotice = ref<string | null>(null)
 
 const replaceBlockedReason = computed(() => {
   if (!canManage.value) {
-    return '当前角色没有素材管理能力（asset_manage）'
+    return '当前角色没有素材管理能力'
   }
   if (writeBlocked.value) {
-    return '页面刷新后 CSRF 凭据不再返回，当前只能读'
+    return '当前登录状态已过期，请重新登录后再试'
   }
   if (!props.asset) {
     return '请先选中一个素材'
@@ -513,7 +513,7 @@ const shape = computed(() => {
           <Button
             variant="danger"
             :disabled="writeBlocked"
-            :disabled-reason="writeBlocked ? '页面刷新后 CSRF 凭据不再返回，当前只能读' : undefined"
+            :disabled-reason="writeBlocked ? '当前登录状态已过期，请重新登录后再试' : undefined"
             @click="emit('request-delete', props.asset)"
           >
             移入回收站
@@ -566,7 +566,7 @@ const shape = computed(() => {
           </p>
         </div>
 
-        <p v-if="props.asset.error_code" class="notice danger" :title="`原码 ${props.asset.error_code}`">
+        <p v-if="props.asset.error_code" class="notice danger">
           最近一次解析报错：{{ errorCodeLabel(props.asset.error_code) }}{{ props.asset.degraded ? '（降级可用）' : '' }}
         </p>
 
@@ -601,7 +601,7 @@ const shape = computed(() => {
             v-else-if="versionsError"
             kind="error"
             :title="versionsError.message"
-            :description="`失败原因：${errorCodeLabel(versionsError.code)}（原码 ${versionsError.code}）`"
+            :description="`失败原因：${errorCodeLabel(versionsError.code)}`"
             :trace-id="versionsError.traceId"
             retryable
             @retry="versionsQuery.refetch()"
@@ -635,7 +635,7 @@ const shape = computed(() => {
         <section v-if="canManage" class="insp-section">
           <h4>编辑元数据</h4>
           <p v-if="writeBlocked" class="notice">
-            页面刷新后 CSRF 凭据不再返回（后端只在登录 / 改密时下发明文），当前只能读。
+            当前登录状态已过期，请重新登录后再编辑。
           </p>
 
           <div class="field">
@@ -713,7 +713,7 @@ const shape = computed(() => {
           </p>
         </section>
 
-        <p v-else class="small muted">当前角色没有素材管理能力（asset_manage），只能查看。</p>
+        <p v-else class="small muted">当前角色没有素材管理能力，只能查看。</p>
       </template>
     </template>
   </div>

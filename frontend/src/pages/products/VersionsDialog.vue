@@ -61,7 +61,7 @@ const isEmpty = computed(
 )
 
 const editReason = computed(() =>
-  props.canEdit ? undefined : '当前角色没有内容编辑能力（content_edit）',
+  props.canEdit ? undefined : '当前角色没有内容编辑能力',
 )
 </script>
 
@@ -77,7 +77,6 @@ const editReason = computed(() =>
       v-else-if="loadError"
       kind="error"
       :title="loadError.message"
-      :description="`error=${loadError.code}${loadError.reason ? ` / reason=${loadError.reason}` : ''}`"
       :trace-id="loadError.traceId"
       retryable
       @retry="versionsQuery.refetch()"

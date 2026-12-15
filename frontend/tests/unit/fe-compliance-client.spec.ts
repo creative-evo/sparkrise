@@ -598,9 +598,9 @@ describe('/plan：确认规划时走 AI-06 服务端检查', () => {
     const panel = wrapper.find('[data-testid="plan-server-compliance"]')
     expect(panel.attributes('data-phase')).toBe('error')
     expect(panel.text()).toContain('不代表通过')
-    // 错误码人话 + 原码括注（复用 errorLabels 的唯一映射表）
+    // 用户可见处只给人话，内部错误码不展示在页面上（原码不在可见文本里）
     expect(panel.text()).toContain('依赖的服务暂时不可用')
-    expect(panel.text()).toContain('E0007')
+    expect(panel.text()).not.toContain('E0007')
     wrapper.unmount()
   })
 })

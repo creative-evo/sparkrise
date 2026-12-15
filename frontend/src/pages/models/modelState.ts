@@ -56,7 +56,7 @@ export const MODEL_OPTIONS_MESSAGE: Record<ModelOptionsFailure, { title: string;
   },
   fault: {
     title: '模型选项未能加载',
-    description: '可用下方追踪编号联系支持；请勿据此认为「没有可用模型」。',
+    description: '请稍后重试或联系管理员；请勿据此认为「没有可用模型」。',
   },
 }
 

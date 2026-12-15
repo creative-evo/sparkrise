@@ -111,9 +111,9 @@ function collectBackendUpperBounds(): number[] {
  * 现在同时核对取值：值变了就必须重新登记并说明理由，否则红。
  */
 const REVIEWED: Record<string, { value: number; why: string }> = {
-  'frontend/src/pages/insight/InsightPage.vue:131': {
+  'frontend/src/pages/insight/InsightPage.vue:126': {
     value: 200,
-    why: 'IN-04 metric-observations → metrics.py:465（`limit: int = Query(default=50, ge=1, le=200)`）le=200；RO-err-01 新增映射 import 后调用点移动到 :131',
+    why: 'IN-04 metric-observations → metrics.py:465（`limit: int = Query(default=50, ge=1, le=200)`）le=200；去掉「空态演示」分支后调用点移动到 :126',
   },
   // 分发页重做后取业务节点改成**手写翻页、命中即停**（`features/publish#getRootNodeId`，
   // limit 用常量 `PAGE_LIMIT`），不再有 `limit: 200` 字面量，所以不需要登记条目。

@@ -16,7 +16,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
 import type { GenerationTaskSummary, PointsQuoteView } from '@/shared/api/types'
-import { errorCodeWithRaw } from '@/shared/lib/errorLabels'
+import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import Button from '@/shared/ui/Button/Button.vue'
 
 import type { SummaryLine, SubmitFailure } from './generationRules'
@@ -52,7 +52,7 @@ const STATUS_TITLE: Record<SubmitPhase, string> = {
 const FAILURE_TITLE: Partial<Record<SubmitFailure, string>> = {
   budget: '点数不足，请充值',
   policy_missing: '该动作暂未开放（定价未配置）',
-  permission: '当前角色没有生成能力（content_edit）',
+  permission: '当前角色没有生成能力',
   validation: '请求参数被服务端拒绝',
   key_mismatch: '幂等键与原请求内容不一致',
   revision_conflict: '数据已变化，请重新报价后再提交',
@@ -142,10 +142,8 @@ const failureTitle = computed(() =>
           <p
             v-if="props.errorCode"
             class="qd__note"
-            :title="'原码 ' + props.errorCode"
           >
-            {{ props.errorMessage ? '原因见上方提示' : errorCodeWithRaw(props.errorCode) }}
-            <template v-if="props.traceId"> · 追踪编号 <code>{{ props.traceId }}</code></template>
+            {{ props.errorMessage ? '原因见上方提示' : errorCodeLabel(props.errorCode) }}
           </p>
           <div v-if="props.canRetry" class="sr-row">
             <Button variant="primary" @click="emit('retry')">用同一幂等键重试</Button>

@@ -12,8 +12,8 @@ import type { RouteRecordRaw } from 'vue-router'
 
 import AppShell from '@/app/layouts/AppShell.vue'
 import HomePage from '@/pages/home/HomePage.vue'
-import LandingPage from '@/pages/public/LandingPage.vue'
 import LoginPage from '@/pages/login/LoginPage.vue'
+import RegisterPage from '@/pages/login/RegisterPage.vue'
 // FE-02A：品牌管理页 + 素材库管理页（业务树作为 features/manage-business-tree 供 /assets 引用）
 import BrandsPage from '@/pages/brands/BrandsPage.vue'
 import LibrariesPage from '@/pages/libraries/LibrariesPage.vue'
@@ -68,8 +68,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
 ]
 
-/** 公开路由（无需会话）：`/`、`/login`、`/invite`。 */
-export const PUBLIC_ROUTE_NAMES: readonly string[] = ['landing', 'login', 'invite']
+/** 公开路由（无需会话）：`/`、`/login`、`/register`、`/invite`。 */
+export const PUBLIC_ROUTE_NAMES: readonly string[] = ['landing', 'login', 'register', 'invite']
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -77,10 +77,17 @@ export const routes: RouteRecordRaw[] = [
     component: AppShell,
     children: [
       // ---- 公开页面（AppShell 在 meta.chrome === false 时只渲染 RouterView）----
+      /**
+       * `/` = **未登录首页**，渲染的就是登录后的那张工作台首页（`HomePage`），
+       * 以 `visitor` 形态：不请求客户数据、右上角给「登录 / 注册」。
+       * 用户要求「访问 IP 或域名看到的首页就是这张截图」——所以不另写一份
+       * 营销页（`LandingPage.vue` 已删除），避免两套首页分叉。
+       */
       {
         path: '',
         name: 'landing',
-        component: LandingPage,
+        component: HomePage,
+        props: { visitor: true },
         meta: { public: true, chrome: false, title: 'SparkRise' },
       },
       {
@@ -88,6 +95,13 @@ export const routes: RouteRecordRaw[] = [
         name: 'login',
         component: LoginPage,
         meta: { public: true, chrome: false, title: '登录' },
+      },
+      {
+        // 自助注册（与邀请链接并存）：注册成功不发会话，跳 `/login` 登录一次
+        path: 'register',
+        name: 'register',
+        component: RegisterPage,
+        meta: { public: true, chrome: false, title: '注册' },
       },
       {
         // P-025：一次性邀请领取；token 只从 fragment 读，读完立刻清地址（`23` §12）

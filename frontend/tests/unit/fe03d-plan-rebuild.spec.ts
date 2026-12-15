@@ -17,6 +17,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { VueQueryPlugin } from '@tanstack/vue-query'
 import type { Mock } from 'vitest'
 
@@ -440,6 +441,99 @@ describe('提示词脚本：对齐原型、去专业术语', () => {
     // 原型文案还在（脚本说明 / 输出包含）
     expect(wrapper.text()).toContain('脚本按上面的营销目标自动整理')
     expect(wrapper.text()).toContain('输出包含：可编辑提示词脚本 · 短视频分镜 · 多平台标题与口播文案')
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 三个「不可用控件」修复：商品链接提取输入框 / 产品阶段 / 生成视频和文案
+// ---------------------------------------------------------------------------
+
+describe('页面控件不再是灰着的死控件', () => {
+  it('商品链接提取：输入框可输入，说明是一行普通中文（按钮暂不开放）', async () => {
+    const wrapper = await mountPage()
+
+    const input = wrapper.find('#plan-extract-link')
+    expect(input.exists()).toBe(true)
+    expect(input.attributes('disabled')).toBeUndefined()
+    await input.setValue('https://item.taobao.com/item.htm?id=1')
+    expect((input.element as HTMLInputElement).value).toBe('https://item.taobao.com/item.htm?id=1')
+
+    expect(wrapper.text()).toContain('链接提取暂未开放：可以先到素材库手动上传素材与商品图。')
+    expect(wrapper.text()).not.toContain('asset 域')
+    wrapper.unmount()
+  })
+
+  it('产品阶段：select 不再 disabled；改了会按新阶段预填「新建计划」而不是假保存', async () => {
+    const wrapper = await mountPage()
+
+    const select = wrapper.find('#plan-stage')
+    expect(select.exists()).toBe(true)
+    expect(select.attributes('disabled')).toBeUndefined()
+
+    await select.setValue('launch')
+    await flushPromises()
+    // 不写库：PATCH 一次都不发
+    expect(postMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('产品阶段不能就地修改')
+    wrapper.unmount()
+  })
+
+  it('生成视频和文案：始终可点；有已确认条目带 content_id，没有则带脚本进生产页', async () => {
+    getMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/plan/plans') return { items: [{ ...EMPTY_PLAN }], next_cursor: null }
+      if (path === '/api/v1/plan/content-items') {
+        // 待确认条目没有已确认脚本（`DRAFT_ITEM.status = 'draft'`）
+        return { items: [{ ...DRAFT_ITEM }], next_cursor: null }
+      }
+      if (path === '/api/v1/asset/business-nodes') return { items: [], next_cursor: null }
+      if (path === '/api/v1/asset/assets') return { items: [], next_cursor: null }
+      throw new Error(`unexpected GET ${path}`)
+    })
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const session = useSessionStore()
+    session.authenticated = true
+    session.status = 'authenticated'
+    session.tenantId = 'tenant-1'
+    session.libraryId = 'lib-1'
+    session.capabilities = ['plan_manage', 'content_edit', 'data_view_export']
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/plan', name: 'plan', component: PlanningPage },
+        { path: '/generate', name: 'generate', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/plan')
+    await router.isReady()
+
+    const wrapper = mount(
+      { template: '<router-view />' },
+      {
+        global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
+        attachTo: document.body,
+      },
+    )
+    await flushPromises()
+    await flushPromises()
+
+    // 先把提示词脚本写进去：脚本驱动模式要求 prompt 非空
+    await wrapper.find('.script-box textarea').setValue('夏日新品冷萃咖啡上市，晨间通勤场景')
+    await flushPromises()
+
+    const button = wrapper.find('[data-testid="plan-go-generate"]')
+    expect(button.exists()).toBe(true)
+    expect(button.attributes('disabled')).toBeUndefined()
+
+    await button.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/generate')
+    // 没有已确认条目 → 脚本驱动模式（不带 content_id）
+    expect(router.currentRoute.value.query.content_id).toBeUndefined()
+    expect(router.currentRoute.value.query.from).toBe('script')
     wrapper.unmount()
   })
 })

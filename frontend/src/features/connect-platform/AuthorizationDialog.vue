@@ -24,6 +24,7 @@ import { computed, reactive, ref, watch } from 'vue'
 
 import { newIdempotencyKey } from '@/shared/api/idempotency'
 import { ApiError } from '@/shared/api/errors'
+import { userErrorText } from '@/shared/lib/errors'
 import type { PlatformAccountView } from '@/shared/api/types'
 import Button from '@/shared/ui/Button/Button.vue'
 import Dialog from '@/shared/ui/Dialog/Dialog.vue'
@@ -194,10 +195,7 @@ async function confirmRevoke(account: PlatformAccountView): Promise<void> {
 }
 
 function asMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    return error.traceId ? `${error.message}（追踪编号 ${error.traceId}）` : error.message
-  }
-  return '请求未完成，请稍后重试'
+  return userErrorText(error)
 }
 </script>
 
@@ -217,7 +215,6 @@ function asMessage(error: unknown): string {
 
       <p v-else-if="props.error" class="sr-field__error">
         {{ props.error.message }}
-        <template v-if="props.error.traceId">（追踪编号 {{ props.error.traceId }}）</template>
       </p>
 
       <p v-else-if="props.accounts.length === 0" class="sr-muted">

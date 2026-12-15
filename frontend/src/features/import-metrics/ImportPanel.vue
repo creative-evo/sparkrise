@@ -396,7 +396,6 @@ async function submitSync(): Promise<void> {
         <p v-if="importing && importPhase" class="sr-muted">{{ importPhase }}</p>
         <p v-if="importError" class="sr-banner sr-banner--danger">
           {{ importError }}
-          <template v-if="importTraceId">（追踪编号 {{ importTraceId }}）</template>
         </p>
 
         <div v-if="importResult" class="import__result">
@@ -442,7 +441,6 @@ async function submitSync(): Promise<void> {
         </Button>
         <p v-if="syncError" class="sr-banner sr-banner--danger">
           {{ syncError }}
-          <template v-if="syncTraceId">（追踪编号 {{ syncTraceId }}）</template>
         </p>
         <p v-if="syncResult" class="sr-banner sr-banner--success">
           已受理：同步任务 <code>{{ syncResult.sync_id }}</code>，状态
