@@ -683,3 +683,61 @@ class TestResolveStorageErrorClassification:
         assert events == [
             ("ERROR", "production.shots.storage.misconfigured", "RuntimeError")
         ], f"非预期异常必须单独记 ERROR/misconfigured 且保留 error_type，实际：{events}"
+
+
+class TestObjectPublicEndpoint:
+    """浏览器预签名 URL 必须用对外的 object_public_endpoint（内网 sr-minio:9000 浏览器解析不了）。"""
+
+    @pytest.mark.asyncio
+    async def test_presign_put_uses_public_endpoint_when_configured(self) -> None:
+        from sparkrise.common.config.settings import Settings
+        from sparkrise.common.storage import S3ObjectStorage
+
+        s = Settings(
+            object_endpoint="http://sr-minio:9000",
+            object_public_endpoint="https://47.117.60.42/s3",
+            object_access_key="ak",
+            object_secret_key="sk",
+        )
+        storage = S3ObjectStorage(s)
+        signed = await storage.presign_put(
+            bucket="asset", object_key="a/b.png", content_type="image/png", max_bytes=70
+        )
+        assert signed.url.startswith("https://47.117.60.42/s3/sparkrise-assets/a/b.png?")
+        assert "sr-minio" not in signed.url
+        # 服务端自检/清理仍走内网端点（不受 public 端点影响）
+        assert storage._signer.endpoint == "http://sr-minio:9000"
+
+    @pytest.mark.asyncio
+    async def test_presign_get_uses_public_endpoint_and_delete_stays_internal(self) -> None:
+        from sparkrise.common.config.settings import Settings
+        from sparkrise.common.storage import S3ObjectStorage
+
+        s = Settings(
+            object_endpoint="http://sr-minio:9000",
+            object_public_endpoint="https://47.117.60.42/s3",
+            object_access_key="ak",
+            object_secret_key="sk",
+        )
+        storage = S3ObjectStorage(s)
+        got = await storage.presign_get(bucket="asset", object_key="a/b.png")
+        assert got.url.startswith("https://47.117.60.42/s3/")
+        deleted = await storage.presign_delete(bucket="asset", object_key="a/b.png")
+        assert deleted.url.startswith("http://sr-minio:9000/")
+
+    @pytest.mark.asyncio
+    async def test_empty_public_endpoint_falls_back_to_internal(self) -> None:
+        from sparkrise.common.config.settings import Settings
+        from sparkrise.common.storage import S3ObjectStorage
+
+        s = Settings(
+            object_endpoint="http://sr-minio:9000",
+            object_public_endpoint="",
+            object_access_key="ak",
+            object_secret_key="sk",
+        )
+        storage = S3ObjectStorage(s)
+        signed = await storage.presign_put(
+            bucket="asset", object_key="a/b.png", content_type="image/png", max_bytes=70
+        )
+        assert signed.url.startswith("http://sr-minio:9000/")

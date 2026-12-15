@@ -2938,9 +2938,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 340px;
   gap: 18px;
-  /* 两栏等高：右栏把多出来的高度给脚本 textarea（原型两栏等高靠内容凑，
-   * 真实数据左栏更长，放任 start 会在右栏下方留一大片空白）。 */
-  align-items: stretch;
+  /* 原型 :115 是 align-items:start，两栏各自高度；不让右栏被左栏撑高，
+   * 否则脚本 textarea 会被 flex:1 拉成一大块空白（用户截图里的巨高输入框）。 */
+  align-items: start;
 }
 
 .sr-plan .grid-2 > .panel {
@@ -2948,12 +2948,11 @@
   flex-direction: column;
 }
 
-.sr-plan .grid-2 > .panel .script-box {
-  flex: 1;
-}
-
+/* 脚本框按内容定高，不做 flex 拉伸；最多 420px，超出内部滚动 */
 .sr-plan .grid-2 > .panel .script-box textarea {
-  flex: 1;
+  flex: none;
+  min-height: 150px;
+  max-height: 420px;
 }
 
 .sr-plan .mt {

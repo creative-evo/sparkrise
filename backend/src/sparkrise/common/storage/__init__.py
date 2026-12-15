@@ -558,11 +558,26 @@ class S3ObjectStorage:
 
     def __init__(self, settings: Settings) -> None:
         secret = settings.object_secret_key
+        secret_value = secret.get_secret_value() if hasattr(secret, "get_secret_value") else str(secret)
+        # 服务端自己访问对象存储走 object_endpoint（容器内网 sr-minio:9000）；
+        # 返回给浏览器的预签名 URL 必须用浏览器可达的 object_public_endpoint
+        # （如 https://<host>/s3，由 nginx 反代到 MinIO，Host 头保持对外域名）。
         self._signer = SigV4Signer(
             endpoint=settings.object_endpoint,
             access_key=settings.object_access_key,
-            secret_key=secret.get_secret_value() if hasattr(secret, "get_secret_value") else str(secret),
+            secret_key=secret_value,
             region=settings.object_region,
+        )
+        public_endpoint = (getattr(settings, "object_public_endpoint", "") or "").strip()
+        self._public_signer = (
+            SigV4Signer(
+                endpoint=public_endpoint,
+                access_key=settings.object_access_key,
+                secret_key=secret_value,
+                region=settings.object_region,
+            )
+            if public_endpoint
+            else self._signer
         )
         self._buckets = {
             "asset": settings.object_bucket_asset,
@@ -589,7 +604,7 @@ class S3ObjectStorage:
     ) -> PresignedUrl:
         ct = assert_content_type(content_type)
         assert_size(max_bytes)
-        url = self._signer.presign(
+        url = self._public_signer.presign(
             method="PUT",
             bucket=self._bucket_name(bucket),
             object_key=object_key,
@@ -620,7 +635,7 @@ class S3ObjectStorage:
     async def presign_get(
         self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
     ) -> PresignedUrl:
-        url = self._signer.presign(
+        url = self._public_signer.presign(
             method="GET",
             bucket=self._bucket_name(bucket),
             object_key=object_key,

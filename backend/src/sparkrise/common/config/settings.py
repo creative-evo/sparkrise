@@ -120,6 +120,10 @@ class Settings(BaseSettings):
 
     # ---- 6. 对象存储 ----
     object_endpoint: str = "http://127.0.0.1:9000"
+    # 浏览器侧预签名 URL 的对外端点（如 https://<host>/s3；留空 = 沿用 object_endpoint）。
+    # 部署在容器网络里时 object_endpoint 是内网名（http://sr-minio:9000），浏览器解析不了；
+    # 签名时必须用浏览器可达的 host，服务端 head_object 仍走内网端点。
+    object_public_endpoint: str = ""
     object_access_key: str = ""
     object_secret_key: SecretStr = SecretStr("")
     object_region: str = "us-east-1"
