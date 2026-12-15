@@ -24,6 +24,7 @@ import { queryClient } from '@/app/providers/query'
 import { useSessionStore } from '@/app/providers/session'
 import PlanningPage from '@/pages/planning/PlanningPage.vue'
 import {
+  composePromptScript,
   dayAtOffset,
   missingFieldsMessage,
   missingRequiredFields,
@@ -287,6 +288,158 @@ describe('生成提示词脚本：必填留空时拦住，且一个请求都不�
     expect(text).toContain('草稿')
     expect(text).toContain('短视频')
     expect(/\b(draft|confirmed|pending|ready|failed)\b/i.test(text)).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+/**
+ * 空库（还没有任何计划）时**不整页留白**。
+ *
+ * 原型 `renderPlan`（`SparkRise(2).html:1477-1499`）无论有没有数据都摆出
+ * 「营销目标 / 提示词脚本 / 内容日历」三块，只在素材为空时给「暂无素材」兜底。
+ * 此前空库只剩一个空态块，整页看起来是空的。
+ */
+describe('空库：三块照常渲染，只多一条提示', () => {
+  function primeNoPlan(): void {
+    getMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/plan/plans') {
+        return { items: [], next_cursor: null }
+      }
+      if (path === '/api/v1/plan/content-items') {
+        return { items: [], next_cursor: null }
+      }
+      if (path === '/api/v1/asset/business-nodes') {
+        return { items: [], next_cursor: null }
+      }
+      if (path === '/api/v1/asset/assets') {
+        return { items: [], next_cursor: null }
+      }
+      throw new Error(`unexpected GET ${path}`)
+    })
+  }
+
+  it('页面仍有营销目标 / 提示词脚本 / 内容日历，并给出新建入口', async () => {
+    primeNoPlan()
+    const wrapper = await mountPage()
+    const text = wrapper.text()
+
+    expect(wrapper.find('[data-testid="plan-empty-hint"]').exists()).toBe(true)
+    expect(text).toContain('还没有营销计划')
+    expect(text).toContain('新建一个计划')
+    // 原型三块都在
+    expect(text).toContain('营销目标')
+    expect(text).toContain('先选定产品素材，再补充目标要素；必填项留空会提示')
+    expect(text).toContain('提示词脚本（可编辑）')
+    expect(text).toContain('内容日历')
+    // 素材兜底文案（原型同款）
+    expect(text).toContain('暂无素材，请先在素材库上传')
+    wrapper.unmount()
+  })
+})
+
+/**
+ * 提示词脚本对齐原型 `buildPromptScript`（`SparkRise(2).html:1448-1461`）。
+ *
+ * 用户的原话：「提示词出现专业术语，用户不理解，可以参考原型提示词」。
+ * 所以脚本里只留原型那几行，**不出现**任何模型侧行话（钩子 / 绝对化用语 /
+ * 内容规划）或内部字段名（custom_fields / run / PATCH …）。
+ */
+const PROMPT_TERMS_NOT_ALLOWED = [
+  '钩子',
+  '绝对化用语',
+  '内容规划',
+  'custom_fields',
+  'run',
+  'PATCH',
+  '白名单',
+  'AS-16',
+  'sha256',
+  'object_key',
+]
+
+describe('提示词脚本：对齐原型、去专业术语', () => {
+  const form = {
+    brandName: '星野咖啡',
+    stageLabel: '新品上市',
+    audience: '通勤白领',
+    scene: '通勤',
+    sceneCustom: '办公室下午茶',
+    selling: '0 糖冷萃、冷热双饮',
+    style: '轻松种草',
+    days: '7',
+    price: '¥19.9 起',
+    platforms: ['抖音', '小红书'],
+    assetNames: ['主视觉图', '冷萃瓶身'],
+    views: '6' as const,
+  }
+
+  it('输出就是原型那几行，且同样输入永远得到同样文本', () => {
+    const script = composePromptScript(form)
+
+    expect(script).toContain('【品牌】星野咖啡')
+    expect(script).toContain('【目标】新品上市 · 面向 通勤白领 · 风格 轻松种草')
+    expect(script).toContain('【产品素材】主视觉图、冷萃瓶身 · 6 视图')
+    expect(script).toContain('【价格/优惠】¥19.9 起')
+    expect(script).toContain('【消费场景】通勤 / 办公室下午茶')
+    expect(script).toContain('【核心卖点】0 糖冷萃、冷热双饮')
+    expect(script).toContain('【投放平台】抖音 / 小红书')
+    expect(script).toContain('【营销周期】7 天')
+    expect(script).toContain('【输出要求】30 秒竖屏 9:16 短视频分镜脚本 + 各平台标题与口播文案。')
+    // 确定性：重新生成不会把用户手改过的版本换成另一段
+    expect(composePromptScript(form)).toBe(script)
+
+    for (const term of PROMPT_TERMS_NOT_ALLOWED) {
+      expect(script, `提示词脚本不该出现「${term}」`).not.toContain(term)
+    }
+  })
+
+  it('空值有兜底（未命名品牌 / 待补充 / 抖音），不出现 null', () => {
+    const script = composePromptScript({
+      ...form,
+      brandName: null,
+      assetNames: [],
+      price: '',
+      platforms: [],
+      scene: '',
+      sceneCustom: '',
+      views: '3',
+    })
+
+    expect(script).toContain('【品牌】未命名品牌')
+    expect(script).toContain('【产品素材】品牌主视觉 / 产品图 · 3 视图')
+    expect(script).toContain('【价格/优惠】待补充')
+    expect(script).toContain('【消费场景】通勤 / 日常')
+    expect(script).toContain('【投放平台】抖音')
+    expect(script).not.toContain('null')
+    for (const term of PROMPT_TERMS_NOT_ALLOWED) {
+      expect(script, `提示词脚本不该出现「${term}」`).not.toContain(term)
+    }
+  })
+
+  it('页面上（含 title / placeholder）不出现内部技术术语', async () => {
+    const wrapper = await mountPage()
+    // html() 会把模板注释也序列化出来：先剔掉注释，只扫用户能看到 / 悬停能看到的内容
+    const html = wrapper.html().replace(/<!--[\s\S]*?-->/g, '')
+    const forbidden: [string, RegExp][] = [
+      ['custom_fields', /custom_fields/],
+      ['PATCH', /\bPATCH\b/],
+      ['白名单', /白名单/],
+      ['AS-16', /AS-16/],
+      ['sha256', /sha256/],
+      ['object_key', /object_key/],
+      ['钩子', /钩子/],
+      ['绝对化用语', /绝对化用语/],
+      ['未调用模型', /未调用模型/],
+      ['run', /\brun\b/],
+      ['后端', /后端/],
+      ['路由', /路由/],
+    ]
+    for (const [label, pattern] of forbidden) {
+      expect(pattern.test(html), `页面上不该出现「${label}」`).toBe(false)
+    }
+    // 原型文案还在（脚本说明 / 输出包含）
+    expect(wrapper.text()).toContain('脚本按上面的营销目标自动整理')
+    expect(wrapper.text()).toContain('输出包含：可编辑提示词脚本 · 短视频分镜 · 多平台标题与口播文案')
     wrapper.unmount()
   })
 })

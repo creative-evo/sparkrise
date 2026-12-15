@@ -434,11 +434,72 @@ describe('时间轴：严格解析 + 规范写回', () => {
 // ---------------------------------------------------------------------------
 
 describe('入口：不猜、不自动建版本', () => {
-  it('缺 task_id → 可恢复错误，零请求', async () => {
+  it('缺 task_id → 照原型摆出剪辑台空台子 + 选任务入口，且零写请求', async () => {
     const { wrapper } = await mountPage({})
-    expect(wrapper.text()).toContain('缺少 task_id')
-    expect(getMock).not.toHaveBeenCalled()
+    const text = wrapper.text()
+
+    // 不再是「缺 task_id」红框：原型 `renderEdit` 打开就是剪辑台
+    expect(text).not.toContain('缺少 task_id')
+    expect(wrapper.find('[data-testid="edit-no-task-hint"]').exists()).toBe(true)
+    expect(text).toContain('剪辑台绑定一次生成任务')
+    // 原型里的两块结构都在（空轨道 + 编辑面板四个页签）
+    const console_ = wrapper.find('[data-testid="edit-empty-console"]')
+    expect(console_.exists()).toBe(true)
+    expect(console_.text()).toContain('预览与时间轴')
+    expect(console_.text()).toContain('暂无可预览的成片')
+    expect(console_.text()).toContain('视频轨')
+    expect(console_.text()).toContain('字幕轨')
+    expect(console_.text()).toContain('音频轨')
+    expect(console_.text()).toContain('裁剪片段')
+    expect(text).toContain('编辑面板')
+    for (const tab of ['参数', '字幕', '版本', '局部重生成']) {
+      expect(text).toContain(tab)
+    }
+
+    // 只允许查「可选的生成任务」这一条读接口：编辑版本 / 任务详情都不许发，更不许写
+    const paths = getMock.mock.calls.map((call) => call[0] as string)
+    expect(paths.every((path) => path === '/api/v1/production/generation-tasks')).toBe(true)
+    expect(paths.some((path) => path.includes('edit-versions'))).toBe(false)
     expect(postMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('选任务列表读真实生成任务，点「进入剪辑台」带上 task_id', async () => {
+    getMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/production/generation-tasks') {
+        return {
+          items: [
+            {
+              task_id: 'task-77',
+              content_id: 'cnt-1',
+              mode: 'pure',
+              ratio: '9:16',
+              status: 'ready',
+              progress: 100,
+              cost_points: 60,
+              artifact_id: 'ast-1',
+              has_output: true,
+              error_code: null,
+              created_at: '2026-12-10T00:00:00Z',
+              finished_at: null,
+              revision: 1,
+            },
+          ],
+          next_cursor: null,
+        }
+      }
+      throw new Error(`unexpected GET ${path}`)
+    })
+    const { wrapper, router } = await mountPage({})
+    await flushPromises()
+
+    const list = wrapper.find('[data-testid="edit-pick-task"]')
+    expect(list.text()).toContain('#task-77')
+    await findButton(wrapper, '进入剪辑台')!.trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/edit')
+    expect(router.currentRoute.value.query.task_id).toBe('task-77')
     wrapper.unmount()
   })
 

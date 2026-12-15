@@ -62,7 +62,7 @@ import type {
   PointsQuoteView,
 } from '@/shared/api/types'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
-import { listContentItems, listPlans } from '@/features/plan-calendar/api'
+import { getScriptRevision, listContentItems, listPlans } from '@/features/plan-calendar/api'
 import {
   GENERATION_ACTION,
   TASK_QUEUE_LIMIT,
@@ -687,6 +687,22 @@ const taskDetailQuery = useQuery({
   enabled: computed(() => Boolean(latestTask.value) && canEdit.value),
 })
 
+/**
+ * 配套文案（原型 `renderCopySection`）：标题 + 口播文案来自选定条目的已确认
+ * 脚本修订（`PL-07` 只读）。原型里这是 `state.scriptCopy` 的写死演示数组，
+ * 这里换成真实修订，没有已确认修订就如实说没有。
+ */
+const scriptRevisionQuery = useQuery({
+  queryKey: computed(() =>
+    scopedQueryKey(context.scopeKey, 'generation', 'script-revision', scriptRevisionId.value || 'none'),
+  ),
+  queryFn: ({ signal }) => getScriptRevision(scriptRevisionId.value, signal),
+  enabled: computed(() => Boolean(scriptRevisionId.value) && canEdit.value),
+})
+
+const scriptRevision = computed(() => scriptRevisionQuery.data.value ?? null)
+const scriptRevisionError = computed(() => asApiError(scriptRevisionQuery.error.value))
+
 const latestTaskDetail = computed(() => taskDetailQuery.data.value ?? null)
 
 const progress = computed(() =>
@@ -837,12 +853,21 @@ function adjustParams(): void {
   paramsRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
+/**
+ * 进剪辑台必须带 `task_id`：编辑版本 / 时间轴都按任务寻址，没任务时跳过去只会
+ * 落到「选一个任务」的空台子。这里直接禁用并说明原因，不让用户白跳一次。
+ */
+const editTaskId = computed(() => latestTask.value?.task_id ?? accepted.value?.task_id ?? '')
+
 function goEdit(): void {
+  if (!editTaskId.value) {
+    return
+  }
   void router.push({
     name: 'edit',
     query: {
       content_id: contentId.value || undefined,
-      task_id: latestTask.value?.task_id ?? accepted.value?.task_id ?? undefined,
+      task_id: editTaskId.value,
     },
   })
 }
@@ -1231,7 +1256,16 @@ onBeforeRouteLeave(() => {
               重新生成
             </button>
             <button type="button" class="btn-ghost btn-sm" @click="adjustParams">调整参数</button>
-            <button type="button" class="btn-primary btn-sm" :disabled="!canEdit" @click="goEdit">进入剪辑台</button>
+            <button
+              type="button"
+              class="btn-primary btn-sm"
+              data-testid="gen-go-edit"
+              :disabled="!canEdit || !editTaskId"
+              :title="editTaskId ? undefined : '还没有生成任务：剪辑台绑定在任务上，先提交一次生成'"
+              @click="goEdit"
+            >
+              进入剪辑台
+            </button>
           </div>
         </section>
       </div>
@@ -1294,6 +1328,43 @@ onBeforeRouteLeave(() => {
             </tr>
           </tbody>
         </table>
+      </section>
+
+      <!-- 6. 配套文案（原型 `renderCopySection`，`SparkRise(2).html:1471-1474`）：
+           文案取自选定条目的**已确认脚本修订**（`PL-07` 只读），不是演示数据 -->
+      <section class="panel mt" data-testid="gen-copy-section">
+        <div class="panel-head">
+          <div>
+            <h3>配套文案</h3>
+            <div class="sub">与成片匹配的多平台标题 / 简介</div>
+          </div>
+        </div>
+
+        <!-- 没有已确认版本时查询是「关掉的」，vue-query v5 里被 enabled 关掉的查询
+             `isPending` 恒为 true —— 不加这个判断会永远停在「加载中」 -->
+        <States v-if="Boolean(scriptRevisionId) && scriptRevisionQuery.isPending.value" kind="loading" />
+        <States
+          v-else-if="scriptRevisionError"
+          kind="error"
+          :title="scriptRevisionError.message"
+          :description="`error=${scriptRevisionError.code}`"
+          :trace-id="scriptRevisionError.traceId"
+          retryable
+          @retry="scriptRevisionQuery.refetch()"
+        />
+        <p v-else-if="!scriptRevision" class="small muted">
+          这条内容还没有已确认的脚本修订：先在规划工作台确认脚本，这里会显示与成片匹配的多平台标题 / 简介。
+        </p>
+        <div v-else class="structure">
+          <div class="struct-item">
+            <b>{{ scriptRevision.title || '未命名脚本' }}</b>
+            <p>{{ scriptRevision.script }}</p>
+            <p class="small muted">
+              脚本版本 v{{ scriptRevision.version_no }}
+              <template v-if="scriptRevision.cover_suggestion"> · 封面建议：{{ scriptRevision.cover_suggestion }}</template>
+            </p>
+          </div>
+        </div>
       </section>
     </template>
 

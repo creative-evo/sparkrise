@@ -1415,6 +1415,11 @@
   text-decoration: none;
 }
 
+/* 危险动作（彻底删除）：原型用 `--bad`，这里用已加深的 danger 档（见 base.css 说明） */
+.sr-assets .link.danger {
+  color: var(--sr-color-danger);
+}
+
 /* ---- 面板（:100-112 同类）---- */
 .sr-assets .panel {
   background: var(--sr-color-surface);
@@ -2373,7 +2378,8 @@
   margin-bottom: 5px;
 }
 
-.sr-assets .field input {
+.sr-assets .field input,
+.sr-assets .field select {
   width: 100%;
   border: 1px solid var(--sr-color-border);
   border-radius: 9px;
@@ -2385,15 +2391,24 @@
   color: var(--sr-color-text);
 }
 
-.sr-assets .field input:focus {
+.sr-assets .field input:focus,
+.sr-assets .field select:focus {
   border-color: var(--sr-color-primary-light);
   box-shadow: 0 0 0 3px var(--sr-color-primary-weak);
 }
 
-.sr-assets .field input:disabled {
+.sr-assets .field input:disabled,
+.sr-assets .field select:disabled {
   background: var(--sr-color-surface-muted);
   color: var(--sr-color-text-muted);
   cursor: not-allowed;
+}
+
+/* 字段下的补充说明（数字人弹窗的授权到期说明） */
+.sr-assets .field-note {
+  margin: 5px 0 0;
+  font-size: 11.5px;
+  color: var(--sr-color-text-muted);
 }
 
 .sr-assets .req {
@@ -3275,12 +3290,6 @@
   grid-column: 1 / -1;
 }
 
-.sr-plan .plan-empty {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
 /* ---- 窄屏：两栏与 7 列日历都要能退让 ---- */
 @media (max-width: 1180px) {
   .sr-plan .grid-2 {
@@ -3828,6 +3837,30 @@
 }
 
 /* 账单遮罩：只读列表，自绘 modal（不引入原生 <dialog>） */
+/* ---- 配套文案（原型 `.structure` / `.struct-item`，`:1471-1474`）---- */
+.sr-generate .structure {
+  display: grid;
+  gap: 10px;
+}
+
+.sr-generate .struct-item {
+  border: 1px solid var(--sr-color-border);
+  border-radius: var(--sr-radius-sm);
+  padding: 10px 12px;
+  background: var(--sr-color-surface-muted);
+}
+
+.sr-generate .struct-item b {
+  display: block;
+  font-size: 12.5px;
+}
+
+.sr-generate .struct-item p {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
 .sr-generate .modal-mask {
   position: fixed;
   inset: 0;
@@ -4251,6 +4284,39 @@
   border-color: var(--sr-color-primary);
   background: var(--sr-color-primary-weak);
   color: var(--sr-color-primary);
+}
+
+/* ---- 没带 task_id 时的选任务列表 ---- */
+.sr-edit .pick-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sr-edit .pick-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--sr-color-border);
+  border-radius: 10px;
+  padding: 8px 11px;
+}
+
+.sr-edit .pick-list .tname {
+  font-weight: 800;
+  font-size: 12.5px;
+}
+
+.sr-edit .pick-list .tmeta {
+  font-size: 11.5px;
+  color: var(--sr-color-text-muted);
+}
+
+.sr-edit .pick-list li button {
+  margin-left: auto;
 }
 
 /* ---- kv 行（原型 .kv）---- */

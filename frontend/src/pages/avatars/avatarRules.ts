@@ -96,6 +96,19 @@ export function toIsoWithTimezone(localValue: string): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }
 
+/** 带时区的 ISO（UTC）→ `<input type="datetime-local">` 需要的本地值（`toIsoWithTimezone` 的反向）。 */
+export function toLocalDateTimeValue(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) {
+    return ''
+  }
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+    `T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  )
+}
+
 export function validateAvatarDraft(draft: AvatarDraft, now: Date = new Date()): FieldErrors {
   const errors: FieldErrors = {}
   if (!draft.business_node_id.trim()) {

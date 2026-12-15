@@ -9,8 +9,8 @@
  * 已填的真实值拼一段可编辑的提示词，写完就落在 textarea 里由用户微调。
  *
  * 这件事必须对用户说得明白，不能包装成「AI 已生成」：右栏副标题写明
- * 「基于营销目标与所选素材自动生成」，脚下另有一行小字说明「由页面模板
- * 按上述目标合成，未调用模型」。**不编造**任何模型输出、不假装调过接口。
+ * 「基于营销目标与所选素材自动生成」，脚下另有一行小字说明「脚本按上面的
+ * 营销目标自动整理，可直接修改」。**不编造**任何模型输出、不假装调过接口。
  *
  * 反过来，凡是**有**接口的动作（生成日历条目 / 新增条目 / 确认 / 导出）
  * 一律真调接口，见 `PlanningPage.vue`。
@@ -62,7 +62,8 @@ export interface RequiredValues {
   sceneCustom: string
   selling: string
   style: string
-  days: string
+  /** `<input type="number">` 上的 `v-model` 会被 Vue 转成 number，所以两种类型都收 */
+  days: string | number
 }
 
 /**
@@ -74,7 +75,9 @@ export interface RequiredValues {
 export function missingRequiredFields(values: RequiredValues): string[] {
   const missing: string[] = []
   for (const field of REQUIRED_FIELDS) {
-    const raw = values[field.key].trim()
+    // 必须 `String(...)` 再 trim：营销周期是 `<input type="number">`，Vue 的 v-model
+    // 会把它转成 number，直接 `.trim()` 会抛 TypeError，按钮点了没反应
+    const raw = String(values[field.key] ?? '').trim()
     if (raw === '') {
       missing.push(field.label)
       continue
@@ -98,37 +101,42 @@ export function missingFieldsMessage(missing: readonly string[]): string {
 }
 
 /**
- * 合成提示词脚本。
+ * 合成提示词脚本（字段与措辞对齐原型 `buildPromptScript`，`SparkRise(2).html:1448-1461`）。
+ *
+ * 这段文字是**给投放 / 运营同学直接看懂并修改**的，所以只保留原型那几行：
+ * 品牌 / 目标 / 产品素材 / 价格优惠 / 消费场景 / 核心卖点 / 投放平台 / 输出要求。
+ * 原型里没有「钩子」「绝对化用语」「每天 1 条」这类模型侧行话，也不写任何内部
+ * 字段名（`custom_fields` / `run` 之类）——用户看不懂，被问了也答不上来。
  *
  * 纯函数、无随机、无时间戳：同样的输入永远得到同样的文本——
  * 这样「重新生成」不会因为看不见的抖动把用户手改过的版本覆盖成另一段。
  */
 export function composePromptScript(form: PromptForm): string {
+  const brand = form.brandName?.trim() || '未命名品牌'
+  const stage = form.stageLabel.trim()
+  const audience = form.audience.trim()
+  const style = form.style.trim()
+  const selling = form.selling.trim()
+  const price = form.price.trim() || '待补充'
+  const sceneLine = [form.scene.trim(), form.sceneCustom.trim()].filter(Boolean).join(' / ')
+  // 素材名取自素材库（不一定带类型后缀），所以只列名字 + 视图数，不假装知道类型
   const assetLine =
     form.assetNames.length === 0
-      ? '（未选择素材：请在「产品素材」里勾选，或去素材库上传）'
-      : `${form.assetNames.join('、')}（取前 ${form.views} 张产品图作为视觉参考）`
-  const platformLine = form.platforms.length === 0 ? '未指定（按素材渠道默认）' : form.platforms.join('、')
-  const sceneLine = [form.scene.trim(), form.sceneCustom.trim()].filter(Boolean).join(' / ')
+      ? `品牌主视觉 / 产品图 · ${form.views} 视图`
+      : `${form.assetNames.join('、')} · ${form.views} 视图`
+  const platformLine = form.platforms.length === 0 ? '抖音' : form.platforms.join(' / ')
+  const days = String(form.days ?? '').trim()
 
   return [
-    `你是 ${form.brandName ?? '未命名品牌'} 的短视频内容策划，请按下列营销目标产出可直接拍摄的内容规划。`,
-    '',
-    `【产品阶段】${form.stageLabel}`,
-    `【目标人群】${form.audience.trim()}`,
-    `【消费场景】${sceneLine}`,
-    `【核心卖点】${form.selling.trim()}`,
-    `【内容风格】${form.style.trim()}`,
-    `【营销周期】${form.days.trim()} 天`,
-    `【产品价格 / 优惠】${form.price.trim() || '未提供'}`,
-    `【平台偏好】${platformLine}`,
-    `【参考素材】${assetLine}`,
-    '',
-    '输出要求：',
-    '1. 每天 1 条，标题不超过 20 字，前 3 秒必须给钩子；',
-    '2. 每条给出分镜（镜号 / 画面 / 台词 / 时长）与口播文案；',
-    '3. 同一卖点不重复表达，按天递进，避免连续三天同一种叙事结构；',
-    '4. 口播口语化，不使用「最」「第一」「国家级」这类绝对化用语。',
+    `【品牌】${brand}`,
+    `【目标】${stage} · 面向 ${audience} · 风格 ${style}`,
+    `【产品素材】${assetLine}`,
+    `【价格/优惠】${price}`,
+    `【消费场景】${sceneLine || '通勤 / 日常'}`,
+    `【核心卖点】${selling}`,
+    `【投放平台】${platformLine}`,
+    ...(days ? [`【营销周期】${days} 天`] : []),
+    '【输出要求】30 秒竖屏 9:16 短视频分镜脚本 + 各平台标题与口播文案。',
   ].join('\n')
 }
 

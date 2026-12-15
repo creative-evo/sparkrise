@@ -904,7 +904,7 @@ function generatePromptScript(): void {
       .map(assetDisplayName),
     views: form.views,
   })
-  formNotice.value = '提示词脚本已按当前营销目标合成（本地模板，未调用模型）；改完自动保存到计划草稿。'
+  formNotice.value = '提示词脚本已按当前营销目标整理好了，可直接修改；修改后会自动保存到当前计划。'
   void persistPromptScript()
 }
 
@@ -970,7 +970,7 @@ const generationDisabledReason = computed<string | undefined>(() => {
     return `还有 ${missingFields.value.length} 项必填未完成：${missingFields.value.join('、')}`
   }
   if (plan.value?.status === 'generating') {
-    return '计划处于「生成中」：后端拒绝重复提交（需等上一轮 run 结束）'
+    return '计划正在生成中，请等这一轮结束再试'
   }
   return undefined
 })
@@ -1956,18 +1956,16 @@ const saveStateLabel = computed(() => {
       @retry="plansQuery.refetch()"
     />
 
-    <div v-else-if="plans.length === 0" class="plan-empty">
-      <States
-        kind="empty"
-        title="还没有营销计划"
-        description="计划是日历的容器：先定受众、卖点与周期，再往里排内容。"
-      />
-      <div class="row">
-        <Button variant="primary" @click="planDialogOpen = true">新建第一个计划</Button>
-      </div>
-    </div>
-
     <template v-else>
+      <!-- 空库：不整页留白。原型 `renderPlan`（`SparkRise(2).html:1477-1499`）无论有没有
+           数据都摆出营销目标 / 提示词脚本 / 内容日历三块，只在素材为空时给「暂无素材」
+           的兜底文案。所以这里只多一条提示 + 新建入口，三块照常渲染。 -->
+      <div v-if="plans.length === 0" class="hint p" data-testid="plan-empty-hint">
+        还没有营销计划。先
+        <button type="button" class="link" @click="planDialogOpen = true">新建一个计划</button>
+        ，下面的营销目标与内容日历才会存进草稿（现在填写的内容不会被保存）。
+      </div>
+
       <!-- 2. 提示条 -->
       <div class="hint p">
         当前品牌：<b>{{ brandName ?? '未命名品牌' }}</b> · 项目：<b>{{ projectName ?? '未命名项目' }}</b> ·
@@ -1993,16 +1991,16 @@ const saveStateLabel = computed(() => {
         计划的生成任务 · 状态：{{ runStatusLabel(generationNotice.status) }}
         <template v-if="generationNotice.errorCode">
           ·
-          <span :title="`原始错误码：${generationNotice.errorCode} · run ${generationNotice.runId}`">
+          <span :title="`原始错误码：${generationNotice.errorCode} · 任务 ${generationNotice.runId}`">
             {{ errorCodeLabel(generationNotice.errorCode) }}
           </span>
-          。该 run 不会产出日历条目——请用「新增条目」手动排期；提示词脚本已保存在计划草稿里，可继续使用。
+          。本次生成没有产出日历条目——请用「新增条目」手动排期；提示词脚本已保存在计划草稿里，可继续使用。
         </template>
         <template v-else-if="generationNotice.stalled">
-          · 30 秒内未跑完。条目由 run 产出，完成前日历不会出现新条目；可稍后刷新本页。
+          · 30 秒内未跑完。内容条目由本次生成产出，完成前日历不会出现新条目；可稍后刷新本页。
         </template>
         <template v-else>
-          · 条目由 run 产出；跑完会自动刷新日历。
+          · 条目由本次生成产出；跑完会自动刷新日历。
         </template>
       </div>
       <div v-if="confirmProgress" class="hint p">{{ confirmProgress }}</div>
@@ -2059,6 +2057,7 @@ const saveStateLabel = computed(() => {
             <label class="plan-switch">
               <span>当前计划</span>
               <select :value="planId ?? ''" @change="switchPlan(($event.target as HTMLSelectElement).value)">
+                <option v-if="plans.length === 0" value="">还没有计划</option>
                 <option v-for="item in plans" :key="item.plan_id" :value="item.plan_id">
                   {{ `${item.plan_period} · ${item.audience.slice(0, 14)}` }}
                 </option>
@@ -2080,7 +2079,7 @@ const saveStateLabel = computed(() => {
               <button type="button" class="btn-primary btn-sm" disabled>一键提取</button>
             </div>
             <p class="field-note">
-              商品链接提取不可用：后端没有对应接口（asset 域无 extract 路由），不做本地假解析。
+              商品链接提取暂未开放，请先到素材库手动上传素材。
             </p>
           </div>
 
@@ -2117,7 +2116,7 @@ const saveStateLabel = computed(() => {
                   {{ stage.label }}
                 </option>
               </select>
-              <p class="field-note">创建计划时确定，后端 PATCH 白名单不含 product_stage，暂不可改。</p>
+              <p class="field-note">创建计划时确定，暂不支持修改。</p>
             </div>
             <div class="field">
               <label for="plan-audience">目标人群 <span class="req">*</span></label>
@@ -2236,7 +2235,7 @@ const saveStateLabel = computed(() => {
           </div>
 
           <p class="field-note">
-            脚本由页面模板按上述营销目标合成（未调用模型）；保存到计划草稿的 custom_fields.prompt_script。
+            脚本按上面的营销目标自动整理，可直接修改；修改后会保存到当前计划。
           </p>
         </section>
       </div>
@@ -2293,7 +2292,7 @@ const saveStateLabel = computed(() => {
         />
 
         <div v-else-if="weekDays.length === 0" class="muted small">
-          计划的营销周期未设置（period_start / plan_period 都没有可用日期），无法按天排布日历。
+          计划的营销周期还没设置，无法按天排布日历。
           可在「营销周期」里补一个天数后保存。
         </div>
 
@@ -2323,7 +2322,7 @@ const saveStateLabel = computed(() => {
             >
               {{ item.title ?? '未命名内容' }}
               <small>{{ contentTypeLabel(item.content_type) }} · {{ itemStatusLabel(item.status) }}</small>
-              <small :title="'平台取计划级偏好（内容项没有平台字段）'">{{ planPlatformsLabel }}</small>
+              <small :title="'平台跟随计划里选择的平台偏好'">{{ planPlatformsLabel }}</small>
             </div>
             <button v-if="slot.no === 6" type="button" class="link" @click="openAddDialog(slot.date ?? undefined)">
               + 添加
@@ -2438,7 +2437,7 @@ const saveStateLabel = computed(() => {
         <p v-if="exportDisabledReason" class="field-note">{{ exportDisabledReason }}</p>
         <p v-else class="field-note">
           导出由服务端生成文件：提交后先显示「已受理」，任务跑完才出现下载按钮。
-          批量导出与单个导出走同一个接口，一次导出一个格式。
+          批量导出与单个导出方式一致，一次导出一个格式。
         </p>
       </section>
     </template>

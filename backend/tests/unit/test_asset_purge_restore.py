@@ -23,6 +23,8 @@ MySQL）与 ``current_scope`` / ``idempotency_key``（与本缺陷无关的框�
 | ``restore`` 的 SQL 换回 ``soft_delete`` 那条 | ``test_restore_clears_deleted_at_and_bumps_revision`` |
 | 删掉 ``mark_objects_for_cleanup`` 的调用 | ``test_purge_on_soft_deleted_asset_is_not_404`` |
 | 删掉 ``count_live_duplicates_on_restore`` 的 409 | ``test_restore_refuses_when_same_content_exists`` |
+| 删掉 ``restore`` 里 ``status='deleting'`` 的 409 | ``test_purged_asset_cannot_be_restored`` |
+| ``mark_objects_for_cleanup`` 不把主档置 ``deleting`` | ``test_marks_cleanup_and_soft_deletes_first`` 等 |
 """
 
 from __future__ import annotations
@@ -248,10 +250,12 @@ class TestPurgeOnLiveAsset:
         view = _delete(seeded["asset_id"], mode="purge", expected_revision=1)
 
         row = _row(env.db, seeded["asset_id"])
-        # 先软删：回收站里能看见它（否则「彻底删除」把素材变成幽灵行）
+        # 先软删：deleted_at 必须有值（没有它，GC 前的行会变成幽灵行）
         assert row["deleted_at"] is not None
-        assert row["status"] == "deleted"
-        assert int(row["revision"]) == 2
+        # 主档被标成清理意图态（= 回收站视图据此隐藏它、恢复被挡）
+        assert row["status"] == "deleting"
+        # 软删 +1、标清理意图 +1（两次真写库，各推一格 revision）
+        assert int(row["revision"]) == 3
         # 且真的产生了可观察的清理标记
         assert _object_status(env.db, seeded["object_id"]) == "deleting"
         assert view.status == "cleanup_requested"
@@ -301,8 +305,10 @@ class TestPurgeOnSoftDeletedAsset:
 
         row = _row(env.db, seeded["asset_id"])
         assert row["deleted_at"] is not None  # 仍是软删状态
-        # 已软删 → 不再走 soft_delete，revision 不被无意义地推进
-        assert int(row["revision"]) == 2
+        # 已软删 → 不再走 soft_delete（deleted_at 不动），但「标清理意图」
+        # 本身是一次真写库，会把 status 置成 deleting 并 +1 revision
+        assert int(row["revision"]) == 3
+        assert row["status"] == "deleting"
         # 清理意图真的落了：对象清单变成 deleting
         assert _object_status(env.db, seeded["object_id"]) == "deleting"
         assert view.status == "cleanup_requested"
@@ -463,6 +469,34 @@ class TestRestoreOnLiveAsset:
         # 静默成功会把在用素材的 status 从 pending 改成 ready、revision 推一格
         assert row["status"] == "pending"
         assert int(row["revision"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# 5.5 已标记清理的素材不可恢复
+# ---------------------------------------------------------------------------
+
+
+class TestRestoreAfterPurge:
+    def test_purged_asset_cannot_be_restored(self, env: _Env) -> None:
+        """``status='deleting'`` 的行恢复要 409。
+
+        ``restore`` 的 SQL 只判 ``deleted_at IS NOT NULL``（`deleting` 的行
+        仍满足），所以不挡就会把一条**对象清单已进 GC 队列**的素材恢复成
+        ``ready``——用户拿到的是一张指向空对象的裂图。
+        """
+        seeded = _run(_seed_asset(env.db))
+        _delete(seeded["asset_id"], mode="purge", expected_revision=1)
+        revision = _run(_current_revision(env.db, seeded["asset_id"]))
+
+        with pytest.raises(ConflictError) as excinfo:
+            _delete(seeded["asset_id"], mode="restore", expected_revision=revision)
+
+        assert "无法恢复" in str(excinfo.value.message)
+        row = _row(env.db, seeded["asset_id"])
+        assert row["deleted_at"] is not None
+        assert row["status"] == "deleting"
+        # 被拒时对象也不能被「撤回」成 active（清理意图已发出）
+        assert _object_status(env.db, seeded["object_id"]) == "deleting"
 
 
 # ---------------------------------------------------------------------------

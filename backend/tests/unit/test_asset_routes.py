@@ -218,6 +218,9 @@ class TestRoutesRegistered:
             (("POST",), "/api/v1/asset/assets/{asset_id}/versions"),
             (("POST",), "/api/v1/asset/assets/{asset_id}/deletion-requests"),
             (("GET",), "/api/v1/asset/recycle-bin"),
+            # 清空回收站（批量 purge）：AS-14 的批量命令接口，
+            # 原型 `renderRecycleModalHTML` 的 data-action="emptyRecycle"
+            (("POST",), "/api/v1/asset/recycle-bin/clear-requests"),
             # AS-15 / AS-16（原 /ai 绝对路径）
             (("POST",), "/api/v1/ai/search"),
             (("POST",), "/api/v1/ai/assets/ingest"),
@@ -274,8 +277,10 @@ class TestRoutesRegistered:
 
         多出来的路径意味着有人加了「顺手优化」的接口——
         契约冻结的项目里，多一个接口就多一份要维护的授权判断。
+        本仓唯一的例外是清空回收站（批量 purge，见上方 expected 里的说明）：
+        它由原型 `emptyRecycle` 按钮驱动，且复用 `AS-13` purge 的落地方式。
         """
-        expected_count = 61
+        expected_count = 62
         assert len(_routes()) == expected_count, [
             r.path for r in _routes()
         ]

@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -104,6 +105,24 @@ def _ancestors_of(node_id: str) -> list[tuple[str, int]]:
 
 def _seed_tree(db: SqliteDB) -> None:
     now = datetime.now(UTC)
+    # 层级容器是 `AS-04` 建库时同事务建的（providers.create_library / provisioning），
+    # 这里补上同一行，否则读接口只会看到「还没有树」而返回空页。
+    db.seed(
+        "asset_business_hierarchy",
+        tenant_id=TENANT,
+        workspace_id=WS,
+        library_id=LIB,
+        hierarchy_id="hir_ac",
+        active_schema_id=None,
+        tree_revision=1,
+        authz_revision=1,
+        status="active",
+        max_depth=8,
+        max_nodes=10000,
+        created_at=now,
+        updated_at=now,
+        revision=1,
+    )
     for node_id, parent, node_type in TREE:
         db.seed(
             "asset_business_node",
@@ -287,6 +306,41 @@ class TestSubtreeSemantics:
         )
         assert _list_counts()[PROJ_A] == 3
         assert _detail_count(PROJ_A) == 3
+
+
+class TestMissingContainer:
+    """库还没建树（或库已被删、会话仍带着旧 workspace）时列表不能 500。
+
+    现象：``GET /api/v1/asset/business-nodes`` 在空库 + 旧 session 里
+    ``IntegrityError``（`asset_business_hierarchy` → `asset_library` 外键）。
+    修法：读接口只用只读 ``get``，容器缺失就是「这库还没有树」→ 空页。
+    """
+
+    def test_no_container_returns_empty_page(self, db: SqliteDB) -> None:
+        db.conn.execute('DELETE FROM "asset_business_hierarchy"')
+        page = asyncio.run(
+            hierarchy_route.list_business_nodes(
+                _request(), library_id=LIB, parent_node_id=None, cursor=None, limit=50
+            )
+        )
+        assert page.items == []
+        assert page.next_cursor is None
+
+    def test_no_container_writes_nothing(self, db: SqliteDB) -> None:
+        """读接口不得为了拿 ``tree_revision`` 偷偷建容器（那正是 500 的成因）。"""
+        db.conn.execute('DELETE FROM "asset_business_hierarchy"')
+        asyncio.run(
+            hierarchy_route.list_business_nodes(
+                _request(), library_id=LIB, parent_node_id=None, cursor=None, limit=50
+            )
+        )
+        assert db.count("asset_business_hierarchy", tenant_id=TENANT, library_id=LIB) == 0
+
+    def test_list_read_only_uses_get(self) -> None:
+        """源码守卫：列表走 ``hierarchy.get``，不准再用 ``get_or_create``。"""
+        src = inspect.getsource(hierarchy_route.list_business_nodes)
+        assert "hierarchy.get(" in src
+        assert "hierarchy.get_or_create(" not in src
 
 
 class TestSameSourceOfTruth:

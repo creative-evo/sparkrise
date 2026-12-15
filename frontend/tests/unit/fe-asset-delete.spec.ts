@@ -26,7 +26,7 @@ import { VueQueryPlugin } from '@tanstack/vue-query'
 import { queryClient } from '@/app/providers/query'
 import { useSessionStore } from '@/app/providers/session'
 import { ApiError } from '@/shared/api/errors'
-import type { AssetView, Page } from '@/shared/api/types'
+import type { AssetView, AvatarView, Page } from '@/shared/api/types'
 
 vi.mock('@/app/providers/http', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), request: vi.fn(), delete: vi.fn() },
@@ -86,11 +86,33 @@ function makeAsset(overrides: Partial<AssetView> = {}): AssetView {
   }
 }
 
+function makeAvatar(overrides: Partial<AvatarView> = {}): AvatarView {
+  return {
+    avatar_id: 'avt-1',
+    library_id: 'lib-1',
+    business_node_id: 'node-proj',
+    avatar_name: '口播小美',
+    params: { avatar_short: '美', voice: '自然女声', speed: '1.0x', template: '品牌种草 / 产品测评' },
+    params_schema_version: 'v1',
+    params_hash: 'h'.repeat(64),
+    auth_expire: '2028-01-01T02:00:00Z',
+    channels: ['抖音'],
+    copyright: null,
+    status: 'active',
+    rights_status: 'cleared',
+    license_evidence_object_id: null,
+    revision: 5,
+    created_at: '2026-12-10T00:00:00Z',
+    updated_at: '2026-12-10T00:00:00Z',
+    ...overrides,
+  }
+}
+
 const getMock = api.get as unknown as Mock
 const postMock = api.post as unknown as Mock
 const patchMock = api.patch as unknown as Mock
 
-function primeApi(options: { assets: AssetView[]; recycle: AssetView[] }): void {
+function primeApi(options: { assets: AssetView[]; recycle: AssetView[]; avatars?: AvatarView[] }): void {
   getMock.mockImplementation(async (path: string) => {
     if (path === '/api/v1/asset/assets') {
       return { items: options.assets, next_cursor: null } satisfies Page<AssetView>
@@ -100,6 +122,9 @@ function primeApi(options: { assets: AssetView[]; recycle: AssetView[] }): void 
     }
     if (path === '/api/v1/asset/categories') {
       return { items: [], next_cursor: null }
+    }
+    if (path === '/api/v1/asset/avatars') {
+      return { items: options.avatars ?? [], next_cursor: null }
     }
     if (path === '/api/v1/asset/business-nodes') {
       // 恢复（AS-13）必须挂到一个 project 节点上：这条链路自 `BUG-002` 之后
@@ -249,6 +274,47 @@ describe('彻底删除（purge）', () => {
 
     wrapper.unmount()
   })
+
+  it('彻底删除后那条从回收站消失（refetch 拿到空列表 → 弹窗空态）', async () => {
+    // 后端已定稿：purge 会把素材主档标成 `deleting`，AS-14 回收站查询不再列出它
+    const recycle: AssetView[] = [makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })]
+    primeApi({ assets: [], recycle })
+    postMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/asset/assets/asset-9/deletion-requests') {
+        recycle.length = 0
+        // `AS-13` 真实响应 `AssetDeletedView`：四字段，purge → `status: 'cleanup_requested'`
+        return {
+          asset_id: 'asset-9',
+          status: 'cleanup_requested',
+          accepted: true,
+          note: '已标记彻底删除；对象清理由运维 GC 按保留期执行',
+        }
+      }
+      throw new Error(`unexpected POST ${path}`)
+    })
+    const wrapper = await mountAssetsPage()
+
+    await findRecycleButton(wrapper).trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect(findButton(wrapper, '彻底删除').exists()).toBe(true)
+
+    await findButton(wrapper, '彻底删除').trigger('click')
+    await flushPromises()
+    await findButton(wrapper, '确认彻底删除').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    // 已标清理的那条不再出现在回收站里，弹窗回到空态
+    expect(wrapper.text()).toContain('回收站为空')
+    expect(
+      wrapper.findAll('button').filter((node) => node.text().trim() === '彻底删除').length,
+    ).toBe(0)
+    // 提示如实说明已提交彻底删除（不谎称「立刻物理删除」）
+    expect(wrapper.text()).toContain('已提交彻底删除')
+
+    wrapper.unmount()
+  })
 })
 
 describe('从回收站恢复（restore）', () => {
@@ -385,6 +451,329 @@ describe('项目标签可写（AS-10 PATCH）', () => {
     expect(body.project_tags).toEqual(['双十一', '新品'])
     expect(options.headers['If-Match']).toBe('7')
 
+    wrapper.unmount()
+  })
+})
+
+/**
+ * 回收站是**弹窗**（原型 `renderRecycleModalHTML`，`SparkRise(2).html:1439-1446`）。
+ *
+ * 此前是页内落到底部的一个 `section`，用户说「原型里点回收站是弹出来的」——
+ * 页面底部多出一整块内嵌区块，与原型行为不一致。
+ */
+describe('回收站以弹窗形式打开（AS-14）', () => {
+  it('点「回收站 (n)」之前不渲染，点了才出现弹窗', async () => {
+    const deleted = makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })
+    primeApi({ assets: [], recycle: [deleted] })
+    const wrapper = await mountAssetsPage()
+
+    // 未打开：页面上没有回收站列表（不是内嵌 section 了）
+    expect(wrapper.find('.recycle-list').exists()).toBe(false)
+
+    await findRecycleButton(wrapper).trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const dialog = wrapper.find('dialog')
+    expect(dialog.exists(), '回收站应以弹窗打开').toBe(true)
+    expect(dialog.text()).toContain('素材回收站（保留 30 天）')
+    expect(dialog.text()).toContain('误删素材可一键恢复至原项目，超过 30 天自动清理。')
+    expect(wrapper.find('.recycle-list').exists()).toBe(true)
+    // 关闭按钮在弹窗底部（原型同款「关闭」）
+    expect(dialog.text()).toContain('关闭')
+
+    wrapper.unmount()
+  })
+
+  it('回收站为空时说清「暂存 30 天」，不留白', async () => {
+    primeApi({ assets: [], recycle: [] })
+    const wrapper = await mountAssetsPage()
+
+    await findRecycleButton(wrapper).trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const dialog = wrapper.find('dialog')
+    expect(dialog.text()).toContain('回收站为空')
+    expect(dialog.text()).toContain('删除的素材会在这里暂存 30 天')
+    expect(wrapper.find('.recycle-list').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+})
+
+/**
+ * 「+ 新建数字人」必须是能点的（原型 `data-action="addDigital"` →
+ * `renderDigitalModalHTML`）。此前按钮 `disabled`，用户点了没反应。
+ */
+describe('新建数字人（AS-19 POST /avatars）', () => {
+  it('点开后弹窗有名称/到期时间，保存发出契约字段', async () => {
+    primeApi({ assets: [], recycle: [] })
+    postMock.mockResolvedValue({ avatar_id: 'avt-1', avatar_name: '小美' })
+    const wrapper = await mountAssetsPage()
+
+    const openButton = wrapper.find('[data-testid="avatar-open-create"]')
+    expect(openButton.exists()).toBe(true)
+    expect(openButton.attributes('disabled')).toBeUndefined()
+    await openButton.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.find('dialog')
+    expect(dialog.text()).toContain('新建品牌数字人')
+    // 原型的五组字段都在
+    expect(wrapper.find('#dg-name').exists()).toBe(true)
+    expect(wrapper.find('#dg-voice').exists()).toBe(true)
+    expect(wrapper.find('#dg-speed').exists()).toBe(true)
+    expect(wrapper.find('#dg-template').exists()).toBe(true)
+    expect(wrapper.find('#dg-expire').exists()).toBe(true)
+
+    await wrapper.find('#dg-name').setValue('口播小美')
+    await wrapper.find('#dg-voice').setValue('沉稳男声')
+    await wrapper.find('#dg-speed').setValue('1.1x')
+    await wrapper.find('#dg-expire').setValue('2028-01-01T10:00')
+    await flushPromises()
+
+    await findButton(wrapper, '保存数字人').trigger('click')
+    await flushPromises()
+
+    expect(postMock).toHaveBeenCalledTimes(1)
+    const [path, body, options] = postMock.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+      { query: Record<string, unknown>; idempotencyKey: unknown },
+    ]
+    expect(path).toBe('/api/v1/asset/avatars')
+    expect(options.query.library_id).toBe('lib-1')
+    expect(body.business_node_id).toBe('node-proj')
+    expect(body.avatar_name).toBe('口播小美')
+    expect(body.params).toMatchObject({ voice: '沉稳男声', speed: '1.1x' })
+    // auth_expire 必填且必须带时区（后端拒 naive 时间）
+    expect(String(body.auth_expire).endsWith('Z')).toBe(true)
+    expect(typeof body.command_id).toBe('string')
+
+    wrapper.unmount()
+  })
+
+  it('没填到期时间就不发请求：说清原因（不能静默失败）', async () => {
+    primeApi({ assets: [], recycle: [] })
+    const wrapper = await mountAssetsPage()
+
+    await wrapper.find('[data-testid="avatar-open-create"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('#dg-name').setValue('口播小美')
+    await findButton(wrapper, '保存数字人').trigger('click')
+    await flushPromises()
+
+    expect(postMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('必须填写肖像授权到期时间')
+    wrapper.unmount()
+  })
+})
+
+/**
+ * 清空回收站（原型 `emptyRecycle`，`SparkRise(2).html:1439-1446 / 1967`）。
+ *
+ * 一次清空是不可逆动作：必须先二次确认；结果（清了几条、跳过几条）如实显示，
+ * 失败时给出服务端原因，不能静默。
+ */
+describe('清空回收站（POST /recycle-bin/clear-requests）', () => {
+  async function openRecycle(wrapper: ReturnType<typeof mount>) {
+    await findRecycleButton(wrapper).trigger('click')
+    await flushPromises()
+    await flushPromises()
+  }
+
+  it('非空时出现按钮：点→就地确认→发 confirm=true + command_id，结果显示 processed 且列表清空', async () => {
+    // 后端已定稿：清空后 `GET /recycle-bin` 不再返回已标清理的行（AS-14 排除
+    // `status='deleting'`），所以这里用可变数组模拟「清空后列表真的空了」
+    const recycle: AssetView[] = [makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })]
+    primeApi({ assets: [], recycle })
+    postMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/asset/recycle-bin/clear-requests') {
+        recycle.length = 0
+        // `RecycleClearedView` 真实响应：`status` 恒为 `'cleared'`（不是 'completed'）
+        return { status: 'cleared', processed: 1, skipped: [], cleanup_objects: 2, note: '已清空回收站' }
+      }
+      throw new Error(`unexpected POST ${path}`)
+    })
+    const wrapper = await mountAssetsPage()
+    await openRecycle(wrapper)
+
+    const clearButton = findButton(wrapper, '清空回收站')
+    await clearButton.trigger('click')
+    await flushPromises()
+    // 二次确认：还没发请求，且说清「无法恢复」
+    expect(postMock).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('彻底删除，无法恢复')
+
+    const beforeRefetch = getMock.mock.calls.length
+    await findButton(wrapper, '确认清空回收站').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(postMock).toHaveBeenCalledTimes(1)
+    const [path, body, options] = postMock.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+      { query: Record<string, unknown>; idempotencyKey: unknown },
+    ]
+    expect(path).toBe('/api/v1/asset/recycle-bin/clear-requests')
+    expect(body.confirm).toBe(true)
+    expect(typeof body.command_id).toBe('string')
+    expect(options.idempotencyKey).toBe(body.command_id)
+    expect(options.query.library_id).toBe('lib-1')
+
+    // 结果如实显示：processed 的条数 + 服务端 note
+    expect(wrapper.text()).toContain('已清空 1 条')
+    expect(wrapper.text()).toContain('已清空回收站')
+
+    // 清空后要刷新回收站 / 主列表 / 统计目录
+    const refetched = getMock.mock.calls.slice(beforeRefetch).map((call) => call[0] as string)
+    expect(refetched).toContain('/api/v1/asset/recycle-bin')
+    expect(refetched).toContain('/api/v1/asset/assets')
+
+    // 刷新后回收站真的空了：弹窗回到空态，底部「清空回收站」按钮不再出现
+    expect(wrapper.text()).toContain('回收站为空')
+    expect(
+      wrapper.findAll('button').filter((node) => node.text().trim() === '清空回收站').length,
+      '回收站空了就不该再显示「清空回收站」',
+    ).toBe(0)
+
+    wrapper.unmount()
+  })
+
+  it('被活跃引用跳过时说明跳过数量，不只报成功', async () => {
+    const kept = makeAsset({ asset_id: 'asset-10', status: 'deleted', revision: 3 })
+    primeApi({ assets: [], recycle: [kept] })
+    postMock.mockResolvedValue({
+      status: 'cleared',
+      processed: 1,
+      // 后端只给稳定字符串 reason='active_reference'，条数取数组长度
+      skipped: [{ asset_id: 'asset-10', reason: 'active_reference' }],
+      cleanup_objects: 1,
+      note: '',
+    })
+    const wrapper = await mountAssetsPage()
+    await openRecycle(wrapper)
+
+    await findButton(wrapper, '清空回收站').trigger('click')
+    await flushPromises()
+    await findButton(wrapper, '确认清空回收站').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('已清空 1 条')
+    expect(wrapper.text()).toContain('1 条因仍被活跃引用被跳过')
+    wrapper.unmount()
+  })
+
+  it('失败时显示服务端 message 与人话原因，不静默', async () => {
+    const deleted = makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })
+    primeApi({ assets: [], recycle: [deleted] })
+    postMock.mockRejectedValue(
+      new ApiError({
+        kind: 'http',
+        httpStatus: 409,
+        code: 'E0005',
+        message: '回收站里仍有素材被活跃引用，本次未清空',
+        traceId: 'trace-clear',
+      }),
+    )
+    const wrapper = await mountAssetsPage()
+    await openRecycle(wrapper)
+
+    await findButton(wrapper, '清空回收站').trigger('click')
+    await flushPromises()
+    await findButton(wrapper, '确认清空回收站').trigger('click')
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('回收站里仍有素材被活跃引用，本次未清空')
+    // 人话原因来自 errorCodeLabel('E0005')，追踪编号便于排查
+    expect(text).toContain('当前状态不允许这个操作')
+    expect(text).toContain('trace-clear')
+    wrapper.unmount()
+  })
+
+  it('回收站为空时不显示「清空回收站」按钮', async () => {
+    primeApi({ assets: [], recycle: [] })
+    const wrapper = await mountAssetsPage()
+    await openRecycle(wrapper)
+
+    expect(wrapper.text()).toContain('回收站为空')
+    const clearButtons = wrapper.findAll('button').filter((node) => node.text().trim() === '清空回收站')
+    expect(clearButtons.length).toBe(0)
+    wrapper.unmount()
+  })
+})
+
+/**
+ * 卡片「配置」不再是禁用占位（原型 `data-action="editDigital"` →
+ * `renderDigitalModalHTML(aid)`）：复用新建弹窗做「新建 / 配置」双模式，
+ * 保存走 `PATCH /avatars`（`If-Match` 必带，CAS 冲突由后端 409 兜底）。
+ */
+describe('配置数字人（AS-19 PATCH /avatars）', () => {
+  it('点「配置」→ 预填当前值 → 保存发 PATCH：params 合并保留旧键，If-Match 用当前 revision', async () => {
+    const avatar = makeAvatar({
+      params: {
+        avatar_short: '美',
+        // 不在默认下拉里的旧值：必须原样保留并显示，不能悄悄改成默认音色
+        voice: '温柔男声',
+        speed: '1.2x',
+        template: '品牌种草 / 产品测评',
+        custom_key: '原样保留',
+      },
+    })
+    primeApi({ assets: [], recycle: [], avatars: [avatar] })
+    patchMock.mockResolvedValue({ ...avatar, revision: 6, avatar_name: '口播小美 2' })
+    const wrapper = await mountAssetsPage()
+
+    // 卡片上显示音色 / 语速 / 模板（原型同款）
+    expect(wrapper.text()).toContain('音色：温柔男声 · 语速：1.2x')
+
+    const configButton = wrapper.findAll('button').filter((node) => node.text().trim() === '配置')[0]
+    expect(configButton, '每张数字人卡片要有「配置」按钮').toBeTruthy()
+    expect(configButton!.attributes('disabled')).toBeUndefined()
+    await configButton!.trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.find('dialog')
+    expect(dialog.text()).toContain('配置数字人 · 口播小美')
+    // 预填：名称 / 音色（旧值也在下拉里）/ 语速 / 到期时间
+    expect((wrapper.find('#dg-name').element as HTMLInputElement).value).toBe('口播小美')
+    expect((wrapper.find('#dg-voice').element as HTMLSelectElement).value).toBe('温柔男声')
+    expect((wrapper.find('#dg-speed').element as HTMLSelectElement).value).toBe('1.2x')
+    expect((wrapper.find('#dg-expire').element as HTMLInputElement).value).not.toBe('')
+
+    await wrapper.find('#dg-name').setValue('口播小美 2')
+    await wrapper.find('#dg-voice').setValue('沉稳男声')
+    await flushPromises()
+
+    await findButton(wrapper, '保存数字人').trigger('click')
+    await flushPromises()
+
+    expect(postMock).not.toHaveBeenCalled()
+    expect(patchMock).toHaveBeenCalledTimes(1)
+    const [path, body, options] = patchMock.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+      { headers: Record<string, string> },
+    ]
+    expect(path).toBe('/api/v1/asset/avatars')
+    expect(body.avatar_id).toBe('avt-1')
+    expect(body.avatar_name).toBe('口播小美 2')
+    // params 是「合并后覆盖」：本页不认识的旧键不能被丢掉
+    expect(body.params).toMatchObject({
+      avatar_short: '美',
+      voice: '沉稳男声',
+      speed: '1.2x',
+      template: '品牌种草 / 产品测评',
+      custom_key: '原样保留',
+    })
+    expect(String(body.auth_expire).endsWith('Z')).toBe(true)
+    expect(options.headers['If-Match']).toBe('5')
+
+    // 成功后关闭弹窗并给出提示
+    expect(wrapper.text()).toContain('已更新数字人「口播小美 2」配置')
     wrapper.unmount()
   })
 })

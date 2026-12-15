@@ -102,7 +102,7 @@ afterEach(() => {
 })
 
 describe('品牌页：空态与游标分页', () => {
-  it('items 为空时显示引导动作，不留空白', async () => {
+  it('items 为空时只做说明，不放重复按钮', async () => {
     vi.stubGlobal('fetch', async (url: string) => {
       urls.push(url)
       return jsonResponse(200, { items: [], next_cursor: null })
@@ -112,9 +112,12 @@ describe('品牌页：空态与游标分页', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('这个库还没有品牌档案')
-    // 空态必须能直接走到下一步
-    expect(wrapper.text()).toContain('选择品牌节点并填档案')
-    expect(wrapper.text()).toContain('去业务树建品牌节点')
+    expect(wrapper.text()).toContain('管理多个品牌与各品牌下的项目素材库，点击项目进入素材库管理。')
+    // 空态不再放按钮：新建入口在页头（原型 pageHead），空库也没有可挂档案的候选节点
+    expect(wrapper.text()).not.toContain('选择品牌节点并填档案')
+    expect(wrapper.text()).not.toContain('去业务树建品牌节点')
+    // 页头那个「+ 新建品牌」必须还在（唯一的生入口，去掉了就真的无路可走）
+    expect(wrapper.find('.page-head').text()).toContain('+ 新建品牌')
     wrapper.unmount()
   })
 

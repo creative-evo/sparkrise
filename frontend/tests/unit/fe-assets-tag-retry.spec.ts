@@ -547,3 +547,31 @@ describe('解析重试', () => {
     wrapper.unmount()
   })
 })
+
+/**
+ * 原型 `SparkRise(2).html:1376` 的「解析任务列表」只有标题 + 副题 + 行内按钮，
+ * **没有**面向开发者的实现说明。这两段（重试机制说明、「统计与表格基于…」）
+ * 是本地自造文案，用户明确要求按原型去掉。
+ */
+describe('解析任务列表不摆开发者实现说明（原型无此文案）', () => {
+  it('没有「重试 = 重放 AS-16…」与「统计与表格基于…」两段', async () => {
+    primeApi({ assets: [makeAsset({ status: 'failed', error_code: 'E3001' })] })
+    const { wrapper } = await mountAssetsPage()
+    const text = wrapper.text()
+
+    expect(text).not.toContain('重放 AS-16 入库接单')
+    expect(text).not.toContain('统计与表格基于')
+    expect(wrapper.find('[data-testid="retry-mechanism"]').exists()).toBe(false)
+    // 重试按钮的 title 同样是给用户看的话：不露 AS-16 / object_key / sha256 / 幂等
+    const titles = wrapper.findAll('[title]').map((node) => node.attributes('title') ?? '')
+    expect(titles.some((title) => title.includes('重新解析'))).toBe(true)
+    for (const title of titles) {
+      expect(title).not.toMatch(/AS-16|object_key|sha256|幂等|阶段缓存/)
+    }
+    // 原型有的仍在：标题 + 三态副题 + 重试按钮
+    expect(text).toContain('解析任务列表')
+    expect(text).toContain('解析成功后自动写入 RAG 向量库')
+    expect(text).toContain('重试全部失败 (1)')
+    wrapper.unmount()
+  })
+})

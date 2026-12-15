@@ -1302,22 +1302,12 @@ watch(brands, (items) => {
         @retry="brandsQuery.refetch()"
       />
 
-      <!-- 空态：原型同款引导，不留白 -->
+      <!-- 空态：只说清「这里还没有档案」，不放按钮——新建入口在页头（原型 pageHead
+           `SparkRise(2).html:1154-1156` 的「+ 新建品牌」是唯一入口），文案即原型副题 -->
       <div v-else-if="brands.length === 0" class="bm-empty-state">
         <p><b>这个库还没有品牌档案</b></p>
-        <p class="muted">
-          品牌是业务树里的节点，档案只描述「怎么说这个品牌」。可以直接新建一个品牌，
-          也可以把档案挂到业务树里已有的 brand 节点上。
-        </p>
-        <div class="row">
-          <Button
-            variant="primary"
-            :disabled="writeBlocked"
-            :disabled-reason="writeBlocked ? WRITE_BLOCKED_REASON : undefined"
-            @click="openCreateDialog()"
-          >
-            + 新建品牌
-          </Button>
+        <p class="muted">管理多个品牌与各品牌下的项目素材库，点击项目进入素材库管理。</p>
+        <div v-if="candidates.length > 0" class="row">
           <Button
             :disabled="writeBlocked"
             :disabled-reason="writeBlocked ? WRITE_BLOCKED_REASON : undefined"
@@ -1325,7 +1315,6 @@ watch(brands, (items) => {
           >
             选择品牌节点并填档案
           </Button>
-          <Button @click="router.push('/assets')">去业务树建品牌节点</Button>
         </div>
       </div>
 

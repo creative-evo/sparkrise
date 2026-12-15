@@ -1263,6 +1263,7 @@ class AssetRepository:
         category_id: str | None = None,
         business_node_ids: list[str] | None = None,
         deleted_only: bool = False,
+        exclude_cleaning: bool = False,
     ) -> tuple[list[Asset], str | None]:
         """列某库素材（`AS-11` / `AS-14`），**过滤在 SQL 里做**，带 keyset 游标。
 
@@ -1287,6 +1288,14 @@ class AssetRepository:
         ``IS NULL``（有效素材）——两者共用一段 SQL，避免两份几乎一样的
         语句各自漂移出「一个有过滤、一个没有」的毛病。
 
+        ``exclude_cleaning`` 再排掉 ``status='deleting'`` 的行（已下清理指令、
+        对象清单已进 GC 队列，不可恢复）。**默认 False**：回收站视图
+        （`AS-14`）与清空回收站的翻页传 True，其它调用方不受影响——
+        这个参数表达的是「回收站要不要列已清理的行」，不是通用状态过滤。
+        清空回收站的翻页也传 True，好处是重放（游标重试/用户点两次）时
+        已处理的素材不再被算进 ``processed``，翻页读集也不会被自己刚改的
+        状态扰动。
+
         ## 游标
 
         ``"<created_at ISO>|<asset_id>"`` 是**不透明游标，前端不得解析或构造，
@@ -1299,10 +1308,16 @@ class AssetRepository:
             "library_id = :lib",
             "deleted_at IS NOT NULL" if deleted_only else "deleted_at IS NULL",
         ]
+        if exclude_cleaning:
+            filters.append("status <> :cleaning")
+            params_extra: dict[str, object] = {"cleaning": AssetStatus.DELETING.value}
+        else:
+            params_extra = {}
         params: dict[str, object] = {
             "t": tenant_id,
             "lib": library_id,
             "lim": limit + 1,
+            **params_extra,
         }
         if asset_type is not None:
             filters.append("asset_type = :atype")
@@ -1556,6 +1571,21 @@ class AssetRepository:
         只动 ``status <> 'deleted'`` 的行：已经是 ``deleted`` 的对象
         是上一次清理的产物，回退成 ``deleting`` 会让 GC 重复删同一个 key。
 
+        ## 同一条命令里把素材主档置成 ``status='deleting'``
+
+        对象清单标了 ``deleting`` 之后，这一行素材已经**不可恢复**（对象可能
+        已被 GC 删掉），但 ``deleted_at`` 仍然是软删时刻的值（`AS-14` / 恢复
+        全靠它），只靠对象清单状态的话，回收站列表还会把它列出来当可恢复项
+        ——用户点了「清空回收站 / 彻底删除」，刷新列表它还在，看起来没生效。
+        所以主档也标成 ``AssetStatus.DELETING``：``list_by_library_filtered_page``
+        在 ``deleted_only`` 时不列它（见 ``exclude_cleaning``），恢复也被挡住
+        （见 ``request_asset_deletion``）。
+
+        ``WHERE ... deleted_at IS NOT NULL``：只有**已软删**的行才允许被打成
+        ``deleting``。``purge`` 对未软删素材会先 ``soft_delete`` 再调这里，
+        所以正常路径都满足；这道条件是防「有人对在用素材调它」把一条正常
+        素材变成不可见的幽灵行。
+
         返回**实际被标记的对象数**——0 与 N 都要如实告诉调用方
         （素材可能只有主档、还没有任何版本）。
         """
@@ -1574,6 +1604,23 @@ class AssetRepository:
                 """
             ),
             {"t": tenant_id, "aid": asset_id, "now": to_db_naive(now)},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE asset_asset
+                   SET status = :deleting, updated_at = :now,
+                       revision = revision + 1
+                 WHERE tenant_id = :t AND asset_id = :aid
+                   AND deleted_at IS NOT NULL
+                """
+            ),
+            {
+                "t": tenant_id,
+                "aid": asset_id,
+                "deleting": AssetStatus.DELETING.value,
+                "now": to_db_naive(now),
+            },
         )
         return result.rowcount or 0
 

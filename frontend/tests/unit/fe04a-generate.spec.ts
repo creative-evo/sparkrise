@@ -156,6 +156,24 @@ function assetFixture(assetId: string, assetType: string) {
   }
 }
 
+const SCRIPT_REVISION = {
+  script_revision_id: 'scr-2',
+  content_id: 'cnt-1',
+  version_no: 2,
+  title: '双十一预热 · 口播',
+  script: '每天早上，都像赶一场接力。换一杯轻一点的。',
+  storyboard: null,
+  bgm_suggestion: null,
+  cover_suggestion: null,
+  input_hash: null,
+  content_hash: 'b'.repeat(64),
+  source_service: null,
+  source_version_id: null,
+  status: 'confirmed',
+  confirmed_by: null,
+  confirmed_at: null,
+}
+
 function primeReads(): void {
   getMock.mockImplementation(async (path: string) => {
     if (path === '/api/v1/plan/plans') {
@@ -164,6 +182,9 @@ function primeReads(): void {
     }
     if (path === '/api/v1/plan/content-items/cnt-1') {
       return CONTENT
+    }
+    if (path === '/api/v1/plan/script-revisions/scr-2') {
+      return SCRIPT_REVISION
     }
     if (path === '/api/v1/plan/content-items') {
       return { items: [CONTENT], next_cursor: null }
@@ -633,6 +654,70 @@ describe('报价 → 确认 → 幂等提交', () => {
     expect(wrapper.text()).toContain('进度来自服务端')
     expect(wrapper.text()).toContain('30%')
     expect(wrapper.text()).toContain('/svc/status/run-42')
+    wrapper.unmount()
+  })
+})
+
+/**
+ * 配套文案区（原型 `renderCopySection`，`SparkRise(2).html:1471-1474`）。
+ *
+ * 原型这里是演示数组 `state.scriptCopy`；本页取**选定条目的已确认脚本修订**
+ * （`PL-07` 只读），没有修订就如实说没有，不摆写死的多平台标题。
+ */
+describe('配套文案：取自已确认脚本修订', () => {
+  it('渲染标题 + 口播文案，并标出脚本版本', async () => {
+    const wrapper = await mountPage()
+
+    const section = wrapper.find('[data-testid="gen-copy-section"]')
+    expect(section.exists()).toBe(true)
+    expect(section.text()).toContain('配套文案')
+    // 副题对齐原型 `renderCopySection`（`SparkRise(2).html:1473`）
+    expect(section.text()).toContain('与成片匹配的多平台标题 / 简介')
+    expect(section.text()).toContain('双十一预热 · 口播')
+    expect(section.text()).toContain('每天早上，都像赶一场接力')
+    expect(section.text()).toContain('脚本版本 v2')
+    wrapper.unmount()
+  })
+
+  it('没有已确认脚本修订时不编文案，说清下一步', async () => {
+    getMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/plan/plans') {
+        return { items: [PLAN], next_cursor: null }
+      }
+      if (path === '/api/v1/plan/content-items/cnt-1') {
+        return { ...CONTENT, current_script_revision_id: null, confirmed_script_revision_id: null }
+      }
+      if (path === '/api/v1/plan/content-items') {
+        return {
+          items: [{ ...CONTENT, current_script_revision_id: null, confirmed_script_revision_id: null }],
+          next_cursor: null,
+        }
+      }
+      if (path === '/api/v1/production/generation-tasks') {
+        return { items: [], next_cursor: null }
+      }
+      throw new Error(`unexpected GET ${path}`)
+    })
+    const wrapper = await mountPage()
+
+    const section = wrapper.find('[data-testid="gen-copy-section"]')
+    expect(section.text()).toContain('还没有已确认的脚本修订')
+    wrapper.unmount()
+  })
+})
+
+/**
+ * 「进入剪辑台」必须带 task_id。此前没任务时也会跳过去，用户落到 /edit 只看到
+ * 「缺少 task_id」的报错框（= 用户截图里的「剪辑功能缺失」）。
+ */
+describe('进入剪辑台：没有任务就禁用，不把人白跳一次', () => {
+  it('还没提交过生成 → 按钮禁用并写明原因', async () => {
+    const wrapper = await mountPage()
+
+    const button = wrapper.find('[data-testid="gen-go-edit"]')
+    expect(button.exists()).toBe(true)
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(button.attributes('title')).toContain('还没有生成任务')
     wrapper.unmount()
   })
 })

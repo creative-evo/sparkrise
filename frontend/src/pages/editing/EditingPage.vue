@@ -50,7 +50,7 @@
  * | `regenVoice` / `replaceBgm`（PR-08） | 接口在，但 `points-pricing.v1` 里**没有** `video.audio_regen` | 先取报价，503 `E0011` 即显示「该动作暂未开放（定价未配置）」并禁用提交 |
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, onBeforeRouteLeave, useRoute } from 'vue-router'
+import { RouterLink, onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 
 import { api } from '@/app/providers/http'
@@ -65,6 +65,7 @@ import type {
   EditVersionSummary,
   EditVersionView,
   GenerationTaskDetail,
+  GenerationTaskSummary,
   PointsQuoteView,
   RunSnapshot,
 } from '@/shared/api/types'
@@ -109,10 +110,12 @@ import type {
   TimelineClip,
   TimelineTrackKind,
 } from '@/features/edit-version'
+import { listRecentGenerationTasks } from '@/features/generation/api'
 import { useRegenerateShot } from '@/features/regenerate-shot'
 import States from '@/shared/ui/States/States.vue'
 
 const route = useRoute()
+const router = useRouter()
 const session = useSessionStore()
 const context = useContextStore()
 const queryClient = useQueryClient()
@@ -128,6 +131,42 @@ function firstQuery(value: unknown): string {
 const taskId = computed(() => firstQuery(route.query.task_id))
 const editIdFromQuery = computed(() => firstQuery(route.query.edit_id))
 const enabled = computed(() => Boolean(taskId.value) && session.authenticated && canEdit.value)
+
+/**
+ * 没带 `task_id` 时的入口。
+ *
+ * 原型 `renderEdit`（`SparkRise(2).html:1556-1571`）打开就是完整剪辑台，
+ * 没有「先给我一个 task_id」的门禁；但编辑版本、时间轴、确认全按 `task_id`
+ * 寻址（`production/api/routes/edits.py`），凭空造一个版本等于造假数据。
+ * 所以这里照原型摆出剪辑台的空台子，并在上面给「选一个生成任务」的真实入口。
+ */
+const PICK_TASK_LIMIT = 10
+/** 空台子里一句话说清为什么还不能编辑（禁用按钮的 `title` 与页签说明共用）。 */
+const EMPTY_TASK_REASON = '先选定一个生成任务：编辑版本、时间轴与字幕都按 task_id 寻址'
+
+const pickableEnabled = computed(
+  () => !taskId.value && session.authenticated && canEdit.value,
+)
+
+const pickableTasksQuery = useQuery({
+  queryKey: computed(() =>
+    scopedQueryKey(context.scopeKey, 'production', 'edit-pick-tasks'),
+  ),
+  queryFn: ({ signal }) => listRecentGenerationTasks({ limit: PICK_TASK_LIMIT }, signal),
+  enabled: pickableEnabled,
+})
+
+const pickableTasks = computed<GenerationTaskSummary[]>(
+  () => pickableTasksQuery.data.value?.items ?? [],
+)
+const pickableError = computed<ApiError | null>(() => {
+  const value = pickableTasksQuery.error.value
+  return value instanceof ApiError && value.kind !== 'abort' ? value : null
+})
+
+function openEditForTask(id: string): void {
+  void router.push({ name: 'edit', query: { task_id: id } })
+}
 
 function describeError(error: unknown): string {
   if (error instanceof ApiError) {
@@ -1280,16 +1319,139 @@ const editLoading = computed(() => Boolean(effectiveEditId.value) && editQuery.i
       MVP 范围：基础时间轴编辑 + 字幕修改；局部重生成与完整剪辑台为 V1.0 能力，当前保留入口演示。
     </div>
 
-    <!-- 3. 入口错误 -->
-    <States
-      v-if="!taskId"
-      kind="error"
-      title="缺少 task_id，无法打开编辑页"
-      description="编辑页必须绑定一个生成任务。请从生成页或成品页带着 task_id 进入；本页不会替你猜是哪一个任务。"
-    />
-    <div v-if="!taskId" class="row">
-      <RouterLink class="btn-ghost" to="/generate">去生成页选择任务</RouterLink>
-    </div>
+    <!-- 3. 没带 task_id：不拿报错框把人挡在门外。
+         原型 `renderEdit`（`SparkRise(2).html:1556-1571`）打开就是剪辑台，没有 task_id 门禁；
+         这里照原型摆出「预览与时间轴 + 编辑面板」的空台子（空轨道 / 无产物提示），
+         上面给一个真实的选任务入口（编辑版本按 task_id 寻址，不能凭空造一个版本）。 -->
+    <template v-if="!taskId">
+      <div class="hint p" data-testid="edit-no-task-hint">
+        剪辑台绑定一次生成任务：编辑版本、时间轴与字幕都按任务寻址。下面选一个最近的生成任务进入；
+        还没有任务就先去「内容生产引擎」提交一次生成。
+      </div>
+
+      <section class="panel" data-testid="edit-pick-task">
+        <div class="panel-head">
+          <div>
+            <h3>选择要编辑的成片</h3>
+            <div class="sub">最近 {{ PICK_TASK_LIMIT }} 个生成任务</div>
+          </div>
+        </div>
+
+        <!-- 未登录 / 无 `content_edit` 时这条查询是关掉的，vue-query v5 里
+             `isPending` 恒为 true —— 必须先判「查询开着」再显示加载中 -->
+        <States v-if="pickableEnabled && pickableTasksQuery.isPending.value" kind="loading" />
+        <p v-else-if="!session.authenticated" class="small muted">
+          需要先登录：生成任务按会话范围核验，登录后这里才列得出来。
+        </p>
+        <p v-else-if="!canEdit" class="small muted">
+          当前角色没有内容编辑能力（content_edit），读不到生成任务列表。
+        </p>
+        <States
+          v-else-if="pickableError"
+          kind="error"
+          :title="pickableError.message"
+          :description="`error=${pickableError.code}`"
+          :trace-id="pickableError.traceId"
+          retryable
+          @retry="pickableTasksQuery.refetch()"
+        />
+        <p v-else-if="pickableTasks.length === 0" class="small muted">
+          还没有生成任务可编辑：到「内容生产引擎」提交一次生成，任务受理后这里就能进来。
+        </p>
+        <ul v-else class="pick-list">
+          <li v-for="item in pickableTasks" :key="item.task_id">
+            <span class="tname">#{{ item.task_id }}</span>
+            <span class="tmeta">{{ item.ratio }} · {{ formatDateTime(item.created_at) }}</span>
+            <span class="chip">{{ runStatusLabel(item.status) }}</span>
+            <button type="button" class="btn-primary btn-sm" @click="openEditForTask(item.task_id)">
+              进入剪辑台
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <!-- 原型同款空台子：没有版本就没有轨道，结构照摆 -->
+      <div class="grid-2">
+        <section class="panel" data-testid="edit-empty-console">
+          <div class="panel-head">
+            <div>
+              <h3>预览与时间轴</h3>
+              <div class="sub">尚未选定生成任务 · 无编辑版本 · 无成片</div>
+            </div>
+            <span class="chip">未载入</span>
+          </div>
+
+          <div class="video-preview is-empty">
+            <div class="vp-title">暂无可预览的成片</div>
+            <div class="vp-sub">选定生成任务并创建编辑版本后，这里会出现画面与时间轴。</div>
+          </div>
+
+          <div class="timeline">
+            <div class="track">
+              <span class="lb">{{ TRACK_KIND_LABEL.video }}</span>
+              <div class="clips"><span class="clip-ph">尚无镜头片段</span></div>
+            </div>
+            <div class="track">
+              <span class="lb">{{ TRACK_KIND_LABEL.subtitle }}</span>
+              <div class="clips"><span class="clip-ph">尚无字幕</span></div>
+            </div>
+            <div class="track">
+              <span class="lb">{{ TRACK_KIND_LABEL.audio }}</span>
+              <div class="clips"><span class="clip-ph">尚无音频</span></div>
+            </div>
+            <div class="ruler">
+              <span>00:00</span>
+              <span>00:08</span>
+              <span>00:16</span>
+              <span>00:24</span>
+              <span>00:30</span>
+            </div>
+          </div>
+
+          <div class="row actions">
+            <button type="button" class="btn-ghost btn-sm" disabled :title="EMPTY_TASK_REASON">
+              裁剪片段
+            </button>
+            <button type="button" class="btn-ghost btn-sm" disabled :title="REPLACE_CLIP_REASON">
+              替换素材
+            </button>
+            <button type="button" class="btn-ghost btn-sm" disabled :title="EMPTY_TASK_REASON">
+              调整顺序
+            </button>
+            <button type="button" class="btn-ghost btn-sm" disabled :title="EMPTY_TASK_REASON">
+              + 字幕
+            </button>
+          </div>
+        </section>
+
+        <aside class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>编辑面板</h3>
+              <div class="sub">只改不满意的部分</div>
+            </div>
+          </div>
+          <div class="editor-tabs" role="tablist">
+            <button
+              v-for="tab in EDITOR_TABS"
+              :key="tab.value"
+              type="button"
+              role="tab"
+              disabled
+              :aria-selected="false"
+              :title="EMPTY_TASK_REASON"
+            >
+              {{ tab.label }}
+            </button>
+          </div>
+          <p class="small muted">{{ EMPTY_TASK_REASON }}。</p>
+        </aside>
+      </div>
+
+      <div class="row">
+        <RouterLink class="btn-ghost" to="/generate">去内容生产引擎</RouterLink>
+      </div>
+    </template>
 
     <States
       v-else-if="!session.authenticated"

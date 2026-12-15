@@ -41,7 +41,7 @@ import type {
   Page,
 } from '@/shared/api/types'
 import { listContentItems, listPlans } from '@/features/plan-calendar/api'
-import { assetDisplayName } from '@/features/plan-calendar/labels'
+import { assetDisplayName, contentTypeLabel, itemStatusLabel } from '@/features/plan-calendar/labels'
 import { listPublishTasks } from '@/features/schedule-publish'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import Dialog from '@/shared/ui/Dialog/Dialog.vue'
@@ -75,25 +75,21 @@ const MODULES: readonly ModuleCard[] = [
   { id: 'viral', no: '07', name: '爆款仿写 Agent', desc: '爆款拆解、品牌适配仿写、一键进入生产', c1: '#ff5f6d', c2: '#b337ff', icon: 'viral' },
 ]
 
-interface GalleryTile {
-  title: string
-  cat: string
-  plays: string
-  g: string
-}
-
-const GALLERY: readonly GalleryTile[] = [
-  { title: '夏日咖啡新品 · 通勤场景', cat: '品牌种草', plays: '2.8w', g: 'linear-gradient(150deg,#d9b38c,#8b5a3c 55%,#3b2418)' },
-  { title: '三十秒看懂产品卖点', cat: '产品测评', plays: '1.6w', g: 'linear-gradient(150deg,#b8d8ff,#5a7fd6 60%,#243b7a)' },
-  { title: '节日促销 · 限时福利', cat: '节日促销', plays: '4.1w', g: 'linear-gradient(150deg,#ffd4b8,#ff7f6e 55%,#a72f4d)' },
-  { title: '办公室里的真实一天', cat: '品牌故事', plays: '9,832', g: 'linear-gradient(150deg,#d8d5ff,#8e83e8 60%,#3d357d)' },
-  { title: '开箱实拍 + AI 场景混剪', cat: '产品测评', plays: '2.1w', g: 'linear-gradient(150deg,#c8f0dd,#5db894 60%,#1c5a48)' },
-  { title: '反光外套夜跑大片', cat: '炫酷场景', plays: '3.5w', g: 'linear-gradient(150deg,#2c2c4a,#6c4cf6 55%,#ff6ba8)' },
-  { title: '成分党也会爱的配方', cat: '品牌种草', plays: '7,460', g: 'linear-gradient(150deg,#ffe9c9,#f3b56b 60%,#9d5c25)' },
-  { title: '门店开业倒计时', cat: '节日促销', plays: '1.2w', g: 'linear-gradient(150deg,#ffc7d9,#e45b8e 60%,#762550)' },
-]
-
-const CATEGORIES = ['全部', '品牌种草', '产品测评', '节日促销', '品牌故事', '炫酷场景'] as const
+/**
+ * 提示词卡片区的底色盘：**纯视觉**，不承载任何业务字段。
+ * 原型这里是一组写死的 8 条 mock 卡片（含假播放量），用户要求内容读库，
+ * 所以卡片数据来自当前计划的日历条目（见 `galleryList`），只有底色由序号决定。
+ */
+const TILE_ART = [
+  'linear-gradient(150deg,#d9b38c,#8b5a3c 55%,#3b2418)',
+  'linear-gradient(150deg,#b8d8ff,#5a7fd6 60%,#243b7a)',
+  'linear-gradient(150deg,#ffd4b8,#ff7f6e 55%,#a72f4d)',
+  'linear-gradient(150deg,#d8d5ff,#8e83e8 60%,#3d357d)',
+  'linear-gradient(150deg,#c8f0dd,#5db894 60%,#1c5a48)',
+  'linear-gradient(150deg,#2c2c4a,#6c4cf6 55%,#ff6ba8)',
+  'linear-gradient(150deg,#ffe9c9,#f3b56b 60%,#9d5c25)',
+  'linear-gradient(150deg,#ffc7d9,#e45b8e 60%,#762550)',
+] as const
 
 const TABS = [
   { id: 'video', label: '创作视频' },
@@ -155,10 +151,6 @@ const planForm = reactive<Record<string, string>>({
   style: '',
   days: '',
 })
-
-const galleryList = computed(() =>
-  category.value === '全部' ? GALLERY : GALLERY.filter((item) => item.cat === category.value),
-)
 
 // ---------------------------------------------------------------------------
 // 参考素材抽屉（原型「+ 参考素材 0 / 12」要能就地选完，不把人踢去 /assets）
@@ -236,9 +228,9 @@ function removeReferenceAsset(assetId: string): void {
 }
 
 
-/** 点画廊卡片 = 把这句当提示词（原型 `data-action="usePrompt"`）。 */
-function usePrompt(tile: GalleryTile): void {
-  prompt.value = `${tile.title}，${tile.cat}，品牌调性一致，竖屏 9:16`
+/** 点画廊卡片 = 把这条内容的标题当提示词（原型 `data-action="usePrompt"`）。 */
+function usePrompt(item: ContentItemView): void {
+  prompt.value = `${item.title ?? '未命名内容'}，${contentTypeLabel(item.content_type)}，品牌调性一致，竖屏 9:16`
 }
 
 /**
@@ -368,6 +360,24 @@ const previewQuery = useQuery({
 
 const previewItems = computed<ContentItemView[]>(() => previewQuery.data.value ?? [])
 const previewCount = computed(() => previewItems.value.length)
+
+/**
+ * 提示词卡片区 = 当前计划的**真实日历条目**（`PL-09`，就是上面已经取回的
+ * `previewItems`，不额外发请求）。原型那 8 张卡片是写死的 mock（含假播放量），
+ * 用户要求读库：没有条目就是空的，绝不摆假卡片。
+ */
+const galleryList = computed(() => {
+  const items = previewItems.value
+  return category.value === '全部'
+    ? items
+    : items.filter((item) => contentTypeLabel(item.content_type) === category.value)
+})
+
+/** 分类条只列**真实出现过**的内容类型（原型那 6 个分类同样是 mock）。 */
+const galleryCategories = computed(() => {
+  const labels = previewItems.value.map((item) => contentTypeLabel(item.content_type))
+  return ['全部', ...Array.from(new Set(labels))]
+})
 
 function itemsOfDay(date: string): ContentItemView[] {
   return previewItems.value.filter((item) => item.schedule_date === date)
@@ -606,9 +616,9 @@ watch(firstPlan, (plan) => {
         </div>
       </div>
 
-      <div class="cat-row">
+      <div v-if="galleryCategories.length > 1" class="cat-row">
         <button
-          v-for="cat in CATEGORIES"
+          v-for="cat in galleryCategories"
           :key="cat"
           type="button"
           class="cat"
@@ -619,20 +629,26 @@ watch(firstPlan, (plan) => {
         </button>
       </div>
 
-      <div class="gallery">
+      <!-- 卡片内容读库（当前计划的日历条目）：空就空态，不摆写死的示例模板 -->
+      <div v-if="galleryList.length > 0" class="gallery" data-testid="home-gallery">
         <button
-          v-for="tile in galleryList"
-          :key="tile.title"
+          v-for="(item, index) in galleryList"
+          :key="item.content_id"
           type="button"
           class="tile"
-          :aria-label="`${tile.title} · ${tile.cat}`"
-          @click="usePrompt(tile)"
+          :aria-label="`${item.title ?? '未命名内容'} · ${contentTypeLabel(item.content_type)}`"
+          @click="usePrompt(item)"
         >
-          <span class="art" :style="{ background: tile.g }"></span>
-          <span class="play">▶ {{ tile.plays }}</span>
-          <span class="label">{{ tile.title }}<small>{{ tile.cat }}</small></span>
+          <span class="art" :style="{ background: TILE_ART[index % TILE_ART.length] }"></span>
+          <span class="play">{{ itemStatusLabel(item.status) }}</span>
+          <span class="label">
+            {{ item.title ?? '未命名内容' }}<small>{{ contentTypeLabel(item.content_type) }} · {{ item.schedule_date }}</small>
+          </span>
         </button>
       </div>
+      <p v-else class="small muted" data-testid="home-gallery-empty">
+        {{ !canPlan ? '当前角色没有规划能力（plan_manage），读不到日历条目。' : firstPlan ? '当前计划的日历条目为空：在规划工作台排期后，这里会出现可点选的提示词卡片。' : '还没有营销计划：在「营销规划」里生成内容日历后，这里会出现可点选的提示词卡片。' }}
+      </p>
     </template>
 
     <!-- 区块 4B：营销规划 -->

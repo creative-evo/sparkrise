@@ -126,9 +126,9 @@ const REVIEWED: Record<string, { value: number; why: string }> = {
     value: 100,
     why: 'asset business-nodes 列表 → le=200；100 在界内',
   },
-  'frontend/src/pages/avatars/AvatarsPage.vue:109': {
+  'frontend/src/pages/avatars/AvatarsPage.vue:110': {
     value: 100,
-    why: 'AS business-nodes 列表 → le=200；100 在界内',
+    why: 'AS business-nodes 列表 → le=200；100 在界内（`toLocalDateTimeValue` 移入 avatarRules 复用以供素材页配置弹窗共用，行号 +1）',
   },
   'frontend/src/pages/knowledge/KnowledgePage.vue:85': {
     value: 100,

@@ -8,8 +8,18 @@
 | AS-12 | ``POST /api/v1/asset/assets/{asset_id}/versions`` | ⚠️ 503（缺 upload-intent 就绪校验） |
 | AS-13 | ``POST /api/v1/asset/assets/{asset_id}/deletion-requests`` | ✅ |
 | AS-14 | ``GET /api/v1/asset/recycle-bin`` | ✅ |
+| AS-14 | ``POST /api/v1/asset/recycle-bin/clear-requests``（清空回收站批量接口） | ✅ |
 | AS-39 | ``GET /api/v1/asset/assets/{asset_id}/versions`` | ✅ |
 | AS-40 | ``POST /api/v1/asset/assets`` | ✅ |
+
+## 为什么还要一条「清空回收站」批量接口
+
+`AS-13` 的 ``mode=purge`` 只能一条一条删。回收站弹窗左下角有「清空回收站」
+（原型 ``renderRecycleModalHTML`` 的 ``data-action="emptyRecycle"``），
+没有批量接口时前端只能循环打 N 次单条接口——每次一份幂等键、每命中一条
+活跃引用就整次失败，用户看到的是「点了没反应 / 清了一半」。
+批量接口把这件事放回服务端：语义与单条 ``purge`` **完全一致**（对象清单
+标 ``deleting``），只是在被引用时跳过而不是整体 409（理由见端点 docstring）。
 
 ## 为什么还要一条 `AS-40`（创建主档）
 
@@ -56,6 +66,7 @@ from sparkrise.modules.asset.api.routes.shared import (
     if_match_revision,
     resolve_library,
 )
+from sparkrise.modules.asset.domain.entities import AssetStatus
 from sparkrise.modules.asset.infrastructure.persistence.artifact_repository import (
     AssetReferenceRepository,
 )
@@ -76,6 +87,18 @@ router = APIRouter(prefix="/api/v1/asset", tags=["asset"])
 
 #: 素材在引用表里的资源类型
 RESOURCE_TYPE_ASSET = "asset"
+
+#: 清空回收站时「因活跃引用被跳过」的原因码。**稳定字符串**：
+#: 前端按它分组/上色/决定文案，人话改了不该影响判断（同 ``ReasonCode`` 的原则）。
+SKIP_REASON_ACTIVE_REFERENCE = "active_reference"
+
+#: 清空回收站单页条数（= 分页硬上限 ``MAX_PAGE_SIZE``，取满不越界）
+_CLEAR_PAGE_SIZE = 200
+
+#: 一次清空最多翻多少页（200 × 200 = 2 万条）。
+#: 只为防「游标异常导致死循环」；真超过时**报错回滚**而不是静默截断
+#: （同 ``clamp_limit`` 不悄悄改写调用方意图）。
+_CLEAR_MAX_PAGES = 100
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +265,48 @@ class AssetDeletedView(BaseModel):
     asset_id: str
     status: str
     accepted: bool
+    note: str
+
+
+class RecycleSkippedItem(BaseModel):
+    """清空回收站时被跳过的素材及原因。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str
+    #: 稳定字符串（如 ``active_reference``），不是人话文案
+    reason: str
+
+
+class RecycleClearRequest(BaseModel):
+    """清空回收站（批量 purge）。
+
+    ``confirm`` 必须为 true：一次清空没法逐条撤销（对象清单全部进
+    ``deleting``），与 `AS-13` ``mode=purge`` 同一道闸。
+
+    ``library_id`` 不在 body 里：它是**定位范围**，与 `AS-14` 列表同一个
+    query 参数（前端清空后要刷新的就是那一页列表，两者必须同源）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+    command_id: str | None = Field(default=None, max_length=150)
+
+
+class RecycleClearedView(BaseModel):
+    """清空回收站的**真实**结果：清了几条、跳过哪几条、标记了多少对象。
+
+    不给 ``skipped_count``：它与 ``len(skipped)`` 表达同一件事，
+    两个字段迟早对不上（同 ``Page`` 不另给 ``has_more`` 的理由）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: str
+    processed: int
+    skipped: list[RecycleSkippedItem]
+    cleanup_objects: int
     note: str
 
 
@@ -741,6 +806,14 @@ async def request_asset_deletion(
                     message="素材不在回收站，无需恢复",
                     reason=ReasonCode.REVISION_CONFLICT,
                 )
+            if asset.status.value == AssetStatus.DELETING.value:
+                # 已标记清理（对象清单已进 deleting，GC 随时会删对象）：
+                # 恢复回来只会得到一条指向空对象的素材。SQL 层没有拦它
+                # （restore 只判 deleted_at IS NOT NULL），所以在这里挡住 409。
+                raise ConflictError(
+                    message="素材已标记彻底删除，无法恢复",
+                    reason=ReasonCode.REVISION_CONFLICT,
+                )
             # 恢复**必须**重新指定归属项目：软删不冻结原归属，恢复是原地 UPDATE，
             # 不指定就会回到软删前的位置（挂在库根上的就永远回库根），于是
             # 「项目里素材数」又对不上——这正是本卡要根除的现象。
@@ -883,9 +956,12 @@ async def list_recycle_bin(
     过期未恢复的对象清理由运维按保留期执行——不在这个接口里做，
     否则「打开回收站」会变成删除操作。
 
-    ``purge``（`AS-13`）会把对象清单标成 ``status='deleting'`` 作为清理意图，
-    但**本仓还没有消费它的清理 job**（`UE-asset-04`）：物理删除要等运维侧
-    接通，别把这里当成「回收站里已经删干净了」。
+    ``purge``（`AS-13`）与「清空回收站」会把对象清单标成 ``status='deleting'``
+    作为清理意图，并把素材主档置成 ``status='deleting'``；**已标记清理的行
+    不再出现在本列表里**（``exclude_cleaning=True``，否则「清空回收站」之后
+    刷新列表它还在，看起来像没生效）。但**本仓还没有消费它的清理 job**
+    （`UE-asset-04`）：物理删除要等运维侧接通，别把「列表里没了」当成
+    「对象已经删干净了」。
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
@@ -900,10 +976,158 @@ async def list_recycle_bin(
             limit=limit,
             asset_type=asset_type,
             deleted_only=True,
+            exclude_cleaning=True,
         )
         await db.commit()
     return Page[AssetView](
         items=[_asset_view(a) for a in items], next_cursor=next_cursor
+    )
+
+
+# ---------------------------------------------------------------------------
+# 清空回收站（批量 purge）
+# ---------------------------------------------------------------------------
+
+
+@router.post("/recycle-bin/clear-requests", response_model=RecycleClearedView)
+async def clear_recycle_bin(
+    body: RecycleClearRequest,
+    request: Request,
+    library_id: str | None = Query(default=None, max_length=150),
+) -> RecycleClearedView:
+    """清空回收站：对回收站里**所有**素材逐个施加 `AS-13` ``purge`` 语义。
+
+    ## 范围与 `AS-14` 同源
+
+    ``library_id`` 是这个端点的 **query 参数**（不是 body）：它和
+    ``GET /recycle-bin`` 用的是同一个参数，不传就用会话选中的库。
+    清空后前端要刷新的就是那一页列表，两者必须指向同一个范围。
+
+    ## 为什么复用 ``purge`` 语义（不另立一套删除）
+
+    `03` §2 里「回收站 → 彻底删除」只有一种落地方式：把版本指向的
+    ``asset_object_manifest`` 标成 ``status='deleting'``，运维 GC 按该状态
+    捞对象（见 ``mark_objects_for_cleanup`` 与 ``request_asset_deletion``）。
+    批量接口若自创第二套清理标记，GC 就要认两种口径，迟早有一边没人消费
+    ——标记写了等于没写。所以这里对每条素材调的**就是同一个仓储方法**。
+
+    **不发 outbox 事件**：与单条 ``purge`` 同一原因——``CeleryTransport``
+    只接受 ``all_task_names()`` 里的任务名，asset 模块没有清理任务，
+    发 ``sr.asset.cleanup`` 就是 ``UnroutableDestination`` → dead letter
+    （空转的假受理，项目已踩过的坑）。
+
+    ## 不再软删，也不碰 ``deleted_at``
+
+    ``AS-14`` 只列 ``deleted_at IS NOT NULL`` 的行，回收站里的素材**已经**
+    是 ``deleted_at IS NOT NULL`` / ``status='deleted'``，再软删一次只会
+    白涨 ``revision``。更要紧的是：本循环边翻页边写库，游标键是
+    ``(created_at, asset_id)``，范围条件是 ``deleted_at IS NOT NULL``；
+    动 ``deleted_at`` 会让后面几页的读集漂移（漏行或重复）。
+    只动对象清单与 ``status`` 则稳定：被改的行 ``status='deleting'`` 后退出
+    读集，但它们都在游标**之后**（已经翻过去了），后续页不会回头读到。
+
+    ## 清空后 `AS-14` 列表真的变空
+
+    ``mark_objects_for_cleanup`` 除了标对象清单，还把素材主档置成
+    ``status='deleting'``；`AS-14` 的查询带 ``exclude_cleaning=True``
+    （``status <> 'deleting'``），所以清空（以及单条 ``purge``）之后刷新
+    列表就看不到它们了。**行还在库里**（``deleted_at`` 未变，物理删除归
+    运维 GC），只是不再作为「可恢复项」列出来——已下清理指令的素材不该
+    再被当成能恢复的东西展示。
+    清空的翻页同样传 ``exclude_cleaning=True``：重放/重点一次时已处理的
+    行不再被算进 ``processed``，也不会因为自己刚改的状态而扰动游标读集。
+
+    ## 活跃引用：跳过 + 如实上报，不让整次清空失败
+
+    单条 `AS-13` 命中活跃引用是 409——只有那一个素材，拒了才诚实。
+    批量清空里若也整体 409，回收站里只要有一条被产物引用的素材，
+    其余几十条就永远清不掉，用户唯一的出路变成「逐条点、靠猜哪条有引用」。
+    所以这里跳过它、记进 ``skipped``（``reason='active_reference'``），
+    其余照常清空，``note`` 里说清有几条没清。
+    **被跳过的素材留在回收站、对象保持 ``active``**——它还是被引用的活对象。
+
+    ## 翻页上限：到顶报错回滚，不静默截断
+
+    ``_CLEAR_MAX_PAGES`` 页（200 条/页 → 2 万条）只为防游标异常导致死循环。
+    真超过时抛 ``ValidationError``，``session_scope`` 会把整批回滚，
+    **一条都不会被标成 deleting**——不做「清到两万条就返回成功」，
+    那会让用户以为清空了其实还剩一半（同 ``clamp_limit`` 不悄悄改写
+    调用方意图的原则）。
+    """
+    scope = current_scope(request)
+    scope.require(Capability.ASSET_MANAGE)
+    idempotency_key(request, body.command_id)
+    lib = resolve_library(library_id, scope)
+
+    # 确认闸在最前面（还没开事务）：拒绝时连一行都不读不写
+    if not body.confirm:
+        raise ValidationError(
+            message="清空回收站需要显式确认（confirm=true）",
+            reason=ReasonCode.VALIDATION_FAILED,
+        )
+
+    repo = AssetRepository()
+    references = AssetReferenceRepository()
+    processed = 0
+    cleanup_objects = 0
+    skipped: list[RecycleSkippedItem] = []
+
+    async with session_scope(engine_of(request)) as db:
+        cursor: str | None = None
+        for _ in range(_CLEAR_MAX_PAGES):
+            items, next_cursor = await repo.list_by_library_filtered_page(
+                db,
+                tenant_id=scope.tenant_id,
+                library_id=lib,
+                cursor=cursor,
+                limit=_CLEAR_PAGE_SIZE,
+                deleted_only=True,
+                exclude_cleaning=True,
+            )
+            for asset in items:
+                if await references.has_active_references(
+                    db,
+                    tenant_id=scope.tenant_id,
+                    resource_type=RESOURCE_TYPE_ASSET,
+                    resource_id=asset.asset_id,
+                ):
+                    skipped.append(
+                        RecycleSkippedItem(
+                            asset_id=asset.asset_id,
+                            reason=SKIP_REASON_ACTIVE_REFERENCE,
+                        )
+                    )
+                    continue
+                cleanup_objects += await repo.mark_objects_for_cleanup(
+                    db, tenant_id=scope.tenant_id, asset_id=asset.asset_id
+                )
+                processed += 1
+            if next_cursor is None:
+                break
+            cursor = next_cursor
+        else:
+            # for/else：跑满上限仍未到底 → 回滚整批，不做部分清空
+            raise ValidationError(
+                message=(
+                    f"回收站素材超过单次清空上限（{_CLEAR_MAX_PAGES} 页 × "
+                    f"{_CLEAR_PAGE_SIZE} 条），本次未做任何修改"
+                ),
+                reason=ReasonCode.VALIDATION_FAILED,
+            )
+        await db.commit()
+
+    detail = (
+        f"已清空 {processed} 条回收站素材，"
+        f"{cleanup_objects} 个对象进入待清理（status=deleting）"
+    )
+    if skipped:
+        detail += f"；{len(skipped)} 条因仍被活跃引用被跳过（留在回收站）"
+    return RecycleClearedView(
+        status="cleared",
+        processed=processed,
+        skipped=skipped,
+        cleanup_objects=cleanup_objects,
+        note=f"{detail}；对象清理由运维 GC 按保留期执行",
     )
 
 

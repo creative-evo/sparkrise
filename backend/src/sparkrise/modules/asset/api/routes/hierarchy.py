@@ -573,6 +573,15 @@ async def list_business_nodes(
 
     ``tree_revision`` 对整页是同一个值——它是库级版本（`AS-38` 那个），
     不是每行的行修订号。
+
+    ## 读接口不建树：容器缺失就返回空页
+
+    这里用只读 ``HierarchyRepository.get`` 而不是 ``get_or_create``。原来的
+    ``get_or_create`` 会在「库还没建树」时 INSERT 一行 ``asset_business_hierarchy``，
+    而该表对 ``asset_library`` 有外键——空库 + 会话里还带着已被删除的
+    workspace/library 时，这条 INSERT 直接外键失败，把一次**查询**变成 500
+    `IntegrityError`（正常库的容器由 `AS-04` 建库时同事务建好，不靠读接口补）。
+    容器不存在 = 这一库还没有树 = 没有节点，如实返回空页。
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
@@ -581,12 +590,12 @@ async def list_business_nodes(
     nodes = BusinessNodeRepository()
     hierarchy = HierarchyRepository()
     async with session_scope(engine_of(request)) as db:
-        container = await hierarchy.get_or_create(
-            db,
-            tenant_id=scope.tenant_id,
-            workspace_id=workspace_of(scope),
-            library_id=lib,
+        container = await hierarchy.get(
+            db, tenant_id=scope.tenant_id, library_id=lib
         )
+        if container is None:
+            await db.commit()
+            return Page[BusinessNodeView](items=[], next_cursor=None)
         rows, next_cursor = await nodes.list_by_parent(
             db,
             tenant_id=scope.tenant_id,

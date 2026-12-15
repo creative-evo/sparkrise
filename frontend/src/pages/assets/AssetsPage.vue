@@ -39,6 +39,8 @@
  * 回收站（`AS-14`）：`AS-13` 现支持 `soft` / `purge` / `restore` 三种 mode，
  * 所以每行有「恢复」与「彻底删除」两个按钮，都走二次确认
  * （`restore` 由后端 `UE-asset-04` 补上；此前那句「暂不支持恢复」已删除）。
+ * 另有原型 `emptyRecycle` 的「清空回收站」：`POST /recycle-bin/clear-requests`，
+ * 弹窗内就地二次确认，结果如实显示「清了几条 / 跳过几条」，失败给服务端原因。
  *
  * ## 防 400：所有查询 `enabled: !!libraryId`
  *
@@ -71,6 +73,7 @@ import type {
 } from '@/shared/api/types'
 import { UploadPanel, formatBytes, useUploadQueue } from '@/features/upload-asset'
 import { listAllBusinessNodes } from '@/features/manage-business-tree/api'
+import { toIsoWithTimezone, toLocalDateTimeValue } from '@/pages/avatars/avatarRules'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import Button from '@/shared/ui/Button/Button.vue'
 import Dialog from '@/shared/ui/Dialog/Dialog.vue'
@@ -919,6 +922,210 @@ function avatarParam(avatar: AvatarView, key: string): string {
   return typeof value === 'string' && value !== '' ? value : '未配置'
 }
 
+/**
+ * 新建数字人（原型 `renderDigitalModalHTML`，`SparkRise(2).html:1747-1764`）。
+ *
+ * 字段取原型的四项（名称 / 头像简称 / 音色 / 语速 / 口播模板），其中音色与语速
+ * 写进 `params.voice` / `params.speed`——列表读的就是这两个键，自造键名会让刚
+ * 建好的数字人显示「未配置」。
+ *
+ * `auth_expire`（肖像授权到期时间）是原型没有、但 `AS-19` **必填**的字段
+ * （`26`：不允许「永久授权」的头像记录），所以表单里必须收一个到期时间，
+ * 否则请求注定 422；时间本地值 → 带时区 ISO 复用 `avatarRules.toIsoWithTimezone`
+ * （与 `/avatars` 页同一套换算与文案，不另写一份）。
+ */
+const AVATAR_VOICES = ['自然女声', '沉稳男声', '活力少女', '知性御姐'] as const
+const AVATAR_SPEEDS = ['0.8x', '0.9x', '1.0x', '1.1x', '1.2x'] as const
+
+const showAvatarDialog = ref(false)
+const avatarSaving = ref(false)
+const avatarError = ref<{ message: string; code: string } | null>(null)
+/**
+ * 正在配置的数字人（`null` = 新建）。原型 `renderDigitalModalHTML(aid)` 就是
+ * 「新建 / 配置」共用一个弹窗（`SparkRise(2).html:1747-1764`）。
+ */
+const avatarEditingId = ref<string | null>(null)
+const avatarEditingName = ref('')
+const avatarEditingRevision = ref<number | null>(null)
+/** 原 `params`：配置时只覆盖表单里的四个键，本页不认识的键原样带回（不丢已有参数）。 */
+const avatarEditingParams = ref<Record<string, unknown>>({})
+const avatarForm = reactive({
+  name: '',
+  shortName: '',
+  voice: AVATAR_VOICES[0] as string,
+  speed: '1.0x',
+  template: '品牌种草 / 产品测评',
+  authExpireLocal: '',
+})
+
+/** 新建数字人挂到哪个节点：与上传落点同一套规则（必须是 project 节点）。 */
+const avatarTargetNodeId = computed<string | null>(() => uploadTargetNodeId.value)
+
+/** 弹窗标题：新建 / 配置（配置时带当前名字，原型同款）。 */
+const avatarDialogTitle = computed(() =>
+  avatarEditingId.value ? `配置数字人 · ${avatarEditingName.value}` : '新建品牌数字人',
+)
+
+/** 旧档案里的音色 / 语速可能不在默认选项里：保留原值并补进下拉，不悄悄换成别的。 */
+function withCurrentOption(options: readonly string[], current: string): string[] {
+  return current !== '' && !options.includes(current) ? [current, ...options] : [...options]
+}
+
+const avatarVoiceOptions = computed(() => withCurrentOption(AVATAR_VOICES, avatarForm.voice))
+const avatarSpeedOptions = computed(() => withCurrentOption(AVATAR_SPEEDS, avatarForm.speed))
+
+/** 配置按钮为什么不能点（配置不需要再选节点：档案本身已经挂在节点上）。 */
+const avatarEditBlockedReason = computed<string | undefined>(() => {
+  if (!canManage.value) {
+    return '当前角色没有素材管理能力（asset_manage），不能修改数字人'
+  }
+  if (session.writeCredentialsMissing) {
+    return '缺少写操作凭据（会话里没有 CSRF token），请重新登录后再试'
+  }
+  return undefined
+})
+
+const avatarBlockedReason = computed<string | undefined>(() => {
+  if (!canManage.value) {
+    return '当前角色没有素材管理能力（asset_manage），不能新建数字人'
+  }
+  if (session.writeCredentialsMissing) {
+    return '缺少写操作凭据（会话里没有 CSRF token），请重新登录后再试'
+  }
+  if (!hasLibrary.value) {
+    return '请先选择素材库'
+  }
+  if (!avatarTargetNodeId.value) {
+    return '数字人挂在当前项目下：请先在「项目」里选定一个项目（库里只有一个项目时自动选中）'
+  }
+  return undefined
+})
+
+function resetAvatarForm(): void {
+  avatarForm.name = ''
+  avatarForm.shortName = ''
+  avatarForm.voice = AVATAR_VOICES[0]
+  avatarForm.speed = '1.0x'
+  avatarForm.template = '品牌种草 / 产品测评'
+  avatarForm.authExpireLocal = ''
+  avatarError.value = null
+}
+
+function openAvatarDialog(): void {
+  if (avatarBlockedReason.value) {
+    return
+  }
+  avatarEditingId.value = null
+  avatarEditingName.value = ''
+  avatarEditingRevision.value = null
+  avatarEditingParams.value = {}
+  resetAvatarForm()
+  showAvatarDialog.value = true
+}
+
+/** 卡片「配置」：把档案当前值预填进同一个弹窗，保存走 `PATCH /avatars`。 */
+function openAvatarEditDialog(avatar: AvatarView): void {
+  if (avatarEditBlockedReason.value) {
+    return
+  }
+  const params = avatar.params ?? {}
+  const text = (key: string): string =>
+    typeof params[key] === 'string' && params[key] !== '' ? (params[key] as string) : ''
+  avatarEditingId.value = avatar.avatar_id
+  avatarEditingName.value = avatar.avatar_name
+  avatarEditingRevision.value = avatar.revision
+  avatarEditingParams.value = { ...params }
+  resetAvatarForm()
+  avatarForm.name = avatar.avatar_name
+  avatarForm.shortName = text('avatar_short')
+  avatarForm.voice = text('voice') || AVATAR_VOICES[0]
+  avatarForm.speed = text('speed') || '1.0x'
+  avatarForm.template = text('template') || '品牌种草 / 产品测评'
+  avatarForm.authExpireLocal = toLocalDateTimeValue(avatar.auth_expire)
+  showAvatarDialog.value = true
+}
+
+async function submitAvatar(): Promise<void> {
+  if (avatarSaving.value) {
+    return
+  }
+  const name = avatarForm.name.trim()
+  if (!name) {
+    avatarError.value = { message: '请填写数字人名称', code: '' }
+    return
+  }
+  const authExpire = toIsoWithTimezone(avatarForm.authExpireLocal)
+  if (!authExpire) {
+    avatarError.value = { message: '必须填写肖像授权到期时间（不允许永久授权）', code: '' }
+    return
+  }
+  if (new Date(authExpire).getTime() <= Date.now()) {
+    avatarError.value = { message: '授权到期时间必须晚于当前时间', code: '' }
+    return
+  }
+  const editingId = avatarEditingId.value
+  const nodeId = avatarTargetNodeId.value
+  if (!editingId && !nodeId) {
+    return
+  }
+  // 合并原 params 再覆盖表单里的四个键：档案里可能还有本页不认识的参数，
+  // 整体替换等于把别人配好的东西删了
+  const params: Record<string, unknown> = {
+    ...avatarEditingParams.value,
+    avatar_short: avatarForm.shortName.trim() || name.slice(0, 1),
+    voice: avatarForm.voice,
+    speed: avatarForm.speed,
+    template: avatarForm.template.trim(),
+  }
+  avatarSaving.value = true
+  avatarError.value = null
+  const commandId = newIdempotencyKey()
+  try {
+    if (editingId) {
+      await api.patch<AvatarView>(
+        '/api/v1/asset/avatars',
+        {
+          avatar_id: editingId,
+          avatar_name: name,
+          params,
+          auth_expire: authExpire,
+        },
+        {
+          // CAS：后端按当前 revision 比对，别人刚改过会 409，不能拿旧快照覆盖
+          headers: { 'If-Match': String(avatarEditingRevision.value ?? '') },
+          idempotencyKey: commandId,
+        },
+      )
+      showAvatarDialog.value = false
+      deleteNotice.value = `已更新数字人「${name}」配置`
+    } else {
+      await api.post<AvatarView>(
+        '/api/v1/asset/avatars',
+        {
+          business_node_id: nodeId ?? '',
+          avatar_name: name,
+          params,
+          auth_expire: authExpire,
+          params_schema_version: 'v1',
+          rights_status: 'unknown',
+          command_id: commandId,
+        },
+        { query: { library_id: session.libraryId }, idempotencyKey: commandId },
+      )
+      showAvatarDialog.value = false
+      deleteNotice.value = `已新建数字人「${name}」`
+    }
+    void avatarsQuery.refetch()
+  } catch (error) {
+    avatarError.value =
+      error instanceof ApiError
+        ? { message: error.message, code: error.code }
+        : { message: editingId ? '更新数字人未完成，请稍后重试' : '新建数字人未完成，请稍后重试', code: '' }
+  } finally {
+    avatarSaving.value = false
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 回收站（`AS-14`）
 // ---------------------------------------------------------------------------
@@ -956,6 +1163,92 @@ const recycleError = computed(() => {
   const value = recycleQuery.error.value
   return value instanceof ApiError && value.kind !== 'abort' ? value : null
 })
+
+/**
+ * 清空回收站（`POST /api/v1/asset/recycle-bin/clear-requests`，原型 `emptyRecycle`，
+ * `SparkRise(2).html:1967`）。
+ *
+ * 一次清空是不可逆动作：先就地展开确认区（不套第二层 `<dialog>`——原生弹窗嵌套
+ * 会抢焦点，写法参考「删除标签确认」），确认后才发请求；结果如实显示，不静默成功。
+ */
+interface RecycleClearResult {
+  status?: string
+  processed?: number
+  /** 后端只给 `reason: 'active_reference'`（活跃引用被跳过）；条数取数组长度，无 `skipped_count` */
+  skipped?: { asset_id?: string; reason?: string }[]
+  cleanup_objects?: number
+  note?: string
+}
+
+const recycleClearConfirm = ref(false)
+const recycleClearBusy = ref(false)
+const recycleClearFailure = ref<{ message: string; code: string; traceId: string } | null>(null)
+
+/** 清空为什么不能点（能力 / 写凭据 / 正忙）。 */
+const recycleClearBlockedReason = computed<string | undefined>(() => {
+  if (!canManage.value) {
+    return '当前角色没有素材管理能力（asset_manage），不能清空回收站'
+  }
+  if (session.writeCredentialsMissing) {
+    return '缺少写操作凭据（会话里没有 CSRF token），请重新登录后再试'
+  }
+  if (deleteBusy.value || recycleClearBusy.value) {
+    return '正在处理，请稍候…'
+  }
+  return undefined
+})
+
+function openRecycle(): void {
+  recycleClearConfirm.value = false
+  recycleClearFailure.value = null
+  showRecycle.value = true
+}
+
+function askClearRecycle(): void {
+  if (recycleClearBlockedReason.value) {
+    return
+  }
+  recycleClearFailure.value = null
+  deleteNotice.value = null
+  recycleClearConfirm.value = true
+}
+
+async function confirmClearRecycle(): Promise<void> {
+  if (recycleClearBlockedReason.value) {
+    return
+  }
+  recycleClearBusy.value = true
+  recycleClearFailure.value = null
+  const commandId = newIdempotencyKey()
+  try {
+    const result = await api.post<RecycleClearResult>(
+      '/api/v1/asset/recycle-bin/clear-requests',
+      { confirm: true, command_id: commandId },
+      { query: { library_id: session.libraryId }, idempotencyKey: commandId },
+    )
+    const processed = typeof result?.processed === 'number' ? result.processed : 0
+    const skipped = Array.isArray(result?.skipped) ? result.skipped : []
+    const summary =
+      skipped.length > 0
+        ? `已清空 ${processed} 条回收站素材，${skipped.length} 条因仍被活跃引用被跳过`
+        : `已清空 ${processed} 条回收站素材`
+    deleteNotice.value = result?.note ? `${summary}。${result.note}` : summary
+    recycleClearConfirm.value = false
+    void recycleQuery.refetch()
+    void listQuery.refetch()
+    void catalogQuery.refetch()
+    if (selectedId.value) {
+      void detailQuery.refetch()
+    }
+  } catch (error) {
+    recycleClearFailure.value =
+      error instanceof ApiError
+        ? { message: error.message, code: error.code, traceId: error.traceId }
+        : { message: '清空回收站未完成，请稍后重试', code: '', traceId: '' }
+  } finally {
+    recycleClearBusy.value = false
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 选中项与详情
@@ -1327,8 +1620,7 @@ function fillSampleLink(): void {
 }
 
 function tryExtract(): void {
-  extractNotice.value =
-    '后端没有商品链接提取接口（缺口 P1-8），本页不会伪造「已提取」结果。'
+  extractNotice.value = '商品链接提取暂未开放，请先到素材库手动上传素材。'
 }
 
 // ---------------------------------------------------------------------------
@@ -1356,8 +1648,7 @@ function tryExtract(): void {
 //    所以每次点击都生成新键，并在请求期间禁用按钮（避免连点建出多个任务）。
 // ---------------------------------------------------------------------------
 
-const RETRY_MECHANISM =
-  '重试 = 重放 AS-16 入库接单：按素材当前版本的 object_key + sha256 + 版本号重新接单，服务端按新幂等键建新的解析任务（已完成的阶段由阶段缓存短路）'
+const RETRY_MECHANISM = '重新解析：按素材当前版本重新提交解析，等待多久以任务状态为准'
 
 interface RetryOutcome {
   assetId: string
@@ -1549,7 +1840,7 @@ onBeforeUnmount(() => {
         <p class="sub">多品牌 · 多项目 · 多形态素材统一建库，AI 解析打标并建立 RAG 向量库</p>
       </div>
       <div class="row">
-        <button type="button" class="btn-ghost" @click="showRecycle = !showRecycle">
+        <button type="button" class="btn-ghost" @click="openRecycle">
           回收站 ({{ recycleCountLabel }})
         </button>
         <button
@@ -1689,7 +1980,7 @@ onBeforeUnmount(() => {
       -->
       <p v-if="statsSampled" class="small muted stat-sample-note" data-testid="stat-sample-note">
         状态与类型细分基于最近 {{ CATALOG_LIMIT }} 条素材（本范围共 {{ scopedAssetCount }} 条），
-        不是全量分布；「共 {{ scopedAssetCount }} 个」来自接口的子树计数，不受取样影响。
+        不是全量分布；「共 {{ scopedAssetCount }} 个」来自素材库的实时计数，不受取样影响。
       </p>
 
       <!-- 区块 3：商品链接提取条（后端无接口 → 不伪造成功） -->
@@ -1700,7 +1991,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="btn-primary btn-sm"
-          title="后端暂无商品链接提取接口（缺口 P1-8）"
+          title="商品链接提取暂未开放，请先手动上传素材"
           @click="tryExtract"
         >
           一键提取
@@ -1794,7 +2085,7 @@ onBeforeUnmount(() => {
 
           <div v-if="visualSearch" class="vsearch-bar">
             <b>以图搜图已开启</b>
-            <span>按视觉相似度召回需要后端检索索引（POST /ai/search 当前未实现），开启后不会改变结果。</span>
+            <span>以图搜图暂未开放：当前只保留开关，开启后不会改变搜索结果。</span>
             <span class="spacer"></span>
             <button type="button" class="btn-ghost btn-sm" @click="visualSearch = false">
               退出以图搜图
@@ -1903,7 +2194,7 @@ onBeforeUnmount(() => {
             </div>
             <p v-else class="small muted grid-foot">
               已到本列表末尾（{{ visibleAssets.length }} 个）。
-              <template v-if="searchApplied">搜索只在已加载的 {{ loadedAssets.length }} 个素材内生效（后端无全文检索接口）。</template>
+              <template v-if="searchApplied">搜索只在已加载的 {{ loadedAssets.length }} 个素材内生效。</template>
             </p>
           </template>
 
@@ -1949,17 +2240,17 @@ onBeforeUnmount(() => {
         </aside>
       </div>
 
-      <!-- 回收站（按需展开，`AS-14`） -->
-      <section v-if="showRecycle" class="panel mt">
-        <div class="panel-head">
-          <div>
-            <h3>回收站</h3>
-            <div class="sub">
-              这里只列已移入回收站的素材。恢复到列表后状态重置为「可用」；彻底删除不可撤销，对象清理由运维按保留期执行。
-            </div>
-          </div>
-          <span class="chip">{{ recycleCountLabel }} 项</span>
-        </div>
+      <!-- 回收站（`AS-14`）：原型是弹窗不是内嵌区块（`renderRecycleModalHTML`，
+           `SparkRise(2).html:1439-1446`），点页头「回收站 (n)」弹出 -->
+      <Dialog
+        v-if="showRecycle"
+        :open="showRecycle"
+        title="素材回收站（保留 30 天）"
+        @update:open="(value: boolean) => { if (!value) showRecycle = false }"
+      >
+        <p class="small muted">误删素材可一键恢复至原项目，超过 30 天自动清理。</p>
+        <p v-if="deleteNotice" class="notice" data-testid="recycle-notice">{{ deleteNotice }}</p>
+
         <States v-if="recycleQuery.isPending.value" kind="loading" />
         <States
           v-else-if="recycleError"
@@ -1970,9 +2261,12 @@ onBeforeUnmount(() => {
           retryable
           @retry="recycleQuery.refetch()"
         />
-        <p v-else-if="recycleItems.length === 0" class="small muted">回收站是空的。</p>
+        <div v-else-if="recycleItems.length === 0" class="empty-block">
+          <b>回收站为空</b>
+          <span>删除的素材会在这里暂存 30 天</span>
+        </div>
         <p v-if="recycleTruncated" class="small muted">
-          回收站超过 {{ RECYCLE_PAGE_LIMIT }} 项，这里只列了前 {{ RECYCLE_PAGE_LIMIT }} 项（接口不分页总数）。
+          回收站超过 {{ RECYCLE_PAGE_LIMIT }} 项，这里只列了前 {{ RECYCLE_PAGE_LIMIT }} 项。
         </p>
         <ul v-if="recycleItems.length > 0" class="recycle-list">
           <li v-for="item in recycleItems" :key="item.asset_id">
@@ -1980,16 +2274,79 @@ onBeforeUnmount(() => {
             <span class="tmeta">{{ typeLabel(item.asset_type) }} · {{ formatBytes(item.size_bytes) }}</span>
             <button
               type="button"
-              class="btn-ghost btn-sm"
+              class="link"
               :disabled="!canManage || deleteBusy"
               @click="askDelete(item, 'restore')"
             >
               恢复
             </button>
-            <Button variant="danger" @click="askDelete(item, 'purge')">彻底删除</Button>
+            <button
+              type="button"
+              class="link danger"
+              :disabled="!canManage || deleteBusy"
+              @click="askDelete(item, 'purge')"
+            >
+              彻底删除
+            </button>
           </li>
         </ul>
-      </section>
+
+        <!-- 清空回收站失败：服务端 message + 人话原因，原码放 title（同删除失败的既有口径） -->
+        <p
+          v-if="recycleClearFailure"
+          class="field-error"
+          :title="recycleClearFailure.code ? `原码 ${recycleClearFailure.code}` : undefined"
+          data-testid="recycle-clear-failure"
+        >
+          {{ recycleClearFailure.message }}
+          <template v-if="recycleClearFailure.code">（{{ errorCodeLabel(recycleClearFailure.code) }}）</template>
+          <template v-if="recycleClearFailure.traceId"> · 追踪编号 {{ recycleClearFailure.traceId }}</template>
+        </p>
+
+        <!-- 二次确认就地展开（不再套一层 Dialog：原生 <dialog> 嵌套会抢焦点，写法同「删除标签确认」） -->
+        <div v-if="recycleClearConfirm" class="tag-delete-confirm" data-testid="recycle-clear-confirm">
+          <p class="small">
+            清空回收站？回收站里 <strong>{{ recycleItems.length }} 条</strong>素材将被<strong>彻底删除，无法恢复</strong>；
+            仍被活跃引用的素材会被跳过并在结果里说明。
+          </p>
+          <div class="row">
+            <button
+              type="button"
+              class="btn-ghost btn-sm"
+              :disabled="recycleClearBusy"
+              @click="recycleClearConfirm = false"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="btn-primary btn-sm"
+              :disabled="Boolean(recycleClearBlockedReason)"
+              :title="recycleClearBlockedReason"
+              @click="confirmClearRecycle"
+            >
+              {{ recycleClearBusy ? '正在清空…' : '确认清空回收站' }}
+            </button>
+          </div>
+        </div>
+
+        <template #footer>
+          <button
+            v-if="recycleItems.length > 0"
+            type="button"
+            class="btn-ghost btn-sm"
+            style="color: var(--sr-color-danger)"
+            :disabled="Boolean(recycleClearBlockedReason)"
+            :title="recycleClearBlockedReason"
+            data-testid="recycle-clear"
+            @click="askClearRecycle"
+          >
+            清空回收站
+          </button>
+          <span v-if="recycleItems.length > 0" class="spacer" />
+          <button type="button" class="btn-primary btn-sm" @click="showRecycle = false">关闭</button>
+        </template>
+      </Dialog>
 
       <!-- 区块 10：数字人管理（`AS-19` 头像档案） -->
       <section class="panel mt">
@@ -2001,8 +2358,10 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn-ghost btn-sm"
-            disabled
-            title="新建数字人需要完整的头像参数与肖像授权到期时间，本页未提供表单（AS-19 接口已就绪）"
+            data-testid="avatar-open-create"
+            :disabled="Boolean(avatarBlockedReason)"
+            :title="avatarBlockedReason"
+            @click="openAvatarDialog"
           >
             + 新建数字人
           </button>
@@ -2020,7 +2379,8 @@ onBeforeUnmount(() => {
               <b>{{ avatar.avatar_name }}</b>
               <p>{{ statusLabel(avatar.status) }} · 权利：{{ avatar.rights_status === 'cleared' ? '已清权' : '待确认' }}</p>
               <div class="small muted">
-                音色：{{ avatarParam(avatar, 'voice') }} · 语速：{{ avatarParam(avatar, 'speed') }}
+                音色：{{ avatarParam(avatar, 'voice') }} · 语速：{{ avatarParam(avatar, 'speed') }} ·
+                {{ avatarParam(avatar, 'template') }}
               </div>
               <div v-if="expandedAvatarId === avatar.avatar_id" class="small muted">
                 授权到期：{{ avatar.auth_expire ? new Date(avatar.auth_expire).toLocaleDateString() : '未登记' }}
@@ -2038,8 +2398,10 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="btn-ghost btn-sm"
-                disabled
-                title="头像参数编辑需要完整表单（音色 / 语速 / 肖像授权），本页未提供"
+                :disabled="Boolean(avatarEditBlockedReason)"
+                :title="avatarEditBlockedReason"
+                :data-testid="`avatar-config-${avatar.avatar_id}`"
+                @click="openAvatarEditDialog(avatar)"
               >
                 配置
               </button>
@@ -2149,7 +2511,7 @@ onBeforeUnmount(() => {
               :title="outcome.code ? `原码 ${outcome.code}` : undefined"
             >
               <span class="name">{{ outcome.name }}</span>
-              <template v-if="outcome.ok">已受理，解析任务 {{ outcome.taskId }}（入队 queued，结果以任务状态为准）</template>
+              <template v-if="outcome.ok">已受理，解析任务 {{ outcome.taskId }}（已进入队列，结果以任务状态为准）</template>
               <template v-else>
                 未受理：{{ outcome.message }}
                 <span v-if="outcome.code" class="small muted">（{{ errorCodeLabel(outcome.code) }}）</span>
@@ -2157,15 +2519,69 @@ onBeforeUnmount(() => {
             </li>
           </ul>
         </div>
-        <p class="small muted" data-testid="retry-mechanism">
-          {{ RETRY_MECHANISM }}。受理不等于解析完成：刷新后仍显示「解析失败」说明执行器还没跑完或再次失败。
-        </p>
-        <p class="small muted">
-          统计与表格基于{{ filters.businessNodeId ? '当前项目' : '当前素材库' }}最近
-          {{ catalog.length }} 条素材（后端无解析任务列表接口，这里按素材状态还原）。
-        </p>
       </section>
     </template>
+
+    <!-- 新建 / 配置数字人（`AS-19 POST` / `PATCH /avatars`）：字段照原型
+         `renderDigitalModalHTML`（`SparkRise(2).html:1747-1764`），另补 `auth_expire`——
+         原型没有、接口必填 -->
+    <Dialog
+      v-if="showAvatarDialog"
+      :open="showAvatarDialog"
+      :title="avatarDialogTitle"
+      @update:open="(value: boolean) => { if (!value) showAvatarDialog = false }"
+    >
+      <p class="small muted">保存后将同步到当前项目素材库，口播生成时自动调用</p>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="dg-name">数字人名称 <span class="req">*</span></label>
+          <input id="dg-name" v-model="avatarForm.name" data-autofocus placeholder="数字人 · 新形象" />
+        </div>
+        <div class="field">
+          <label for="dg-short">头像简称（1字）</label>
+          <input id="dg-short" v-model="avatarForm.shortName" maxlength="2" placeholder="新" />
+        </div>
+        <div class="field">
+          <label for="dg-voice">配音音色</label>
+          <select id="dg-voice" v-model="avatarForm.voice">
+            <option v-for="voice in avatarVoiceOptions" :key="voice" :value="voice">{{ voice }}</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="dg-speed">播报语速</label>
+          <select id="dg-speed" v-model="avatarForm.speed">
+            <option v-for="speed in avatarSpeedOptions" :key="speed" :value="speed">{{ speed }}</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="dg-template">口播风格 / 模板</label>
+        <input id="dg-template" v-model="avatarForm.template" />
+      </div>
+
+      <div class="field">
+        <label for="dg-expire">肖像授权到期时间 <span class="req">*</span></label>
+        <input id="dg-expire" v-model="avatarForm.authExpireLocal" type="datetime-local" />
+        <p class="field-note">
+          不支持「永久授权」：到期后该数字人不能继续用于口播，需续期。
+        </p>
+      </div>
+
+      <p v-if="avatarError" class="field-error" :title="avatarError.code ? `原码 ${avatarError.code}` : undefined">
+        {{ avatarError.message }}
+      </p>
+
+      <template #footer>
+        <button type="button" class="btn-ghost btn-sm" :disabled="avatarSaving" @click="showAvatarDialog = false">
+          取消
+        </button>
+        <button type="button" class="btn-primary btn-sm" :disabled="avatarSaving" @click="submitAvatar">
+          {{ avatarSaving ? '保存中…' : '保存数字人' }}
+        </button>
+      </template>
+    </Dialog>
 
     <!--
       多级标签（`AS-06`/`AS-07` 分类树）。

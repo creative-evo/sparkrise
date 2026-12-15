@@ -271,3 +271,89 @@ describe('生成内容日历：6 个输入值带进 /plan', () => {
     wrapper.unmount()
   })
 })
+
+/**
+ * 提示词卡片区不能再写死 mock（原型那 8 张「夏日咖啡新品…」+ 假播放量）。
+ * 用户要求读库：卡片 = 当前计划的真实日历条目，没数据就空态。
+ */
+describe('提示词卡片读库（不写死示例模板）', () => {
+  const PLAN = {
+    plan_id: 'plan-1',
+    product_stage: 'launch',
+    audience: '都市白领',
+    scenes: [],
+    selling_points: [],
+    content_style: {},
+    platforms: [],
+    plan_period: '2026-12',
+    period_start: null,
+    period_end: null,
+    status: 'draft',
+    budget: null,
+    pricing_currency: null,
+    knowledge_ids: [],
+    brand_constraints: null,
+    custom_fields: {},
+    workflow_run_id: null,
+    revision: 1,
+    confirmed_at: null,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+  }
+
+  function primeWithItems(items: unknown[]): void {
+    getMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/asset/brands') return { items: [], next_cursor: null }
+      if (path === '/api/v1/plan/plans') return { items: [PLAN], next_cursor: null }
+      if (path === '/api/v1/plan/content-items') return { items, next_cursor: null }
+      if (path === '/api/v1/distribution/publish-tasks') {
+        return { items: [], next_cursor: null, summary: { by_status: {} } }
+      }
+      if (path === '/api/v1/insight/metric-observations') return { items: [], next_cursor: null }
+      if (path === '/api/v1/asset/assets') return { items: [], next_cursor: null }
+      throw new Error(`unexpected GET ${path}`)
+    })
+  }
+
+  it('没有计划 / 没有条目时给空态，绝不显示写死的示例卡片', async () => {
+    primeApis()
+    const { wrapper } = await mountHome()
+
+    expect(wrapper.find('[data-testid="home-gallery-empty"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('还没有营销计划')
+    expect(wrapper.text()).not.toContain('夏日咖啡新品')
+    expect(wrapper.text()).not.toContain('2.8w')
+    wrapper.unmount()
+  })
+
+  it('有条目时卡片来自真实条目（标题 / 类型 / 日期），点一下填进描述', async () => {
+    const today = new Date()
+    const schedule = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+    primeWithItems([
+      {
+        content_id: 'cnt-1',
+        plan_id: 'plan-1',
+        schedule_date: schedule,
+        content_type: 'video',
+        title: '真实条目标题',
+        status: 'confirmed',
+        current_script_revision_id: null,
+        confirmed_script_revision_id: null,
+        requires_reconfirmation: false,
+        revision: 1,
+        updated_at: '2026-12-01T00:00:00Z',
+      },
+    ])
+    const { wrapper } = await mountHome()
+
+    const tile = wrapper.find('[data-testid="home-gallery"] .tile')
+    expect(tile.exists()).toBe(true)
+    expect(tile.text()).toContain('真实条目标题')
+    // 播放量是假的，不能出现
+    expect(wrapper.text()).not.toContain('2.8w')
+
+    await tile.trigger('click')
+    expect((wrapper.find('#home-prompt').element as HTMLTextAreaElement).value).toContain('真实条目标题')
+    wrapper.unmount()
+  })
+})

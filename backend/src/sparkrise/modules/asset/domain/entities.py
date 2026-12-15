@@ -42,12 +42,19 @@ class AssetStatus(StrEnum):
 
     真实枚举以 DB 为准；这里覆盖已确认的值，未确认的用 ``UNKNOWN`` 兜底
     以便读取历史数据时不抛异常。
+
+    ``DELETING`` 是**清理意图态**（不是新表新列）：``AS-13`` ``purge`` 与
+    清空回收站把素材对象的清单标 ``deleting`` 时，素材主档也置成它。
+    列是 ``VARCHAR(32)``（`db/ddl-DB-02.sql:629`）不是 ENUM，加值不用改 DDL；
+    它同时是「回收站视图不再列这一行」的判据（已下清理指令、不可恢复）。
     """
 
     PENDING = "pending"
     READY = "ready"
     FAILED = "failed"
     DELETED = "deleted"
+    #: 已标记清理（对象清单已进 ``deleting``，等运维 GC）
+    DELETING = "deleting"
     UNKNOWN = "unknown"
 
     @classmethod
