@@ -373,6 +373,18 @@ describe('品牌弹窗结构对齐原型 renderBrandForm', () => {
     expect(wrapper.text()).toContain('请填写调性标签')
     expect(calls.filter((call) => call.method !== 'GET')).toEqual([])
 
+    // 逐字段反馈：缺「调性标签」时红框 + 行内错误绑在 #bfTone 所属的 .field 上，
+    // 不再是底部一行脱离字段的红字（用户反馈「填了标签还是不能添加」）
+    const toneField = wrapper.find('#bfTone').element.closest('.field') as HTMLElement
+    expect(toneField.className).toContain('is-invalid')
+    expect(wrapper.find('#bfToneError').exists()).toBe(true)
+    expect(wrapper.find('#bfTone').attributes('aria-invalid')).toBe('true')
+    // 填上后该字段错误立即清除
+    await wrapper.find('#bfTone').setValue('温柔')
+    await flushPromises()
+    expect(wrapper.find('#bfToneError').exists()).toBe(false)
+    expect((wrapper.find('#bfTone').element.closest('.field') as HTMLElement).className).not.toContain('is-invalid')
+
     wrapper.unmount()
   })
 })

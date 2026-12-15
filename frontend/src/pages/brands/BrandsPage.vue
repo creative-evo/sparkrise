@@ -522,6 +522,7 @@ function resetForm(next: BrandForm) {
   Object.assign(form, next)
   baseline.value = JSON.stringify(form)
   saveError.value = null
+  fieldErrors.value = {}
 }
 
 // ---------------------------------------------------------------------------
@@ -851,15 +852,29 @@ function finishSave(brand: BrandView, name: string) {
  * 原型三个必填（`品牌名称 *` / `调性标签 *` / `目标人群 *`）。
  * 禁用词在原型 A 的 `renderBrandForm` 里**没有** `*`（只有品牌档案 tab 才有），按 A 走。
  */
-function validate(): string | null {
+interface BrandFieldErrors {
+  name?: string
+  tone?: string
+  audience?: string
+  project?: string
+}
+
+/**
+ * 逐字段校验：不仅返回第一条错误文案，还告诉模板是哪一栏错——
+ * 用户反馈「填写了标签还是不能添加」的根因是必填列表里有「调性标签」，
+ * 而用户填的是品牌名称旁的「Slogan」/误把「行业」当标签；只在底部
+ * 红字写「请填写调性标签」时，用户看不出该填哪一格。所以红框 + 字段内红字。
+ */
+function validateFields(): BrandFieldErrors {
+  const errors: BrandFieldErrors = {}
   if (!form.name.trim()) {
-    return '请填写品牌名称'
+    errors.name = '请填写品牌名称'
   }
   if (!form.tone_tags.trim()) {
-    return '请填写调性标签'
+    errors.tone = '请填写调性标签'
   }
   if (!form.target_audience.trim()) {
-    return '请填写目标人群'
+    errors.audience = '请填写目标人群'
   }
   // 有多个项目又没选归属项目、但三项产品级字段已经填了内容 → 必须让用户说清写到哪。
   // 三项全空就不拦：只改品牌级字段的人不该因为「没选项目」被卡住。
@@ -868,9 +883,9 @@ function validate(): string | null {
     productNodeId.value === null &&
     hasProductInput()
   ) {
-    return '请选择这三个产品字段归属的项目'
+    errors.project = '请选择这三个产品字段归属的项目'
   }
-  return null
+  return errors
 }
 
 /**
@@ -1000,13 +1015,30 @@ async function saveProductProfile(): Promise<void> {
   }
 }
 
+const fieldErrors = ref<BrandFieldErrors>({})
+
+/** 用户改了任意字段就清掉该字段的红框（避免改完还挂着旧错误）。 */
+function clearFieldError(field: keyof BrandFieldErrors): void {
+  if (fieldErrors.value[field] !== undefined) {
+    const next = { ...fieldErrors.value }
+    delete next[field]
+    fieldErrors.value = next
+  }
+  if (saveError.value !== null && Object.keys(fieldErrors.value).length === 0) {
+    saveError.value = null
+  }
+}
+
 async function save() {
   saveError.value = null
-  const invalid = validate()
+  const errors = validateFields()
+  fieldErrors.value = errors
+  const invalid = errors.name ?? errors.tone ?? errors.audience ?? errors.project ?? null
   if (invalid !== null) {
     saveError.value = invalid
     return
   }
+  fieldErrors.value = {}
   const target = editingBrand.value
   const name = form.name.trim()
   saving.value = true
@@ -1673,7 +1705,7 @@ watch(brands, (items) => {
       </p>
 
       <div class="form-grid">
-        <div class="field">
+        <div class="field" :class="{ 'is-invalid': fieldErrors.name }">
           <label for="bfName">品牌名称 <span class="req">*</span></label>
           <input
             id="bfName"
@@ -1681,24 +1713,40 @@ watch(brands, (items) => {
             maxlength="255"
             placeholder="例如：星野咖啡"
             data-autofocus
+            :aria-invalid="fieldErrors.name ? 'true' : undefined"
+            :aria-describedby="fieldErrors.name ? 'bfNameError' : undefined"
+            @input="clearFieldError('name')"
           />
+          <p v-if="fieldErrors.name" id="bfNameError" class="field-error">{{ fieldErrors.name }}</p>
         </div>
         <div class="field">
           <label for="bfSlogan">Slogan</label>
           <input id="bfSlogan" v-model="form.slogan" maxlength="512" />
         </div>
-        <div class="field">
+        <div class="field" :class="{ 'is-invalid': fieldErrors.tone }">
           <label for="bfTone">调性标签 <span class="req">*</span></label>
-          <input id="bfTone" v-model="form.tone_tags" placeholder="例如：温柔 / 克制" />
+          <input
+            id="bfTone"
+            v-model="form.tone_tags"
+            placeholder="例如：温柔 / 克制"
+            :aria-invalid="fieldErrors.tone ? 'true' : undefined"
+            :aria-describedby="fieldErrors.tone ? 'bfToneError' : undefined"
+            @input="clearFieldError('tone')"
+          />
+          <p v-if="fieldErrors.tone" id="bfToneError" class="field-error">{{ fieldErrors.tone }}</p>
         </div>
-        <div class="field">
+        <div class="field" :class="{ 'is-invalid': fieldErrors.audience }">
           <label for="bfAudience">目标人群 <span class="req">*</span></label>
           <input
             id="bfAudience"
             v-model="form.target_audience"
             maxlength="512"
             placeholder="例如：25-35 岁通勤女性"
+            :aria-invalid="fieldErrors.audience ? 'true' : undefined"
+            :aria-describedby="fieldErrors.audience ? 'bfAudienceError' : undefined"
+            @input="clearFieldError('audience')"
           />
+          <p v-if="fieldErrors.audience" id="bfAudienceError" class="field-error">{{ fieldErrors.audience }}</p>
         </div>
         <!--
           原型 A 这里是**一个**输入框「禁用词（逗号分隔）」，后端把中英分两列存
@@ -1750,7 +1798,7 @@ watch(brands, (items) => {
         product_views「从原brand字段移入」），只能挂项目节点。所以先让用户指定
         归属项目；品牌下没有项目就置灰并说明——不猜、也不写到品牌节点上。
       -->
-      <div class="field">
+      <div class="field" :class="{ 'is-invalid': fieldErrors.project }">
         <label for="bfProject">产品级字段归属项目</label>
         <select
           id="bfProject"
@@ -1810,6 +1858,9 @@ watch(brands, (items) => {
       </div>
 
       <p v-if="saveError" class="sr-field__error" role="alert">{{ saveError }}</p>
+      <p v-if="Object.keys(fieldErrors).length > 0" class="field-note field-note--error">
+        请检查标红的字段（带 * 的是必填项）
+      </p>
 
       <div class="row bm-dialog-actions">
         <Button @click="dialogOpen = false">取消</Button>
@@ -1934,3 +1985,16 @@ watch(brands, (items) => {
     </Dialog>
   </div>
 </template>
+
+<style scoped>
+.field.is-invalid .sr-input,
+.field.is-invalid input {
+  border-color: var(--sr-color-danger, #d92d20);
+}
+
+.field-error {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--sr-color-danger, #d92d20);
+}
+</style>
