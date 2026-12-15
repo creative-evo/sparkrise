@@ -19,10 +19,10 @@ import { isRetryableReadError } from '@/shared/api/errors'
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      // 网络抖动/瞬时连接重置：纯读最多重试 2 次（300ms 起步指数退避）。
+      // 网络抖动/瞬时连接重置：纯读最多重试 3 次（500ms 起步指数退避，总窗口约 5s）。
       // 401/403/409/422 等仍不重试（isRetryableReadError 只放行 network 与 E0007）。
-      retry: (failureCount, error) => failureCount < 2 && isRetryableReadError(error),
-      retryDelay: (attempt) => Math.min(300 * 2 ** attempt, 1500),
+      retry: (failureCount, error) => failureCount < 3 && isRetryableReadError(error),
+      retryDelay: (attempt) => Math.min(500 * 2 ** attempt, 3000),
       refetchOnWindowFocus: false,
       staleTime: 30_000,
       gcTime: 5 * 60_000,

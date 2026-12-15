@@ -102,7 +102,7 @@ export async function send<T>(request: TransportRequest): Promise<TransportRespo
     // 就地重试一次再判定失败：用户「隔一会儿再用」时最常见的正是这种一次性抖动。
     // 写请求绝不自动重放（03 §19：超时后必须先查原单）。
     if (request.method === 'GET' && !request.signal?.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, 250))
+      await new Promise((resolve) => setTimeout(resolve, 400))
       try {
         response = await doFetch()
       } catch (retryCause) {
