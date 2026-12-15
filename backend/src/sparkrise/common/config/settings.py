@@ -142,12 +142,33 @@ class Settings(BaseSettings):
     log_queue_size: int = Field(default=256, ge=16, le=4096)
     log_file_size: int = Field(default=20 * 1024 * 1024, ge=1024 * 1024)
     log_backup_count: int = Field(default=3, ge=1, le=10)
+    #: 写日志文件的目录（`37` §13.1「每 workload 独立日志卷」→ compose 挂
+    #: /app/logs）。留空 = 只写 stdout（dev 默认仍写 ./logs 兼容旧行为）。
+    #: 由部署侧 env 设为 /app/logs 后，Alloy 的 loki.source.file 才能采到
+    #: 受控 JSON 行（`59` D-13：不采容器 stdout）。
+    log_dir: str = ""
     trace_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
 
     # ---- 9. HTTP ----
     http_host: str = "0.0.0.0"
     http_port: int = Field(default=8000, ge=1, le=65535)
     trusted_proxy_ips: str = "127.0.0.1"
+
+    # ---- 9.1 监控指标（`59` §3.1/§3.2，默认全关）----
+    #
+    # `extra="forbid"` 下新增环境变量必须先在此声明，否则进程启动即失败。
+    # 默认值全部是**安全关闭**：不给默认口令/地址，不开端点也不写文件——
+    # 「没配」在运行期表现为明确不可用，而不是"配了但打不通"。
+    metrics_enabled: bool = False
+    #: 每个 workload 自己的 textfile 目录（如 /run/sparkrise/metrics）；留空 = 不写 .prom
+    metrics_textfile_dir: str = ""
+    #: 新鲜度阈值，3× 10 秒心跳（`59` D-07）
+    metrics_stale_seconds: int = Field(default=30, ge=10, le=600)
+    #: 受审 Nginx 注入的用途 header 名与值（值取自只读 Secret，不进日志/repr）
+    metrics_proxy_header_name: str = "x-metrics-proxy"
+    metrics_proxy_header_value: SecretStr = SecretStr("")
+    #: 受审 Nginx 的来源地址白名单（逗号分隔 IP/CIDR）；留空 = 拒绝一切来源
+    metrics_trusted_proxy_cidrs: str = ""
 
     # ---- 10. 外部依赖 ----
     provider_alias_llm: str = ""

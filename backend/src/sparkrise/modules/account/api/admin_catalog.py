@@ -706,11 +706,14 @@ _AUDIT_ACTIONS_ALL: frozenset[str] = frozenset(
         "account.login.success",
         "account.login.failed",
         "account.login.rate_limited",
+        "account.registration.rate_limited",
         "account.logout",
         "account.session.revoked",
         "account.password.changed",
         "account.invitation.issued",
         "account.invitation.claimed",
+        # 自助注册：与邀请领取并列的开户路径，写了必须能查出来
+        "account.registered",
         "account.csrf.rejected",
         # `AC-21` 退款申请（`UE-audit-02` 补）：资金动作必须对 A/R 可见，
         # 否则写进审计表也查不出来——「写了但看不见」等于没写。

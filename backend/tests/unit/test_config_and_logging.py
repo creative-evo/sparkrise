@@ -45,6 +45,14 @@ class TestSettings:
         assert s.db_name == "sparkrise"
         assert s.db_pool_size == 4
         assert s.db_max_overflow == 0
+        # 日志文件目录默认空 = 只写 stdout（`59` D-13：不采 stdout 需部署显式设 /app/logs）
+        assert s.log_dir == ""
+
+    def test_log_dir_can_be_set_for_file_logging(self, base_env: None) -> None:
+        from sparkrise.common.config.settings import Settings
+
+        s = Settings(log_dir="/app/logs")
+        assert s.log_dir == "/app/logs"
 
     def test_keyprefix_auto_generated(self, base_env: None) -> None:
         """`24` §22：``sr:celery:v1:{environment}:``，不含 pool/workload。"""

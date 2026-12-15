@@ -31,12 +31,15 @@ import signal
 import time
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from sparkrise.common.config.settings import Environment, Settings, Workload, get_settings
 from sparkrise.common.contracts.envelopes import ModuleName
 from sparkrise.common.observability.logging import configure_logging, get_logger, log_extra
+from sparkrise.common.observability.textfile import write_workload_prom
 from sparkrise.runtime.async_bridge import get_bridge
+from sparkrise.runtime.heartbeat import Heartbeat
 
 if TYPE_CHECKING:
     from sparkrise.runtime.outbox_pump import OutboxPump
@@ -301,6 +304,27 @@ class ControlLoop:
         }
 
 
+def _metrics_heartbeat(settings: Settings, loop: ControlLoop) -> Heartbeat:
+    """control 的 10 秒心跳：原子重写自身 ``.prom``（空闲也写）。
+
+    ``probe_status`` 由 ``stats`` 派生而不是新造指标名：登记表（`59` §3.6）没有
+    control 计数器行，未登记前不发明新指标名。
+    """
+
+    def _beat() -> None:
+        stats = loop.stats
+        if int(stats["modules_in_backoff"]):
+            status = "degraded"
+        elif int(stats["modules_registered"]) == 0:
+            # 一个扫描端口都没装配 = 采样不出结论，报 unknown，不报 ok
+            status = "unknown"
+        else:
+            status = "ok"
+        write_workload_prom(settings, probe_status=status)
+
+    return Heartbeat(settings, _beat)
+
+
 async def _main() -> None:
     """control 进程入口（``python -m sparkrise.runtime.control``）。"""
     settings = get_settings()
@@ -319,7 +343,12 @@ async def _main() -> None:
         gate = await load_signed_config(settings)
         gate.start_refresh()  # 到期前自动续期；control 有自己的 async 主循环，挂得住
 
-    configure_logging(settings)
+    # 显式配置了 log_dir（部署侧 /app/logs）→ 同时写 <workload>.log 供 Alloy 采；
+    # 未配置只写 stdout（与 dev 兼容）。
+    configure_logging(
+        settings,
+        log_dir=Path(settings.log_dir) if settings.log_dir else None,
+    )
 
     loop = ControlLoop(settings=settings, signed_config=gate)
     # **装配各模块的 ScanPort**：由 scan_ports.build_ports 负责，
@@ -353,6 +382,12 @@ async def _main() -> None:
     # 优雅停止：SIGTERM/SIGINT 后完成当前轮再退出
     stop_event = asyncio.Event()
 
+    # 自身 .prom：`24` §20 要求 control 原子写自身 textfile，**不**新开
+    # HTTP 暴露/Nacos 注册/诊断 DB 池——所以这里只在已有主循环旁边挂一个
+    # 10 秒心跳（D-16），复用 `stats` 快照。
+    heartbeat = _metrics_heartbeat(settings, loop)
+    heartbeat.start()
+
     def _handle(sig: int) -> None:
         log.info(
             "收到停止信号",
@@ -373,6 +408,7 @@ async def _main() -> None:
         await stop_event.wait()
         await asyncio.wait_for(runner, timeout=30)
     finally:
+        heartbeat.stop()
         if gate is not None:
             await gate.stop_refresh()
 

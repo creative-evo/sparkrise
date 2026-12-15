@@ -79,6 +79,15 @@ class TestPublicVerdicts:
         """`/api/v1/account/auth/invitation` 无对应路由，属遗留，已不合并。"""
         assert "/api/v1/account/auth/invitation" not in public_paths.PUBLIC_PREFIXES
 
+    def test_internal_metrics_is_public_exact(self) -> None:
+        """`31` §17/§22：监控网只读指标无客户会话，靠私网 mTLS + 用途 header。
+
+        只精确放行这一条路径（不前缀放行）：端点自身做三件校验，缺一即 403/404；
+        这里只保证守卫**不因缺会话**在中间件层拦掉它。
+        """
+        assert _is_public("/internal/metrics") is True
+        assert _is_public("/internal/metrics/other") is False
+
 
 class TestGuardInternals:
     """守卫内部两条**顺序/依赖**约束——都由别处的经验教训换来。"""

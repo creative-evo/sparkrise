@@ -37,6 +37,7 @@ DB *可达性* 是另一回事：探测失败只记 ERROR，不退出子进程�
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -44,7 +45,16 @@ from typing import TYPE_CHECKING, Any
 
 from sparkrise.common.config.settings import Environment, Settings, Workload, get_settings
 from sparkrise.common.db import build_engine
-from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.observability.logging import (
+    get_logger,
+    log_extra,
+)
+from sparkrise.common.observability.textfile import (
+    child_bootstrap_pid,
+    mark_child_bootstrapped,
+    write_workload_prom,
+)
+from sparkrise.runtime.heartbeat import Heartbeat
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -181,6 +191,149 @@ def install_worker_assembly(
 
 
 # ---------------------------------------------------------------------------
+# worker 父进程：自身 .prom（`24` §20 / `59` §3.2 W-15）
+# ---------------------------------------------------------------------------
+
+#: 父进程心跳（模块级持有，避免被 GC；每进程只有一个）
+_PARENT_HEARTBEAT: Heartbeat | None = None
+
+
+def _alive_child_pids(worker: Any) -> set[int]:
+    """父进程视角的子进程存活集合。
+
+    Celery 的 prefork ``TaskPool`` 自身没有 ``processes`` 属性：真正的子进程列表在
+    ``worker.pool._pool._pool``（billiard ``Pool._pool`` 是 ``WorkerProcess`` 列表，
+    每个有 ``pid`` 与 ``is_alive()``）。只读这一层的旧实现永远拿到空集，会把
+    正常 worker 误报成 ``child_alive=0`` / ``probe_status=failed``。
+
+    兼容测试替身：也接受 ``worker.pool.processes``（dict 或可迭代）与
+    ``worker.pool._pool`` 直接是进程列表的简化模型。
+    """
+    pool = getattr(worker, "pool", None)
+    processes = getattr(pool, "processes", None)
+    if processes is None:
+        # billiard Pool._pool 才是进程列表；再套一层兼容测试替身
+        processes = getattr(getattr(pool, "_pool", None), "_pool", None)
+    if processes is None:
+        processes = getattr(pool, "_pool", None)
+    items = processes.items() if isinstance(processes, dict) else (
+        (getattr(p, "pid", None), p) for p in (processes or [])
+    )
+    alive: set[int] = set()
+    for pid, proc in items:
+        if pid is None:
+            continue
+        try:
+            if proc.is_alive():
+                alive.add(int(pid))
+        except Exception:  # noqa: BLE001 - 取不到的进程按"不可证存活"处理
+            continue
+    return alive
+
+
+def start_parent_heartbeat(
+    worker: Any, *, settings: Settings | None = None
+) -> Heartbeat:
+    """worker **父进程**的 10 秒心跳：原子重写自身 ``.prom``。
+
+    - ``sr_worker_child_alive``：父综合 prefork 池的子进程存活（父是唯一能看到
+      全部子进程的地方，不另把子进程当 workload）
+    - ``sr_worker_bootstrap_ready``：子进程装配成功后写的 pid 证据是否落在存活
+      集合里——**活着 ≠ 装配好了**
+    - 父进程仍为 0 DB 连接（`24` §15.1）：这里只读内存里的池进程对象与一个
+      pid 文件，不建 Engine/Session
+    """
+    global _PARENT_HEARTBEAT
+    if _PARENT_HEARTBEAT is not None:
+        return _PARENT_HEARTBEAT
+
+    s = settings or get_settings()
+    from sparkrise.runtime.role_registry import role_for
+
+    role = role_for(s.workload)
+    execution_slots = role.concurrency if role is not None else None
+
+    def _beat() -> None:
+        alive = _alive_child_pids(worker)
+        bootstrapped = child_bootstrap_pid(s)
+        child_alive = 1 if alive else 0
+        bootstrap_ready = 1 if (bootstrapped is not None and bootstrapped in alive) else 0
+        if not child_alive:
+            # 停执行子但父存活：父心跳不得把这种情况盖成"健康"（`49` §7 验收点）
+            status = "failed"
+        elif not bootstrap_ready:
+            status = "degraded"
+        else:
+            status = "ok"
+        write_workload_prom(
+            s,
+            probe_status=status,
+            child_alive=child_alive,
+            bootstrap_ready=bootstrap_ready,
+            execution_slots=execution_slots,
+        )
+
+    hb = Heartbeat(s, _beat)
+    hb.start()
+    _PARENT_HEARTBEAT = hb
+    return hb
+
+
+# ---------------------------------------------------------------------------
+# worker 日志文件输出（`37` §13.1 / `59` D-13）
+# ---------------------------------------------------------------------------
+
+#: 当前进程是否已配置过 log.v1 文件输出（configure_logging 每进程只调一次）
+_WORKER_FILE_LOGGING_READY = False
+
+
+def _ensure_worker_file_logging(s: Settings) -> None:
+    """配置了 ``log_dir`` 时，给 worker 的 root logger 挂一个 log.v1 文件 handler。
+
+    ⚠️ 这里**不**调用 ``configure_logging``：它会把 root 的 handler 换成
+    ``QueueHandler`` + ``StreamHandler(sys.stdout)``，而 Celery 的
+    ``worker_redirect_stdouts`` 会把 ``sys.stdout`` 换成 logging 写入 →
+    写 stdout 的 StreamHandler 又触发 celery.redirected 记录 → **无限自
+    循环**（实测 worker 日志卷 5 万条 celery.redirected / 几十 MB）。
+    所以只**增**一个 ``RotatingFileHandler``（log.v1 formatter）到 root，
+    保留 Celery 自己的 stdout handler 不动。
+    """
+    global _WORKER_FILE_LOGGING_READY
+    if _WORKER_FILE_LOGGING_READY or not s.log_dir:
+        return
+    from pathlib import Path
+
+    from sparkrise.common.observability.logging import LogV1Formatter
+
+    try:
+        log_dir = Path(s.log_dir)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        from logging.handlers import RotatingFileHandler
+
+        file_handler = RotatingFileHandler(
+            log_dir / f"{s.workload.value}.log",
+            maxBytes=s.log_file_size,
+            backupCount=s.log_backup_count,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(LogV1Formatter(s))
+        root = logging.getLogger()
+        # 幂等：绝不重复加同一路径的 handler（子进程重启/force 重装时）
+        for h in list(root.handlers):
+            if isinstance(h, RotatingFileHandler) and getattr(h, "baseFilename", None) == str(
+                log_dir / f"{s.workload.value}.log"
+            ):
+                _WORKER_FILE_LOGGING_READY = True
+                return
+        root.addHandler(file_handler)
+        if root.level > logging.INFO:
+            root.setLevel(logging.INFO)
+    except OSError:  # 日志目录不可写不得拦住 worker 装配
+        return
+    _WORKER_FILE_LOGGING_READY = True
+
+
+# ---------------------------------------------------------------------------
 # 生产入口：worker_process_init 调用
 # ---------------------------------------------------------------------------
 
@@ -205,6 +358,11 @@ def bootstrap_worker_process(
 
     started = time.monotonic()
     s = settings or get_settings()
+
+    # 配置了 log_dir（部署侧 /app/logs）→ 启用 log.v1 文件输出（<workload>.log），
+    # 供 Alloy loki.source.file 采受控 JSON 行（`59` D-13 不采 stdout）。
+    # 每个子进程只配置一次（configure_logging 必须只调一次）。
+    _ensure_worker_file_logging(s)
 
     # worker 只能以 worker workload 启动：以 web 装配会把池预算算成 4，
     # 六个 worker × 4 直接撞穿 MySQL max_connections（`24` §15.1）。
@@ -271,6 +429,8 @@ def bootstrap_worker_process(
         elapsed_ms=elapsed_ms,
     )
     _LAST_ERROR = None
+    # 子进程的初始化证据：父进程据此区分"子活着"和"子已装配好"（`59` §3.2）
+    mark_child_bootstrapped(s)
     log.info(
         f"worker 子进程装配完成（workload={s.workload.value}, db={db_probe}）",
         extra=log_extra(event_name="worker.bootstrap.ready", duration_ms=elapsed_ms),
@@ -352,6 +512,7 @@ def _worker_loop() -> asyncio.AbstractEventLoop:
 def reset_worker_bootstrap() -> None:
     """清掉装配结果与注入点，模拟「新子进程」或「未装配」。"""
     global _STATE, _LAST_ERROR, _SIGNED_CONFIG, _SIGNED_CONFIG_ENFORCED
+    global _PARENT_HEARTBEAT
     from sparkrise.runtime import tasks as runtime_tasks
     from sparkrise.runtime.async_bridge import reset_bridge_for_tests
 
@@ -361,3 +522,6 @@ def reset_worker_bootstrap() -> None:
     _LAST_ERROR = None
     _SIGNED_CONFIG = None
     _SIGNED_CONFIG_ENFORCED = False
+    if _PARENT_HEARTBEAT is not None:
+        _PARENT_HEARTBEAT.stop()
+        _PARENT_HEARTBEAT = None

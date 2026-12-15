@@ -126,7 +126,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 2. 日志
     from pathlib import Path
 
-    log_dir = Path("logs") if settings.environment.value == "dev" else None
+    # 日志文件目录：显式配置 ``log_dir`` 优先（生产/staging 由部署设置为
+    # /app/logs，对应每 workload 独立日志卷，供 Alloy 采 .log）；未配置时
+    # 仅 dev 写本地 ./logs 兼容旧行为，其余只写 stdout。
+    if settings.log_dir:
+        log_dir = Path(settings.log_dir)
+    else:
+        log_dir = Path("logs") if settings.environment.value == "dev" else None
 
     # 2.5 生产：取并验签 Nacos 整版快照（§12.2 首次无有效快照拒业务启动）。
     #     **在装配任何资源之前**做：快照过不了，就不该先建连接池再被别人调用。
@@ -279,11 +285,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # 4. ready
     state.ready = True
+
+    # 4.5 监控心跳：web 的 10 秒心跳在装配期起（`59` W-11）；metrics_enabled=False
+    #     时 Heartbeat 不启线程，只刷一次内存快照，无对外可见内容。
+    #     启动失败不阻止 web 就绪（观测不得进入业务关键路径，`49` §7 末）。
+    try:
+        from sparkrise.app.internal_metrics import start_web_heartbeat
+
+        start_web_heartbeat(settings, state)
+    except Exception as exc:  # noqa: BLE001 - 指标装配失败不影响业务启动
+        log.warning(
+            "web 指标心跳未启动（不影响业务）",
+            extra={"event_name": "app.metrics.start_failed",
+                   "error_type": type(exc).__name__},
+        )
+
     try:
         yield
     finally:
         # 5. 关闭：先摘 ready，让 readiness 立刻失败，再释放资源
         state.ready = False
+        try:
+            from sparkrise.app.internal_metrics import stop_web_heartbeat
+
+            stop_web_heartbeat()
+        except Exception:  # noqa: BLE001 - 关闭阶段不因指标清理抛异常
+            pass
         log.info("web 关闭", extra={"event_name": "app.shutdown"})
 
         if state.signed_config is not None:

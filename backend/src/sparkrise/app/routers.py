@@ -70,6 +70,13 @@ def build_router() -> APIRouter:
             )
         return {"status": "ready"}
 
+    # ---------- 监控网只读指标（`31` §17/§22，路由表头已声明）----------
+    # 只有受审 Nginx 私网虚机（mTLS + metrics-proxy 用途 header）能到；
+    # 三件校验在 internal_metrics 里做，公网/console 侧由 Nginx 直接 404。
+    from sparkrise.app.internal_metrics import router as internal_metrics
+
+    router.include_router(internal_metrics)
+
     # ---------- 已实现的模块路由 ----------
     # account 的认证路由（登录/登出/会话查询）
     from sparkrise.modules.account.api.routes.auth import router as account_auth
@@ -114,6 +121,9 @@ def build_router() -> APIRouter:
     from sparkrise.modules.account.api.routes.points_quotes import (
         router as account_quotes,
     )
+    from sparkrise.modules.account.api.routes.registrations import (
+        router as account_registrations,
+    )
     from sparkrise.modules.account.api.routes.role_capabilities import (
         router as account_role_capabilities,
     )
@@ -130,6 +140,8 @@ def build_router() -> APIRouter:
     router.include_router(account_role_capabilities)
     router.include_router(account_quotes)
     router.include_router(account_invitations)
+    # 自助注册（与邀请并存的开户路径）：POST /api/v1/account/registrations
+    router.include_router(account_registrations)
     router.include_router(account_credentials)
 
     # plan 业务路由（计划 / 内容项 / 剧本修订 / 确认 / 回退 / 日历批量 / 导出）

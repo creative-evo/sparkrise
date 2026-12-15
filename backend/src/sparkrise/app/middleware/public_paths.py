@@ -41,6 +41,10 @@ PUBLIC_PREFIXES: tuple[str, ...] = (
     # 邀请领取必须免会话——用户此时还没有账号，无法登录。
     # 安全由 token 本身保证（一次性、绑定邮箱、有有效期）。
     "/api/v1/account/invitation-claims",
+    # 自助注册必须免会话——注册就是要拿到第一个账号，此前必然没有会话。
+    # 与 ``invitation-claims`` 同样**只在** PUBLIC_PREFIXES、不在 CSRF_EXEMPT：
+    # 未登录时 CsrfMiddleware 读不到 session 本就放行。
+    "/api/v1/account/registrations",
 )
 
 #: 免会话的**精确路径**（不做前缀匹配）。
@@ -52,6 +56,10 @@ PUBLIC_PREFIXES: tuple[str, ...] = (
 PUBLIC_EXACT: tuple[str, ...] = (
     # `03` §1 / `31` §52：GET /sessions 建立短时 preauth 事务
     "/api/v1/account/sessions",
+    # `31` §17/§22 监控网只读指标：无客户会话，身份由 private Nginx 的
+    # mTLS + metrics-proxy 用途 header 保证（端点内三件校验）。必须**精确匹配**，
+    # 否则前缀放行会让同名兄弟路径被误放行。
+    "/internal/metrics",
 )
 
 #: 免 CSRF 校验的不安全方法路径前缀（``CsrfMiddleware`` 放行）

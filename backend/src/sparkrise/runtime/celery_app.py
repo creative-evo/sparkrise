@@ -28,11 +28,12 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from enum import StrEnum
 
 from celery import Celery
-from celery.signals import worker_process_init, worker_process_shutdown
+from celery.signals import worker_process_init, worker_process_shutdown, worker_ready
 from kombu import Exchange, Queue
 
 from sparkrise.common.config.settings import Settings, Workload, get_settings
@@ -411,3 +412,21 @@ def _shutdown_worker_child(**kwargs: object) -> None:
     from sparkrise.runtime.async_bridge import get_bridge
 
     get_bridge().shutdown()
+
+
+@worker_ready.connect
+def _start_parent_metrics(**kwargs: object) -> None:
+    """``worker_ready``（**父进程**）：启动 10 秒心跳写自身 ``.prom``（`59` W-15）。
+
+    为什么在 ``worker_ready`` 而不是 ``worker_init``：心跳要综合**子进程**存活，
+    而此时 prefork 池已经建好（``sender.pool`` 可读）；逻辑仍在
+    ``app/worker_bootstrap.py``，这里只做延迟 import + 转发（runtime 不静态依赖 app）。
+    """
+    from sparkrise.app.worker_bootstrap import start_parent_heartbeat
+
+    try:
+        start_parent_heartbeat(kwargs.get("sender"))
+    except Exception as exc:  # noqa: BLE001 - 指标装配失败不得拦住 worker 启动
+        logging.getLogger(__name__).warning(
+            "worker 父进程指标心跳未启动（不影响消费队列）: %s", type(exc).__name__
+        )

@@ -60,11 +60,16 @@ class AuditAction(StrEnum):
     LOGIN_SUCCESS = "account.login.success"
     LOGIN_FAILED = "account.login.failed"
     LOGIN_RATE_LIMITED = "account.login.rate_limited"
+    #: 自助注册被 IP 维度限流拒绝（与 ``LOGIN_RATE_LIMITED`` 并列）
+    REGISTRATION_RATE_LIMITED = "account.registration.rate_limited"
     LOGOUT = "account.logout"
     SESSION_REVOKED = "account.session.revoked"
     PASSWORD_CHANGED = "account.password.changed"
     INVITATION_ISSUED = "account.invitation.issued"
     INVITATION_CLAIMED = "account.invitation.claimed"
+    #: 自助注册（与 ``INVITATION_CLAIMED`` 并列的第二条开户路径）：
+    #: **不是**「谁给谁授了权」，而是「这个租户被谁自己开出来了」。
+    ACCOUNT_REGISTERED = "account.registered"
     CSRF_REJECTED = "account.csrf.rejected"
     #: `AC-21` 退款申请（资金动作，`UE-audit-02` 补）。**不是出款**——
     #: 出款由渠道回调驱动，此处只记「谁在何时为哪笔订单发起了退款申请」。

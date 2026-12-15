@@ -43,7 +43,7 @@ from sparkrise.common.config.settings import Settings
 
 
 class Level(StrEnum):
-    """`37` §13.1 允许的 6 个级别。"""
+    """`37` §13.1 允许的 5 个级别。"""
 
     DEBUG = "debug"
     INFO = "info"
