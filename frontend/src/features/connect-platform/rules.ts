@@ -16,7 +16,7 @@ export const PLATFORM_LABELS: Record<string, string> = {
   douyin: '抖音',
   xiaohongshu: '小红书',
   shipinhao: '视频号',
-  bilibili: '哔哩哔哩',
+  bilibili: 'B站',
   kuaishou: '快手',
   weibo: '微博',
   youtube: 'YouTube (中国境外)',
