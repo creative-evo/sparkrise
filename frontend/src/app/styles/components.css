@@ -6774,3 +6774,244 @@
   color: var(--sr-color-text-muted);
   line-height: 1.6;
 }
+
+/* ==========================================================================
+ * 全局表单控件美化层（输入框 / 下拉框 / 文本域 / 复选框）
+ *
+ * 为什么放这里：各页面作用域（.sr-plan/.sr-assets/.sr-brands…）各自重写了
+ * input/select 的基础外观，样式不统一（有的 9px 圆角、有的 18px、有的边框
+ * 浅到看不清，原生 select 箭头还跟着系统走）。这一层用统一的选择器把**所有**
+ * 可见输入控件拉到同一套视觉上：
+ *   - 统一 10px 圆角、白底、统一描边（用足够对比度的 --sr-color-border-input）
+ *   - :hover 有轻微描边加深，:focus-visible 有紫色光圈（键盘可达）
+ *   - 原生 select 去掉系统箭头，换成内联 SVG 箭头（占位右 10px）
+ *   - 复选框统一紫色勾选色（accent-color）
+ * 选择器带上 :where 降低权重优先级以外的页面级覆盖（页面自己写更具体的
+ * 仍可覆盖），确保不改坏现有语义。
+ * ========================================================================== */
+
+:root {
+  --sr-control-radius: 10px;
+  --sr-control-height: 38px;
+  --sr-control-chevron: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%236f6f7d' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+}
+
+/* ---- 输入框 / 文本域通用美化 ---- */
+.sr-field input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']),
+.sr-field textarea,
+.sr-field select,
+.sr-input,
+input.sr-input,
+select.sr-input,
+textarea.sr-input {
+  width: 100%;
+  min-height: var(--sr-control-height);
+  padding: 8px 12px;
+  border: 1px solid var(--sr-color-border-input);
+  border-radius: var(--sr-control-radius);
+  background-color: var(--sr-color-surface);
+  color: var(--sr-color-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  outline: 0;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    background-color 0.15s ease;
+  box-shadow: 0 1px 2px rgb(24 24 31 / 4%);
+}
+
+.sr-field textarea,
+textarea.sr-input {
+  min-height: 84px;
+  resize: vertical;
+  padding: 10px 12px;
+}
+
+/* 悬停：描边加深一点，给出「可交互」的暗示 */
+.sr-field input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):hover:not(:disabled),
+.sr-field textarea:hover:not(:disabled),
+.sr-field select:hover:not(:disabled),
+.sr-input:hover:not(:disabled) {
+  border-color: var(--sr-color-text-muted);
+}
+
+/* 聚焦：紫色光圈（与原型 --psoft 同色系） */
+.sr-field input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):focus-visible,
+.sr-field textarea:focus-visible,
+.sr-field select:focus-visible,
+.sr-input:focus-visible,
+.sr-plan .field input:focus,
+.sr-plan .field select:focus,
+.sr-plan .field textarea:focus,
+.sr-assets .field input:focus,
+.sr-assets .field select:focus,
+.sr-home .field input:focus,
+.sr-generate .field select:focus,
+.sr-edit .field input:focus,
+.sr-edit .field select:focus,
+.sr-edit .field textarea:focus,
+.sr-viral .field input:focus,
+.sr-viral .field select:focus,
+.sr-viral .field textarea:focus,
+.sr-brands .field input:focus,
+.sr-brands .field select:focus,
+.sr-publish .sr-input:focus,
+.sr-publish .sr-input:focus-visible {
+  border-color: var(--sr-color-primary);
+  box-shadow: 0 0 0 3px var(--sr-color-primary-weak);
+}
+
+/* 禁用：灰底 + 不可点手势 */
+.sr-field input:disabled,
+.sr-field textarea:disabled,
+.sr-field select:disabled,
+.sr-input:disabled {
+  background-color: var(--sr-color-surface-muted);
+  color: var(--sr-color-text-muted);
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* 占位符统一弱化（避免某些浏览器默认太深/太浅） */
+.sr-field input::placeholder,
+.sr-field textarea::placeholder,
+.sr-input::placeholder {
+  color: var(--sr-color-text-subtle);
+  opacity: 1;
+}
+
+/* ---- 下拉框：统一箭头 + 右内边距 ---- */
+.sr-field select,
+select.sr-input {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 34px;
+  background-image: var(--sr-control-chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
+  cursor: pointer;
+}
+
+.sr-field select:disabled,
+select.sr-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.85;
+}
+
+/* 让原生下拉展开项在支持的浏览器里也统一字体 */
+.sr-field select option,
+select.sr-input option {
+  color: var(--sr-color-text);
+  background: var(--sr-color-surface);
+}
+
+/* ---- 日期 / 时间 / 数字输入：统一控件外观 ---- */
+.sr-field input[type='date'],
+.sr-field input[type='time'],
+.sr-field input[type='datetime-local'],
+.sr-field input[type='month'],
+.sr-field input[type='week'] {
+  min-height: var(--sr-control-height);
+  cursor: pointer;
+}
+
+.sr-field input[type='number'] {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- 搜索框（type=search）去掉浏览器自带的怪异取消按钮外观 ---- */
+.sr-field input[type='search'] {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* ---- 复选框 / 单选框：统一用品牌紫 ---- */
+.sr-field input[type='checkbox'],
+.sr-field input[type='radio'],
+.sr-page input[type='checkbox'],
+.sr-page input[type='radio'],
+.login input[type='checkbox'],
+.main input[type='checkbox'],
+header input[type='checkbox'] {
+  accent-color: var(--sr-color-primary);
+}
+
+/* ---- 去掉部分页面对输入框内置阴影/圆角的重叠覆盖（视觉统一） ---- */
+.sr-plan .field input,
+.sr-plan .field select,
+.sr-plan .field textarea,
+.sr-assets .field input,
+.sr-assets .field select,
+.sr-home .field input,
+.sr-generate .field select,
+.sr-edit .field input,
+.sr-edit .field select,
+.sr-edit .field textarea,
+.sr-viral .field input,
+.sr-viral .field select,
+.sr-viral .field textarea,
+.sr-brands .field input,
+.sr-brands .field select,
+.sr-publish .sr-input {
+  border-radius: var(--sr-control-radius);
+  font-size: 13px;
+}
+
+/* 页面级 .field input 的圆角/字号更优先，这里用同等或更高特异性覆盖回统一值 */
+.sr-plan .field input,
+.sr-plan .field select,
+.sr-plan .field textarea,
+.sr-assets .field input,
+.sr-assets .field select,
+.sr-home .field input,
+.sr-generate .field select,
+.sr-edit .field input,
+.sr-edit .field select,
+.sr-edit .field textarea,
+.sr-viral .field input,
+.sr-viral .field select,
+.sr-viral .field textarea,
+.sr-brands .field input,
+.sr-brands .field select,
+.sr-publish .sr-input {
+  border-radius: var(--sr-control-radius);
+  font-size: 13px;
+  min-height: var(--sr-control-height);
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.sr-plan .field select,
+.sr-assets .field select,
+.sr-generate .field select,
+.sr-edit .field select,
+.sr-viral .field select,
+.sr-brands .field select,
+.sr-publish select.sr-input {
+  padding-right: 34px;
+  background-image: var(--sr-control-chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* ---- 表单字段标签统一一点（部分页面只有 11px 且偏淡） ---- */
+.sr-field__label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sr-color-text);
+}
+
+/* ---- 下拉选项在暗色/高对比系统下的可读性兜底 ---- */
+@media (forced-colors: active) {
+  .sr-field select,
+  select.sr-input {
+    background-image: none;
+    padding-right: 12px;
+  }
+}
