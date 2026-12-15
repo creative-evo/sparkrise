@@ -44,7 +44,8 @@ export async function bootstrap(): Promise<BootstrapResult> {
         // 预期内的过期响应：静默丢弃，不打日志噪音
         return
       }
-      console.warn('[api]', error.code, error.message, error.traceId)
+      const cause = error.cause instanceof Error ? `${error.cause.name}: ${error.cause.message}` : undefined
+      console.warn('[api]', error.code, error.message, error.traceId, cause ?? '')
     },
   })
 
