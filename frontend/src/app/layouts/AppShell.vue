@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 应用外壳：**左侧 84px 图标导轨** + 顶部范围条 + 会话区。
+ * 应用外壳：**左侧 84px 图标导轨** + 顶部全局品牌条 + 会话区。
  *
  * 视觉结构逐项对齐原型 `docs/materials/SparkRise(2).html:23-33,509-513`：
  * - `.rail` 固定左侧 84px 白底，顶部 40×40 logo（锥形渐变 `.swirl`）
@@ -13,8 +13,19 @@
  * 1. 导航可见性只读 `capabilities`（服务端核验值），**不读 roles**。
  * 2. 公开页面（`meta.chrome === false`）不套外壳。
  * 3. **范围面板跟着 chrome 走，不跟着某条路由走**（P0 缺陷修复）。
- *    面板从「左侧 240px 常驻栏」改成「顶部『切换范围』打开的抽屉」，
- *    但**始终挂载在 DOM 里**（CSS 收起），所以「有 chrome 就有面板」的不变量不变。
+ *    面板始终挂载在 DOM 里，所以「有 chrome 就有面板」的不变量不变。
+ *
+ * ## 顶栏改成原型 globalbar（`renderGlobalbar:1122-1132`）
+ *
+ * 原型顶栏只有「当前品牌 + 当前项目 · N 素材 + 品牌项目管理」，**没有**任何
+ * 「切换范围」入口。所以顶栏换成 `GlobalBrandBar`（只读展示）+ 显示名/退出。
+ *
+ * 那范围由谁保证？——面板还在：`ScopePanel` 继续挂载在这份外壳里，只是放进
+ * `hidden` 容器（`hidden` 会让它离开 tab 序与无障碍树，渲染上不可见）。面板里的
+ * `ScopeSwitcher` 仍会在挂载后做一次探测与「只有一个候选就自动选中」，这是
+ * 「登录后不给用户一堆下拉也能把 `session.library_id` 填上」的唯一机制，
+ * 不能因为按钮没了就把它一起删掉（删掉就会退回「`/assets` 停在未选素材库、
+ * 没有任何自助路径」那个 P0）。手动改库的入口在 `/libraries` 的「设为当前库」。
  */
 import { computed, ref } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
@@ -25,6 +36,7 @@ import { NAV_ITEMS } from '@/app/router/routes'
 import Button from '@/shared/ui/Button/Button.vue'
 
 import ScopePanel from './ScopePanel.vue'
+import GlobalBrandBar from './GlobalBrandBar.vue'
 import { RAIL_ICONS } from './railIcons'
 
 const route = useRoute()
@@ -61,15 +73,7 @@ const avatarText = computed(() => {
   return name.slice(0, 1) || '营'
 })
 
-/** 顶部范围条：显示 AC-04 的**已核验**范围（不是前端记忆的选择）。 */
-const scopeCrumbs = computed(() => [
-  session.tenantName || '未选择租户',
-  session.workspaceName || '未选择工作空间',
-  session.libraryId || '未选择素材库',
-])
-
-/** 范围抽屉：默认收起（顶部范围条已显示当前范围，需要切换时再展开）。 */
-const scopeOpen = ref(false)
+/** 顶部范围条已移除（原型 globalbar 只有当前品牌 / 项目），顶栏不再渲染范围面包屑。 */
 
 async function handleLogout() {
   loggingOut.value = true
@@ -143,34 +147,24 @@ async function handleLogout() {
 
     <div class="sr-app">
       <header class="sr-topbar">
-        <div class="sr-topbar__scope">
-          <span class="sr-topbar__label">当前范围</span>
-          <template v-for="(crumb, index) in scopeCrumbs" :key="crumb + index">
-            <span v-if="index > 0" class="sr-topbar__sep" aria-hidden="true">›</span>
-            <span class="sr-topbar__crumb" :title="crumb">{{ crumb }}</span>
-          </template>
-        </div>
+        <!-- 原型 globalbar：当前品牌 + 当前项目 · N 素材（只读，不写会话范围） -->
+        <GlobalBrandBar />
 
         <div class="sr-topbar__right">
-          <button
-            class="sr-chip"
-            type="button"
-            :aria-expanded="scopeOpen"
-            aria-controls="sr-scope-panel"
-            @click="scopeOpen = !scopeOpen"
-          >
-            {{ scopeOpen ? '收起范围' : '切换范围' }}
-          </button>
+          <RouterLink class="sr-gb__action" to="/brands">品牌项目管理</RouterLink>
           <span class="sr-topbar__user" :title="displayName">{{ displayName }}</span>
           <Button variant="ghost" :loading="loggingOut" @click="handleLogout">退出</Button>
         </div>
       </header>
 
       <main id="sr-main" class="sr-shell__main">
-        <!-- 范围面板：始终挂载（关闭时仅 CSS 移出视口），带 chrome 的页面一定有 -->
-        <div id="sr-scope-panel" class="sr-drawer" :class="{ 'is-open': scopeOpen }">
+        <!--
+          范围面板：**仍在 DOM 里**（`hidden` 只让它不可见、不可聚焦），
+          因为面板里的 `ScopeSwitcher` 承担「挂载后探测 + 单候选自动选中」，
+          是把 `session.library_id` 填上的唯一机制（见文件头第 3 条）。
+        -->
+        <div id="sr-scope-panel" class="sr-scope-host" hidden aria-hidden="true">
           <ScopePanel />
-          <button class="sr-drawer__close" type="button" @click="scopeOpen = false">收起面板</button>
         </div>
 
         <div v-if="deniedCapability" class="sr-page">

@@ -23,7 +23,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 
 import BrandsPage from '@/pages/brands/BrandsPage.vue'
 import { useSessionStore } from '@/app/providers/session'
-import type { BrandView, BusinessNodeView } from '@/shared/api/types'
+import type { BrandView, BusinessNodeView, LibraryView } from '@/shared/api/types'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -164,13 +164,16 @@ function stubApi(): void {
   })
 }
 
-async function mountPage() {
+async function mountPage(
+  options: { libraryId?: string | null; workspaceId?: string | null } = {},
+) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const session = useSessionStore()
   session.authenticated = true
   session.tenantId = 'tenant-1'
-  session.libraryId = 'library-1'
+  session.workspaceId = options.workspaceId ?? null
+  session.libraryId = options.libraryId === undefined ? 'library-1' : options.libraryId
   // 页面的写按钮（新建/保存）都要求 brand_profile；写凭证在才算「可写」
   session.capabilities = ['brand_profile', 'asset_manage']
   session.csrfToken = 'csrf-test'
@@ -194,7 +197,7 @@ async function mountPage() {
     { global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] } },
   )
   await flushPromises()
-  return { wrapper, router }
+  return { wrapper, router, session }
 }
 
 function buttonByText(wrapper: ReturnType<typeof mount>, text: string) {
@@ -384,6 +387,201 @@ describe('项目：品牌节点下的子节点', () => {
 
     expect(router.currentRoute.value.path).toBe('/assets')
     expect(router.currentRoute.value.query.business_node_id).toBe('nod-proj-1')
+
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 没有素材库时：新建品牌自动准备素材库（用户口径：「点新建品牌直接能新增品牌」）
+// ---------------------------------------------------------------------------
+
+const library = (over: Partial<LibraryView> = {}): LibraryView => ({
+  library_id: 'lib-a',
+  library_name: '默认素材库',
+  description: null,
+  status: 'enabled',
+  revision: 1,
+  created_at: '2026-12-01T00:00:00+00:00',
+  updated_at: '2026-12-01T00:00:00+00:00',
+  ...over,
+})
+
+/** 建库响应自带的根节点与树版本（`AS-04` 同事务建根，前端直接拿来建品牌节点）。 */
+const NEW_LIBRARY_ROOT_ID = 'nod-newroot'
+const NEW_LIBRARY_TREE_REVISION = 5
+
+/**
+ * 无库场景的接口桩。`libraries` = `GET /asset/libraries` 现在能列到的可用库。
+ *
+ * `AC-05` 的响应必须把 `capabilities` 一起回（`session.applyContext` 会整体
+ * 覆盖能力），否则一次切范围就会把 `brand_profile` 洗掉、页面翻成权限态。
+ */
+function stubNoLibraryApi(libraries: LibraryView[]): void {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    const parsed = new URL(url, 'http://localhost')
+    const method = init?.method ?? 'GET'
+    const headers = (init?.headers ?? {}) as Record<string, string>
+    const body =
+      typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : null
+    const query: Record<string, string> = {}
+    parsed.searchParams.forEach((value, key) => {
+      query[key] = value
+    })
+    calls.push({ method, path: parsed.pathname, query, body, headers })
+
+    if (parsed.pathname === '/api/v1/account/context-selections') {
+      const workspaceId = (body?.workspace_id as string | null) ?? null
+      const libraryId = (body?.library_id as string | null) ?? null
+      return jsonResponse(200, {
+        tenant_id: 'tenant-1',
+        tenant_name: '演示租户',
+        workspace_id: workspaceId,
+        workspace_name: workspaceId === null ? null : '默认工作空间',
+        library_id: libraryId,
+        capabilities: ['brand_profile', 'asset_manage'],
+        permission_version: 1,
+        credential_version: 0,
+        available: {
+          tenants: [{ tenant_id: 'tenant-1', name: '演示租户', status: 'active', revision: 1 }],
+          workspaces: [
+            { workspace_id: 'ws-1', name: '默认工作空间', status: 'active', revision: 1 },
+          ],
+        },
+      })
+    }
+    if (parsed.pathname === '/api/v1/asset/libraries') {
+      if (method === 'POST') {
+        return jsonResponse(201, {
+          ...library({
+            library_id: 'lib-new',
+            library_name: String(body?.library_name ?? ''),
+          }),
+          root_node_id: NEW_LIBRARY_ROOT_ID,
+          tree_revision: NEW_LIBRARY_TREE_REVISION,
+        })
+      }
+      return jsonResponse(200, { items: libraries, next_cursor: null })
+    }
+    if (parsed.pathname === '/api/v1/asset/business-nodes') {
+      if (method === 'POST') {
+        return jsonResponse(201, {
+          ...rootNode,
+          node_id: 'nod-new',
+          library_id: query.library_id ?? 'library-1',
+          parent_node_id: (body?.parent_node_id as string | null) ?? null,
+          node_type_code: (body?.node_type_code as string) ?? 'brand',
+          display_name: (body?.display_name as string | null) ?? null,
+          revision: 1,
+          tree_revision: NEW_LIBRARY_TREE_REVISION + 1,
+        })
+      }
+      return jsonResponse(200, { items: [rootNode], next_cursor: null })
+    }
+    if (parsed.pathname === '/api/v1/ai/brands') {
+      return jsonResponse(201, {
+        ...brand,
+        brand_id: String(body?.brand_id ?? ''),
+        tree_revision: NEW_LIBRARY_TREE_REVISION + 2,
+      })
+    }
+    if (parsed.pathname === '/api/v1/asset/brands') {
+      return jsonResponse(200, { items: [], next_cursor: null })
+    }
+    if (parsed.pathname === '/api/v1/asset/categories') {
+      return jsonResponse(200, { items: [], next_cursor: null })
+    }
+    return jsonResponse(404, {
+      error: 'E0004',
+      message: '未预期的请求',
+      trace_id: 'trace-unexpected',
+      data: {},
+    })
+  })
+}
+
+describe('没有素材库时：新建品牌自动准备素材库', () => {
+  it('一个可用库都没有：建默认库 → 建品牌节点 → 写档案 → 把新库设成当前库', async () => {
+    stubNoLibraryApi([])
+    const { wrapper } = await mountPage({ libraryId: null, workspaceId: null })
+
+    await buttonByText(wrapper, '+ 新建品牌')!.trigger('click')
+    await flushPromises()
+    await fillRequired(wrapper, '星野咖啡')
+    await buttonByText(wrapper, '保存')!.trigger('click')
+    await flushPromises()
+
+    const libPost = calls.findIndex(
+      (call) => call.method === 'POST' && call.path === '/api/v1/asset/libraries',
+    )
+    const nodePost = calls.findIndex(
+      (call) => call.method === 'POST' && call.path === '/api/v1/asset/business-nodes',
+    )
+    const brandPost = calls.findIndex(
+      (call) => call.method === 'POST' && call.path === '/api/v1/ai/brands',
+    )
+    expect(libPost, '没有库时先建一个默认素材库').toBeGreaterThanOrEqual(0)
+    expect(nodePost).toBeGreaterThan(libPost)
+    expect(brandPost).toBeGreaterThan(nodePost)
+
+    // 库名与品牌名无关：库是多个品牌共用的容器，不能拿品牌名当库名
+    expect(calls[libPost]!.body!.library_name).toBe('默认素材库')
+
+    // 建节点用**建库响应**带回的根节点与树版本（会话里此时还没有库，没有页面缓存可用）
+    const nodeBody = calls[nodePost]!.body!
+    expect(nodeBody.node_type_code).toBe('brand')
+    expect(nodeBody.display_name).toBe('星野咖啡')
+    expect(nodeBody.parent_node_id).toBe(NEW_LIBRARY_ROOT_ID)
+    expect(nodeBody.expected_tree_revision).toBe(NEW_LIBRARY_TREE_REVISION)
+    expect(calls[nodePost]!.query.library_id).toBe('lib-new')
+
+    // 档案也显式写到新库：此刻会话里的「当前库」还没切过去
+    expect(calls[brandPost]!.query.library_id).toBe('lib-new')
+    expect(calls[brandPost]!.body!.brand_id).toBe('nod-new')
+
+    // 保存成功后把新库设为当前库，否则刷新一次又回到「没有库」
+    const selections = calls.filter(
+      (call) => call.method === 'POST' && call.path === '/api/v1/account/context-selections',
+    )
+    expect(selections.length).toBeGreaterThan(0)
+    expect(selections[selections.length - 1]!.body!.library_id).toBe('lib-new')
+
+    wrapper.unmount()
+  })
+
+  it('库里已有一个可用库（注册时建的）：复用它，绝不建第二个库', async () => {
+    stubNoLibraryApi([library({ library_id: 'lib-a' })])
+    const { wrapper, session } = await mountPage({ libraryId: null, workspaceId: 'ws-1' })
+
+    await buttonByText(wrapper, '+ 新建品牌')!.trigger('click')
+    await flushPromises()
+    // 打开弹窗时就把唯一可用库选成当前库（用户不必自己去找）
+    expect(session.libraryId).toBe('lib-a')
+
+    await fillRequired(wrapper, '春野茶')
+    await buttonByText(wrapper, '保存')!.trigger('click')
+    await flushPromises()
+
+    expect(
+      calls.filter(
+        (call) => call.method === 'POST' && call.path === '/api/v1/asset/libraries',
+      ),
+      '已有可用库时不该再建库（多个品牌在同一个库下）',
+    ).toEqual([])
+
+    const nodePost = calls.findIndex(
+      (call) => call.method === 'POST' && call.path === '/api/v1/asset/business-nodes',
+    )
+    expect(nodePost).toBeGreaterThanOrEqual(0)
+    // 复用库时坐标来自本页已拉到的业务树：库根 + 库级树版本
+    expect(calls[nodePost]!.query.library_id).toBe('lib-a')
+    expect(calls[nodePost]!.body!.parent_node_id).toBe('nod-root')
+    expect(calls[nodePost]!.body!.expected_tree_revision).toBe(7)
+
+    const brandPost = calls.findIndex(
+      (call) => call.method === 'POST' && call.path === '/api/v1/ai/brands',
+    )
+    expect(calls[brandPost]!.query.library_id).toBe('lib-a')
 
     wrapper.unmount()
   })

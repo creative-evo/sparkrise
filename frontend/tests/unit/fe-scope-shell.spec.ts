@@ -174,6 +174,9 @@ describe('AppShell：范围面板出现在所有登录后页面', () => {
   it('/assets 这类业务页渲染出范围面板（三个槽位都在）', async () => {
     const wrapper = await mountShellAt('/assets', { title: '素材' }, true)
     expect(wrapper.find('[data-testid="scope-panel"]').exists()).toBe(true)
+    // 面板对用户不可见（顶栏已无切换入口），但必须仍在 DOM 里：
+    // 挂载即探测 + 单候选自动选中，是 `session.library_id` 被填上的唯一机制
+    expect(wrapper.find('#sr-scope-panel').attributes('hidden')).toBeDefined()
     expect(wrapper.find('[data-testid="scope-slot-tenant"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="scope-slot-workspace"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="scope-slot-library"]').exists()).toBe(true)

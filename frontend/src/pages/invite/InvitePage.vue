@@ -23,6 +23,7 @@ import {
   type PasswordIssue,
 } from '@/features/claim-invitation/invitation'
 import Button from '@/shared/ui/Button/Button.vue'
+import PasswordInput from '@/shared/ui/PasswordInput/PasswordInput.vue'
 import States from '@/shared/ui/States/States.vue'
 
 const CLAIM_ENDPOINT = '/api/v1/account/invitation-claims'
@@ -155,11 +156,10 @@ onMounted(() => {
           <form class="sr-stack" novalidate @submit.prevent="claim('password')">
             <div class="sr-field">
               <label class="sr-field__label" for="invite-password">设置口令</label>
-              <input
+              <PasswordInput
                 id="invite-password"
                 v-model="password"
                 class="sr-input"
-                type="password"
                 autocomplete="new-password"
                 :aria-invalid="Boolean(issueOf('password'))"
                 :disabled="submitting"
@@ -169,11 +169,10 @@ onMounted(() => {
 
             <div class="sr-field">
               <label class="sr-field__label" for="invite-confirm">再输一次</label>
-              <input
+              <PasswordInput
                 id="invite-confirm"
                 v-model="confirm"
                 class="sr-input"
-                type="password"
                 autocomplete="new-password"
                 :aria-invalid="Boolean(issueOf('confirm'))"
                 :disabled="submitting"

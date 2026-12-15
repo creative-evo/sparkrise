@@ -73,6 +73,8 @@ import type {
 } from '@/shared/api/types'
 import { UploadPanel, formatBytes, useUploadQueue } from '@/features/upload-asset'
 import { listAllBusinessNodes } from '@/features/manage-business-tree/api'
+import { brandLabel as brandLabelOf, projectLabel } from '@/features/brand-context/labels'
+import { useBrandProjectStore } from '@/features/brand-context/store'
 import { toIsoWithTimezone, toLocalDateTimeValue } from '@/pages/avatars/avatarRules'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import Button from '@/shared/ui/Button/Button.vue'
@@ -120,12 +122,34 @@ const scopeReady = computed(() => session.authenticated && hasLibrary.value)
 const initialBusinessNodeId =
   typeof route.query.business_node_id === 'string' ? route.query.business_node_id : ''
 
+/**
+ * 当前品牌 / 当前项目与顶栏（`GlobalBrandBar`）共用同一份选择态。
+ *
+ * 为什么不放在本文件的 `ref` 里：顶栏在 `AppShell` 里、所有业务页都在，它显示
+ * 的「品牌 › 项目 · N 素材」必须与页面的品牌下拉 / 项目 chip 指向同一个对象，
+ * 否则就是「顶栏说 A、列表筛 B」。选择态本身不是会话范围（`AC-05` 不认 brand /
+ * project 维度），所以只进 `useBrandProjectStore`，不进 session。
+ */
+const brandCtx = useBrandProjectStore()
+
+// 换库作废旧选择（幂等）
+watch(() => session.libraryId, (libraryId) => brandCtx.bindLibrary(libraryId), {
+  immediate: true,
+})
+
 const filters = reactive({
   assetType: '',
   status: '',
   tag: '',
   businessNodeId: initialBusinessNodeId,
 })
+
+// 项目选择同步给顶栏（顶栏只读，不会反向改这里；初值来自 `?business_node_id=`）
+watch(
+  () => filters.businessNodeId,
+  (nodeId) => brandCtx.setSelectedProject(nodeId),
+  { immediate: true },
+)
 
 const filtersActive = computed(() =>
   Boolean(filters.assetType || filters.status || filters.tag || filters.businessNodeId || searchApplied.value),
@@ -386,8 +410,13 @@ const brands = computed<BrandView[]>(() => brandsQuery.data.value?.items ?? [])
 /**
  * 当前选中的品牌。下拉里没有「全部品牌」这一档，所以只要库里有品牌，
  * 这个值就必须是某个具体品牌——右侧「品牌档案」靠它决定显示谁的档案。
+ *
+ * 读写 `useBrandProjectStore`（computed 适配）：顶栏与页面看的是同一份选择。
  */
-const selectedBrandId = ref('')
+const selectedBrandId = computed({
+  get: () => brandCtx.selectedBrandId,
+  set: (value: string) => brandCtx.setSelectedBrand(value),
+})
 
 watch(
   brands,
@@ -422,17 +451,12 @@ const selectedBrandNode = computed<BusinessNodeView | null>(
  * `asset_brand_profile` 没有 name 列（实测两行 `logo_rules` 都是 `{}`、`slogan` 为
  * NULL），所以只读 `logo_rules.name` 会一律显示成「品牌 1 / 品牌 2」——用户根本分不清
  * 自己选的是哪个品牌。回落顺序：节点 `display_name` → `logo_rules.name` → 「品牌 N」。
+ *
+ * 实现已抽到 `features/brand-context/labels`（顶栏用同一份，避免两处兜底漂移）；
+ * 这里保留同名包装，模板里的 `brandLabel(brand, index)` 调用点不用改。
  */
-function brandLabel(brand: BrandView, index: number): string {
-  const nodeName = nodes.value
-    .find((node) => node.node_id === brand.brand_id)
-    ?.display_name?.trim()
-  if (nodeName) {
-    return nodeName
-  }
-  const fallback = brand.logo_rules?.name
-  return typeof fallback === 'string' && fallback !== '' ? fallback : `品牌 ${index + 1}`
-}
+const brandLabel = (brand: BrandView, index: number): string =>
+  brandLabelOf(brand, index, nodes.value)
 
 const selectedBrandLabel = computed(() => {
   const index = brands.value.findIndex((brand) => brand.brand_id === selectedBrandId.value)
@@ -451,10 +475,16 @@ const selectedBrandLabel = computed(() => {
  */
 const scopeLine = computed(() => {
   if (filters.businessNodeId) {
+    const node = nodes.value.find((item) => item.node_id === filters.businessNodeId)
+    // 品牌节点（品牌页「全部素材」入口）：后端 `business_node_id` 是闭包子树，
+    // 品牌节点即该品牌下全部项目的素材，与具体项目过滤要分开说。
+    if (node?.node_type_code === 'brand') {
+      const brandName = node.display_name?.trim() || selectedBrandLabel.value
+      return `${brandName} · 已按品牌过滤（含该品牌下所有项目）`
+    }
     // 品牌还没跟上（如从品牌页直接带 ?business_node_id= 进来、品牌列表后到），
     // 用所选项目**自己的父品牌**兜底，避免「A 品牌 · 但列表是 B 品牌的项目」。
-    const project = nodes.value.find((node) => node.node_id === filters.businessNodeId)
-    const parentBrand = nodes.value.find((node) => node.node_id === project?.parent_node_id)
+    const parentBrand = nodes.value.find((item) => item.node_id === node?.parent_node_id)
     const brandName = parentBrand?.display_name?.trim() || selectedBrandLabel.value
     return `${brandName} · 已按项目过滤`
   }
@@ -497,7 +527,10 @@ const nodes = computed<BusinessNodeView[]>(() => nodesQuery.data.value ?? [])
  *
  * 用 `brandPickedByUser` 区分这两者：单看「对不上」无法判断该让谁让路。
  */
-const brandPickedByUser = ref(false)
+const brandPickedByUser = computed({
+  get: () => brandCtx.brandPickedByUser,
+  set: (value: boolean) => brandCtx.setBrandPickedByUser(value),
+})
 
 watch(
   [() => filters.businessNodeId, selectedBrandId, nodes, brands],
@@ -511,6 +544,12 @@ watch(
       return
     }
     const project = nodes.value.find((node) => node.node_id === nodeId)
+    // 品牌节点：品牌页「全部素材」带的 `?business_node_id=<brand_id>`。只收窄品牌下拉，
+    // 不再往下走「按项目父级对齐品牌」那段（否则会把品牌当成项目）。
+    if (project?.node_type_code === 'brand') {
+      selectedBrandId.value = nodeId
+      return
+    }
     if (!project || project.node_type_code !== 'project') {
       filters.businessNodeId = ''
       return
@@ -595,9 +634,7 @@ const projects = computed<BusinessNodeView[]>(() =>
   projectGroups.value.flatMap((group) => group.projects),
 )
 
-function projectLabel(node: BusinessNodeView, index: number): string {
-  return node.display_name && node.display_name !== '' ? node.display_name : `项目 ${index + 1}`
-}
+/** 项目展示名由 `features/brand-context/labels` 提供（顶栏与页面同一份兜底）。 */
 
 /** 分组头显示的品牌名：没有 `display_name` 时给一个明确可读的占位，不露 `nod_xxx`。 */
 function brandGroupLabel(group: ProjectGroup): string {
@@ -1875,7 +1912,7 @@ onBeforeUnmount(() => {
       role="status"
       data-testid="assets-no-library-hint"
     >
-      还没有选定素材库：请先在页头「切换范围」选择一个素材库，或
+      还没有选定素材库：请到素材库页把要用的库设为「当前库」，或
       <RouterLink class="link" to="/libraries">去素材库页新建一个</RouterLink>
       。选定后本页会自动加载该库的素材。
     </p>

@@ -24,6 +24,14 @@
  *
  * 本页的品牌名来自业务节点 `display_name`：`asset_brand_profile` 没有 name 列
  * （台账 `UE-verify-02`）。
+ *
+ * ## 没有素材库时：新建品牌不再要求「先建库」
+ *
+ * 用户口径：「点新建品牌应直接能新增品牌」。所以「+ 新建品牌」不再因为没有
+ * 库而拦下：打开弹窗前先把范围备齐（见 `prepareScopeForNewBrand`），库留在
+ * 保存时由 `libraryProvision.ts` 自动准备——已有唯一库就复用（注册时建的
+ * 那个），一个都没有才建默认库。多个可用库时**不猜**，让用户去「素材库」页
+ * 点选，因为挑错库等于把品牌建到别处。
  */
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
@@ -44,7 +52,8 @@ import {
   getBusinessContext,
   listAllBusinessNodes,
 } from '@/features/manage-business-tree'
-import type { BusinessNodeView } from '@/shared/api/types'
+import { probeAvailableWorkspaces } from '@/features/switch-scope/api'
+import type { BusinessNodeView, LibraryView, WorkspaceBrief } from '@/shared/api/types'
 import {
   createBusinessNode,
   getNodeProfile,
@@ -54,6 +63,12 @@ import {
   requestBrandRetirement,
   upsertBrand,
 } from './api'
+import {
+  BrandLibraryError,
+  listEnabledLibraries,
+  resolveLibraryForNewBrand,
+} from './libraryProvision'
+import type { BrandLibrary } from './libraryProvision'
 
 const session = useSessionStore()
 const context = useContextStore()
@@ -62,6 +77,8 @@ const queryClient = useQueryClient()
 
 const canManage = computed(() => session.hasCapability(CAPABILITY.BRAND_PROFILE))
 const writeBlocked = computed(() => session.writeCredentialsMissing)
+/** 自动准备素材库（建库 / 列库 / 建节点）要 `asset_manage`。 */
+const canManageAssets = computed(() => session.hasCapability(CAPABILITY.ASSET_MANAGE))
 const libraryId = computed(() => session.libraryId)
 
 const WRITE_BLOCKED_REASON = '写凭证缺失，请重新登录'
@@ -646,24 +663,130 @@ function resetProductBinding(): void {
   productSnapshot = productFieldsNow()
 }
 
-function openCreateDialog() {
-  if (!confirmLeave()) {
+/** 打开弹窗前的准备态（要让「+ 新建品牌」自己转圈，不能点了没反应）。 */
+const preparing = ref(false)
+
+/**
+ * 「+ 新建品牌」总是能进表单——不再因为「没有素材库」把人挡在门外。
+ *
+ * 打开前只需保证写接口要用的**范围**是齐的（`workspace_id`；库里如果有唯一
+ * 的可用库就顺手选上，顺便让列表显示那个库的品牌）。**库不在这里建**：用户
+ * 可能点了新建又取消，那时白留一个空库；建库放到保存时（见 `save`）。
+ */
+async function openCreateDialog() {
+  if (preparing.value || !confirmLeave()) {
     return
   }
-  // 没有素材库就没有可写的位置：不进表单（填完也存不了），直接说清要先建库
-  if (!libraryId.value) {
-    noLibraryNotice.value = true
-    return
+  scopeNotice.value = null
+  preparing.value = true
+  try {
+    const blocked = await prepareScopeForNewBrand()
+    if (blocked !== null) {
+      scopeNotice.value = blocked
+      return
+    }
+  } finally {
+    preparing.value = false
   }
-  noLibraryNotice.value = false
   editingBrand.value = null
   resetForm(emptyForm())
   resetProductBinding()
   dialogOpen.value = true
 }
 
-/** 「还没有素材库」的引导提示：只在用户点了「+ 新建品牌」之后出现。 */
-const noLibraryNotice = ref(false)
+/** 范围没备齐时的页面级提示（权限 / 多个库 / 探测失败），不静默失败。 */
+const scopeNotice = ref<string | null>(null)
+
+/** `context.switchScope` 的统一包法：取消（脏草稿）与失败各说一句人话。 */
+async function switchScopeSafely(selection: {
+  tenantId: string
+  workspaceId?: string | null
+  libraryId?: string | null
+}): Promise<string | null> {
+  try {
+    await context.switchScope(selection)
+    return null
+  } catch (error) {
+    if (error instanceof ApiError && error.kind === 'abort') {
+      return '范围没有切换成功（已取消），请稍后重试。'
+    }
+    return `当前素材库没有设置成功：${humanMessage(error)}`
+  }
+}
+
+/**
+ * 打开新建弹窗前把范围备齐。返回 `null` 表示可以继续，字符串是给用户看的原因。
+ *
+ * 三种情况：
+ * 1. 会话里已有库 → 什么都不做（一条请求都不发）；
+ * 2. 库和工作空间都没有 → 用 `AC-05` 探一次候选工作空间：只有一个就自动选上，
+ *    多个/零个如实说（不能替用户挑工作空间）；
+ * 3. 有工作空间但没有库 → 看库里到底有没有可用的：唯一一个就选中它（注册时
+ *    建的那个，不该再建第二个）；多个就让用户去「素材库」页点选；零个留给保存
+ *    时自动建（不在这里建，见 `openCreateDialog` 的说明）。
+ */
+async function prepareScopeForNewBrand(): Promise<string | null> {
+  if (!canManageAssets.value) {
+    return `当前账号缺少 ${CAPABILITY.ASSET_MANAGE} 能力，无法自动准备素材库：请联系租户管理员开通素材库或授予该能力。`
+  }
+  const tenantId = session.tenantId
+  if (!tenantId) {
+    return '当前会话还没有可用的租户，请重新登录后再试。'
+  }
+
+  if (!session.libraryId && !session.workspaceId) {
+    let workspaces: WorkspaceBrief[]
+    try {
+      const result = await probeAvailableWorkspaces({
+        tenantId,
+        // 会话里本来就是空的，原样传 null 不会清掉任何已有选择
+        workspaceId: null,
+        libraryId: null,
+      })
+      workspaces = result.available.workspaces.filter((item) => item.status === 'active')
+    } catch (error) {
+      return `读取工作空间失败：${humanMessage(error)}`
+    }
+    if (workspaces.length === 0) {
+      return '当前账号在该租户下没有可用的工作空间，请联系租户管理员开通后再试。'
+    }
+    if (workspaces.length > 1) {
+      return `当前租户下有 ${workspaces.length} 个可用工作空间，无法自动判断新品牌该落在哪一个；请联系租户管理员只保留一个后再试。`
+    }
+    const failed = await switchScopeSafely({
+      tenantId,
+      workspaceId: workspaces[0]!.workspace_id,
+      libraryId: null,
+    })
+    if (failed !== null) {
+      return failed
+    }
+  }
+
+  if (session.libraryId) {
+    return null
+  }
+
+  let enabled: LibraryView[]
+  try {
+    enabled = await listEnabledLibraries()
+  } catch (error) {
+    return `读取素材库失败：${humanMessage(error)}`
+  }
+  if (enabled.length > 1) {
+    return `当前有 ${enabled.length} 个可用的素材库，系统不会替你选：请先到「素材库」页点选要用的那个（会标成「当前库」），再回来新建品牌。`
+  }
+  if (enabled.length === 1) {
+    // 注册时已经建好库了，这里只是把它选成当前库，不再新建第二个
+    return switchScopeSafely({
+      tenantId,
+      workspaceId: session.workspaceId,
+      libraryId: enabled[0]!.library_id,
+    })
+  }
+  // 一个可用库都没有：保存时自动建（`resolveLibraryForNewBrand`）
+  return null
+}
 
 function openEditDialog(brand: BrandView) {
   if (editingBrand.value?.brand_id !== brand.brand_id && !confirmLeave()) {
@@ -750,25 +873,67 @@ function validate(): string | null {
   return null
 }
 
-/** 新建：先建 `brand` 节点（挂库根下），返回 node_id 与建节点后的树版本。 */
-async function createBrandNode(name: string): Promise<{ nodeId: string; revision: number } | null> {
-  const root = libraryRoot.value
-  const revision = nodesTreeRevision.value
-  if (root === null || revision === null) {
-    saveError.value = '取不到业务树根节点或库树版本，请刷新后重试'
-    return null
-  }
+/**
+ * 新建：先建 `brand` 节点（挂库根下），返回 node_id 与建节点后的树版本。
+ *
+ * 坐标全部来自 `library` 而不是全局 `libraryId`：库是本次保存刚自动建出来的
+ * 时候，会话里的「当前库」还没切过去（切范围要等弹窗关掉，否则会被脏表单确认
+ * 拦下），所以这里必须用显式的 `library_id` 写。
+ */
+async function createBrandNode(
+  name: string,
+  library: BrandLibrary,
+): Promise<{ nodeId: string; revision: number }> {
   const node = await createBusinessNode(
     {
       node_type_code: 'brand',
       display_name: name,
       // 必须给父级：parent 为空的节点每库只能有一个（库根）
-      parent_node_id: root.node_id,
-      expected_tree_revision: revision,
+      parent_node_id: library.rootNodeId,
+      expected_tree_revision: library.treeRevision,
     },
-    libraryId.value,
+    library.libraryId,
   )
   return { nodeId: node.node_id, revision: node.tree_revision }
+}
+
+/** 品牌已存、但素材库还没设成「当前库」时留在页面上的提示（可重试）。 */
+const libraryNotice = ref<{ text: string; raw: string } | null>(null)
+const pendingLibrary = ref<BrandLibrary | null>(null)
+const adoptingLibrary = ref(false)
+
+/**
+ * 把刚建好的素材库设为会话里的「当前库」。
+ *
+ * **只能在弹窗关掉、表单 reset 之后调用**：`context.switchScope` 会先跑
+ * 脏草稿确认（`context.ts: collectDirty`），表单还脏的时候调它会弹一个
+ * 「存在未保存的草稿」——用户刚点完保存，这是莫名其妙的一问。
+ * 失败不装作成功：品牌与库都已经在服务端存在，只是这页还没切过去。
+ */
+async function adoptCreatedLibrary(library: BrandLibrary): Promise<void> {
+  pendingLibrary.value = library
+  adoptingLibrary.value = true
+  scopeNotice.value = null
+  try {
+    const tenantId = session.tenantId
+    const workspaceId = session.workspaceId
+    if (!tenantId || !workspaceId) {
+      throw new BrandLibraryError('会话缺少租户或工作空间信息')
+    }
+    await context.switchScope({ tenantId, workspaceId, libraryId: library.libraryId })
+    libraryNotice.value = null
+    pendingLibrary.value = null
+    await refreshScoped()
+  } catch (error) {
+    libraryNotice.value = {
+      text: `品牌已保存，但素材库「${library.libraryName}」还没设为当前库：${
+        error instanceof BrandLibraryError ? error.message : humanMessage(error)
+      }`,
+      raw: rawCodeOf(error),
+    }
+  } finally {
+    adoptingLibrary.value = false
+  }
 }
 
 /**
@@ -845,14 +1010,29 @@ async function save() {
   const target = editingBrand.value
   const name = form.name.trim()
   saving.value = true
+  /** 本次保存里自动建出来的库（`null` = 沿用了已有库）。 */
+  let createdLibrary: BrandLibrary | null = null
   try {
     let brandId: string
     let ifMatch: number | null
+    /** 这次三段落要写到哪个库：默认是会话里的当前库。 */
+    let targetLibraryId = libraryId.value
     if (target === null) {
-      const created = await createBrandNode(name)
-      if (created === null) {
+      let library: BrandLibrary
+      try {
+        library = await resolveLibraryForNewBrand({
+          libraryId: libraryId.value,
+          rootNodeId: libraryRoot.value?.node_id ?? null,
+          treeRevision: nodesTreeRevision.value,
+        })
+      } catch (error) {
+        saveError.value =
+          error instanceof BrandLibraryError ? error.message : humanMessage(error)
         return
       }
+      targetLibraryId = library.libraryId
+      createdLibrary = library.created ? library : null
+      const created = await createBrandNode(name, library)
       brandId = created.nodeId
       ifMatch = created.revision
     } else {
@@ -880,10 +1060,16 @@ async function save() {
           font_spec: form.font_spec || null,
         },
         ifMatch,
+        targetLibraryId,
       )
       await saveProductProfile()
       finishSave(updated, name)
-      await refreshScoped()
+      if (createdLibrary !== null) {
+        // 弹窗已关、表单已 reset（脏标记为假）→ 这时切「当前库」不会触发脏确认
+        await adoptCreatedLibrary(createdLibrary)
+      } else {
+        await refreshScoped()
+      }
       void saveContextQuery.refetch()
     } catch (error) {
       // 新建的中间态：节点已建、档案没写成。两段写之间没有事务，
@@ -891,7 +1077,7 @@ async function save() {
       if (target !== null) {
         throw error
       }
-      pendingNode.value = { nodeId: brandId, name }
+      pendingNode.value = { nodeId: brandId, name, libraryId: targetLibraryId }
       archiveNotice.value = {
         text: `品牌节点已创建（${name}），档案保存失败：${humanMessage(error)}，可重试保存档案`,
         raw: rawCodeOf(error),
@@ -899,10 +1085,22 @@ async function save() {
       dialogOpen.value = false
       editingBrand.value = null
       resetForm(emptyForm())
-      await refreshScoped()
+      if (createdLibrary !== null) {
+        // 库也建了：同样等弹窗关掉后再切过去，别把库和节点留在用户看不见的地方
+        await adoptCreatedLibrary(createdLibrary)
+      } else {
+        await refreshScoped()
+      }
     }
   } catch (error) {
-    saveError.value = humanMessage(error)
+    const message = humanMessage(error)
+    // 库已建、品牌节点没建：库是服务端真实存在的，不能说「什么都没发生」。
+    // 不在这里切范围（弹窗还开着、表单是脏的，会被脏确认拦下），
+    // 直接说清状态——用户再点一次保存会走「复用唯一可用库」那条分支，不会重复建库。
+    saveError.value =
+      createdLibrary === null
+        ? message
+        : `${message}（素材库「${createdLibrary.libraryName}」已创建，重试保存会继续使用它）`
   } finally {
     saving.value = false
   }
@@ -940,8 +1138,11 @@ const creating = ref(false)
 /**
  * 「节点已建、档案没写成」的中间态：两段写之间没有事务，失败必须**说出来**
  * 并给出重试入口，否则静默留下一个没有档案的品牌节点。
+ *
+ * 带上 `libraryId`：节点可能建在本次刚自动建出的库里（会话还没切到它），
+ * 重试写档案时必须显式指定同一个库，否则会按「会话里的当前库」写错库。
  */
-const pendingNode = ref<{ nodeId: string; name: string } | null>(null)
+const pendingNode = ref<{ nodeId: string; name: string; libraryId: string | null } | null>(null)
 const archiveNotice = ref<{ text: string; raw: string } | null>(null)
 
 /** 候选节点 = 业务树里 `node_type_code === 'brand'` 且还没有档案的节点。 */
@@ -1003,7 +1204,7 @@ async function retryArchive() {
   }
   creating.value = true
   try {
-    const brand = await upsertBrand({ brand_id: pending.nodeId })
+    const brand = await upsertBrand({ brand_id: pending.nodeId }, null, pending.libraryId)
     pendingNode.value = null
     archiveNotice.value = null
     selectedId.value = brand.brand_id
@@ -1101,6 +1302,28 @@ function openProjectAssets(node: BusinessNodeView) {
     return
   }
   void router.push({ path: '/assets', query: { business_node_id: node.node_id } })
+}
+
+/**
+ * 「该品牌全部素材」：把**品牌节点**当过滤条件。
+ *
+ * 后端 `GET /assets?business_node_id=` 是**子树**语义（闭包表展开
+ * `asset/api/routes/assets.py: list_assets`），所以带品牌节点=该品牌下所有
+ * 项目的素材；不带 `business_node_id`=整个库。
+ */
+function openBrandAssets(brand: BrandView) {
+  if (!confirmLeave()) {
+    return
+  }
+  void router.push({ path: '/assets', query: { business_node_id: brand.brand_id } })
+}
+
+/** 「整个素材库」：不带 `business_node_id` 进素材库页 = 全库全部素材。 */
+function openLibraryAssets() {
+  if (!confirmLeave()) {
+    return
+  }
+  void router.push({ path: '/assets' })
 }
 
 /**
@@ -1237,8 +1460,10 @@ watch(brands, (items) => {
         <p class="sub">管理多个品牌与各品牌下的项目素材库，点击项目进入品牌素材库管理</p>
       </div>
       <div class="row">
+        <Button variant="ghost" @click="openLibraryAssets()">整个素材库</Button>
         <Button
           variant="primary"
+          :loading="preparing"
           :disabled="writeBlocked"
           :disabled-reason="writeBlocked ? WRITE_BLOCKED_REASON : undefined"
           @click="openCreateDialog()"
@@ -1254,6 +1479,12 @@ watch(brands, (items) => {
       title="没有查看品牌档案的权限"
       :description="`需要 ${CAPABILITY.BRAND_PROFILE} 能力；能力由租户管理员配置，如需开通请联系管理员。`"
     />
+
+    <!-- 打不开新建表单的原因（缺能力 / 多个库 / 探测失败）：放在权限态之外，
+         任何一种角色点了「+ 新建品牌」都必须有个说法，不能点了没反应 -->
+    <p v-if="scopeNotice" class="sr-banner sr-banner--warning" role="alert">
+      {{ scopeNotice }}
+    </p>
 
     <template v-else>
       <p class="hint">
@@ -1278,6 +1509,23 @@ watch(brands, (items) => {
         <Button :loading="creating" @click="retryArchive()">重试保存档案</Button>
       </p>
 
+      <!-- 品牌已存，只是刚建好的素材库还没设成当前库：如实说，并给重试 -->
+      <p
+        v-if="libraryNotice"
+        class="sr-banner sr-banner--warning"
+        role="alert"
+        :title="libraryNotice.raw"
+      >
+        {{ libraryNotice.text }}
+        <Button
+          v-if="pendingLibrary"
+          :loading="adoptingLibrary"
+          @click="adoptCreatedLibrary(pendingLibrary)"
+        >
+          重试
+        </Button>
+      </p>
+
       <!-- 品牌已存、产品级资料没存：两段是两次写入，不能只说「保存成功」 -->
       <p
         v-if="productNotice"
@@ -1290,22 +1538,15 @@ watch(brands, (items) => {
 
       <p v-if="retireNote" class="sr-banner sr-banner--success" role="status">{{ retireNote }}</p>
 
-      <!-- 还没有素材库：照原型摆空态，并给一条可操作的去处（不说内部字段名）。
+      <!-- 还没有素材库：照原型摆空态。**不再要求先建库**——点「+ 新建品牌」直接
+           填表，素材库在保存时自动准备好（没有就建，已有就复用）。
            这一支必须排在 isPending 之前（vue-query v5 里被 enabled 关掉的查询 isPending 恒 true） -->
       <div v-if="!libraryId" class="bm-empty-state" data-testid="brands-no-library">
         <p><b>暂无品牌档案</b></p>
         <p class="muted">管理多个品牌与各品牌下的项目素材库，点击项目进入素材库管理。</p>
-        <p v-if="noLibraryNotice" class="sr-banner sr-banner--warning" role="alert">
-          新建品牌需要先有一个素材库：品牌档案与项目素材都保存在素材库里。
-          请先在页头「切换范围」里选择素材库，或
-          <button type="button" class="link" @click="router.push('/libraries')">
-            去素材库页新建
-          </button>
-          。
+        <p class="muted">
+          直接点右上角「+ 新建品牌」开始填写；素材库会在保存时自动准备好，你不需要先建库。
         </p>
-        <div class="row">
-          <Button @click="router.push('/libraries')">去素材库页新建 / 选择</Button>
-        </div>
       </div>
 
       <States v-else-if="brandsQuery.isPending.value" kind="loading" title="加载品牌…" />
@@ -1351,6 +1592,8 @@ watch(brands, (items) => {
               <small>{{ brandSubtitle(brand) }}</small>
             </div>
             <span v-if="isCurrent(brand)" class="chip">当前查看</span>
+            <!-- 该品牌全部素材：品牌节点作过滤（后端子树语义），不必先点进某个项目 -->
+            <Button variant="ghost" class="bm-link" @click="openBrandAssets(brand)">全部素材</Button>
             <Button variant="ghost" class="bm-link" @click="openEditDialog(brand)">编辑</Button>
             <Button
               variant="ghost"
@@ -1426,6 +1669,7 @@ watch(brands, (items) => {
       <p v-else class="muted bm-dialog-note">
         保存时先建一个 <code>brand</code> 类型节点（挂在库根节点下），再写品牌档案；
         两步都成功才算新建完成。档案写失败时会明确提示，节点不会被静默留下。
+        <template v-if="!libraryId">保存时会自动创建素材库，无需填写。</template>
       </p>
 
       <div class="form-grid">

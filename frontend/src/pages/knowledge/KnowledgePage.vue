@@ -247,7 +247,7 @@ function rightsLabel(status: string): string {
       <Button
         variant="primary"
         :disabled="!canManage || !libraryId"
-        :disabled-reason="!libraryId ? '请先在左侧「当前已核验范围」面板选择素材库' : '需要素材管理能力'"
+        :disabled-reason="!libraryId ? '请先到素材库页把要用的库设为「当前库」' : '需要素材管理能力'"
         @click="openCreate"
       >
         新建知识

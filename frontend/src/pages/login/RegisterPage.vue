@@ -19,6 +19,7 @@ import type { RegistrationRequest, RegistrationResult } from '@/shared/api/types
 import { userErrorText } from '@/shared/lib/errors'
 import { MIN_PASSWORD_LENGTH, validateNewPassword } from '@/features/claim-invitation/invitation'
 import Button from '@/shared/ui/Button/Button.vue'
+import PasswordInput from '@/shared/ui/PasswordInput/PasswordInput.vue'
 
 const REGISTER_ENDPOINT = '/api/v1/account/registrations'
 
@@ -156,11 +157,10 @@ async function onSubmit(): Promise<void> {
 
           <div class="sr-field">
             <label class="sr-field__label" for="register-password">口令</label>
-            <input
+            <PasswordInput
               id="register-password"
               v-model="form.password"
               class="sr-input"
-              type="password"
               name="password"
               autocomplete="new-password"
               :aria-invalid="Boolean(fieldIssues.password)"
@@ -174,11 +174,10 @@ async function onSubmit(): Promise<void> {
 
           <div class="sr-field">
             <label class="sr-field__label" for="register-confirm">再输一次口令</label>
-            <input
+            <PasswordInput
               id="register-confirm"
               v-model="form.confirm"
               class="sr-input"
-              type="password"
               name="confirm"
               autocomplete="new-password"
               :aria-invalid="Boolean(fieldIssues.confirm)"

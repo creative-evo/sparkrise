@@ -119,6 +119,9 @@ function stubApi(): void {
           items: [category('nod-p1'), category('nod-p1'), category('nod-p1')],
           next_cursor: null,
         })
+      case '/api/v1/asset/libraries':
+        // 默认「库里一个可用库都没有」：无库场景走的是「保存时自动建库」
+        return jsonResponse(200, { items: [], next_cursor: null })
       default:
         return jsonResponse(404, {
           error: 'E0004',
@@ -130,12 +133,13 @@ function stubApi(): void {
   })
 }
 
-async function mountPage(libraryId: string | null = 'library-1') {
+async function mountPage(libraryId: string | null = 'library-1', workspaceId: string | null = null) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const session = useSessionStore()
   session.authenticated = true
   session.tenantId = 'tenant-1'
+  session.workspaceId = workspaceId
   session.libraryId = libraryId
   session.capabilities = ['brand_profile', 'asset_manage']
   session.csrfToken = 'csrf-test'
@@ -291,8 +295,22 @@ describe('/brands 骨架：纵向品牌卡 + 卡内项目行', () => {
 })
 
 // ---------------------------------------------------------------------------
-// 没有素材库 / 空数据时：不再摆技术提示，新建品牌可点
+// 没有素材库时：不再摆技术提示，也不再要求「先建库」——点新建就直接进表单
 // ---------------------------------------------------------------------------
+
+/**
+ * 「新建品牌」那个弹窗真的打开了吗。
+ *
+ * 不能只看 `input#bfName` 在不在 DOM 里：`<Dialog>` 永远渲染 slot，关着也在
+ * （可用性看原生 `<dialog>` 的 `open` 属性，测试里 `showModal` 被打了桩）。
+ * 也不能按 text 找弹窗——「选择品牌节点」那个弹窗里也有「新建品牌」三个字。
+ */
+function brandFormDialogOpen(wrapper: ReturnType<typeof mount>): boolean {
+  const dialog = wrapper
+    .findAll('.sr-dialog')
+    .find((item) => item.find('.sr-dialog__title').text() === '新建品牌')
+  return dialog !== undefined && dialog.attributes('open') !== undefined
+}
 
 describe('没有素材库时的空态（问题 3）', () => {
   it('不出现「正在核验上下文」「后端缺 library_id 直接 400」这类内部说明', async () => {
@@ -311,9 +329,13 @@ describe('没有素材库时的空态（问题 3）', () => {
     wrapper.unmount()
   })
 
-  it('「+ 新建品牌」可点：点了给「先去建库」的可行去处，而不是灰着', async () => {
+  /**
+   * 用户口径：「点新建品牌应该直接可以新增品牌，而不是先要新增素材库」。
+   * 旧的「新建品牌需要先有一个素材库…请先去素材库页新建」口径已废除，这里锁死它。
+   */
+  it('「+ 新建品牌」点了直接进表单：不要求先建库，也不在打开弹窗时建库', async () => {
     stubApi()
-    const { wrapper } = await mountPage(null)
+    const { wrapper } = await mountPage(null, 'workspace-1')
 
     const create = wrapper.findAll('button').find((btn) => btn.text().includes('新建品牌'))
     expect(create, '页头应有「+ 新建品牌」').toBeTruthy()
@@ -321,9 +343,45 @@ describe('没有素材库时的空态（问题 3）', () => {
 
     await create!.trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('新建品牌需要先有一个素材库')
-    // 没有库就不打开表单（填完也存不了）
-    expect(wrapper.findAll('.sr-dialog').some((dlg) => dlg.attributes('open') !== undefined)).toBe(false)
+
+    // 真的打开了表单（弹窗带 open，且有品牌名称输入框）
+    expect(brandFormDialogOpen(wrapper)).toBe(true)
+    expect(wrapper.find('input#bfName').exists()).toBe(true)
+    const text = wrapper.text()
+    // 旧口径一律不许再出现
+    expect(text).not.toContain('新建品牌需要先有一个素材库')
+    expect(text).not.toContain('去素材库页新建')
+    expect(text).not.toContain('切换范围')
+    // 打开弹窗只「看」库（GET），不建库：用户可能点了新建又取消
+    expect(calls.filter((call) => call.method !== 'GET')).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('多个可用素材库时不替用户挑：说明去哪点选，且不打开表单', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      const parsed = new URL(url, 'http://localhost')
+      calls.push({ method: 'GET', path: parsed.pathname, query: {} })
+      if (parsed.pathname === '/api/v1/asset/libraries') {
+        return jsonResponse(200, {
+          items: [
+            { library_id: 'lib-a', library_name: '甲库', description: null, status: 'enabled', revision: 1, created_at: '2026-12-01T00:00:00+00:00', updated_at: '2026-12-01T00:00:00+00:00' },
+            { library_id: 'lib-b', library_name: '乙库', description: null, status: 'enabled', revision: 1, created_at: '2026-12-01T00:00:00+00:00', updated_at: '2026-12-01T00:00:00+00:00' },
+          ],
+          next_cursor: null,
+        })
+      }
+      return jsonResponse(200, { items: [], next_cursor: null })
+    })
+    const { wrapper } = await mountPage(null, 'workspace-1')
+
+    const create = wrapper.findAll('button').find((btn) => btn.text().includes('新建品牌'))
+    await create!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('2 个可用的素材库')
+    expect(wrapper.text()).toContain('素材库')
+    expect(wrapper.text()).not.toContain('切换范围')
+    expect(brandFormDialogOpen(wrapper)).toBe(false)
     wrapper.unmount()
   })
 

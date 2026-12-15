@@ -2389,7 +2389,16 @@ const saveStateLabel = computed(() => {
               <small>{{ contentTypeLabel(item.content_type) }} · {{ itemStatusLabel(item.status) }}</small>
               <small :title="'平台跟随计划里选择的平台偏好'">{{ planPlatformsLabel }}</small>
             </div>
-            <button v-if="slot.no === 6" type="button" class="link" @click="openAddDialog(slot.date ?? undefined)">
+            <!-- 每一天下面都能加条目（原型 `SparkRise(2).html:1497`），不只是第 6 天 -->
+            <button
+              v-if="slot.date"
+              type="button"
+              class="link"
+              :disabled="!canEditContent"
+              :title="contentReason"
+              :aria-label="`在第 ${slot.no} 天（${slot.date}）新增条目`"
+              @click="openAddDialog(slot.date)"
+            >
               + 添加
             </button>
           </div>
@@ -2734,5 +2743,12 @@ const saveStateLabel = computed(() => {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+/* `.link` 没有全局 disabled 样式，只读角色下 cursor:pointer 会让人以为点得动 */
+.day .link:disabled {
+  color: var(--sr-color-text-muted);
+  cursor: not-allowed;
+  text-decoration: none;
 }
 </style>

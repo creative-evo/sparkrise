@@ -192,6 +192,16 @@ const contentItemsQuery = useQuery({
 const confirmedItems = computed<ContentItemView[]>(() => contentItemsQuery.data.value ?? [])
 const itemsError = computed(() => asApiError(contentItemsQuery.error.value))
 
+/**
+ * 一条已确认条目都没有。
+ *
+ * 用户反馈 6：这个状态**不再**单独挂一条黄色提示条——禁用原因已经写在提交
+ * 按钮的 `title` 上、下拉框占位也写着「暂无已确认条目」，再压一条黄条只是重复。
+ * 同一个条件还用来挡掉下面那条 `submitBlockReason` 兜底提示：只删旧黄条的话，
+ * 兜底分支会立刻用措辞略有不同的同一句话把黄条又画回来。
+ */
+const noConfirmedItems = computed(() => confirmedItems.value.length === 0)
+
 const contentId = ref(firstQuery(route.query.content_id))
 
 // 选中项消失（被回退成草稿 / 换范围）时回落到第一条，避免选中一个不在列表里的 id
@@ -953,10 +963,7 @@ onBeforeRouteLeave(() => {
       >
         读取内容条目失败：{{ itemsError.message }}
       </div>
-      <div v-else-if="confirmedItems.length === 0" class="hint">
-        当前没有已确认的内容条目，请先在规划工作台确认规划（FR-018）。
-      </div>
-      <div v-else-if="submitBlockReason && phase === 'idle'" class="hint">
+      <div v-else-if="submitBlockReason && phase === 'idle' && !noConfirmedItems" class="hint">
         {{ submitBlockReason }}
       </div>
 
@@ -996,10 +1003,10 @@ onBeforeRouteLeave(() => {
               id="gen-content"
               ref="contentSelectRef"
               :value="contentId"
-              :disabled="confirmedItems.length === 0"
+              :disabled="noConfirmedItems"
               @change="contentId = ($event.target as HTMLSelectElement).value"
             >
-              <option v-if="confirmedItems.length === 0" value="">暂无已确认条目</option>
+              <option v-if="noConfirmedItems" value="">暂无已确认条目</option>
               <option v-for="item in confirmedItems" :key="item.content_id" :value="item.content_id">
                 {{ item.title ?? '未命名内容' }} · {{ item.schedule_date }}
               </option>
@@ -1011,6 +1018,14 @@ onBeforeRouteLeave(() => {
             <p v-else-if="selectedItem" class="field-note">
               已确认脚本版本：<code>{{ scriptRevisionId || '无' }}</code>
               <template v-if="selectedItem.requires_reconfirmation"> · 脚本已改动，需重新确认</template>
+            </p>
+            <!-- 一行小字指路，替代原来那条黄色提示条（用 button 而不是 RouterLink：
+                 本页单测可无 `plan` 路由挂载，RouterLink 在 setup 阶段就会抛） -->
+            <p v-if="noConfirmedItems" class="field-note" data-testid="gen-no-confirmed-note">
+              还没有已确认的内容条目，选不出条目就无法提交。
+              <button type="button" class="btn-ghost btn-sm" data-testid="gen-go-plan" @click="goPlan">
+                去规划页确认
+              </button>
             </p>
           </div>
 

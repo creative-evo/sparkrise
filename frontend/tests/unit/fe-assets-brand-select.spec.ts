@@ -433,6 +433,26 @@ describe('统计行文案必须与列表实际范围一致', () => {
 
     wrapper.unmount()
   })
+
+  it('从品牌页「全部素材」进来（business_node_id=品牌节点）→ 按品牌过滤，下拉同步到该品牌', async () => {
+    primeApi()
+    const wrapper = await mountAssetsPage({ business_node_id: BRAND_B })
+    await flushPromises()
+
+    // 品牌节点不能被当成项目清掉：列表请求带的是品牌节点，scope 行写明「按品牌过滤」
+    expect(getMock).toHaveBeenCalledWith(
+      '/api/v1/asset/assets',
+      expect.objectContaining({
+        query: expect.objectContaining({ business_node_id: BRAND_B }),
+      }),
+    )
+    const line = wrapper.find('[data-testid="assets-scope-line"]').text()
+    expect(line).toContain('verify2临时品牌')
+    expect(line).toContain('已按品牌过滤')
+    expect((brandSelect(wrapper).element as HTMLSelectElement).value).toBe(BRAND_B)
+
+    wrapper.unmount()
+  })
 })
 
 describe('品牌档案「品牌名称」不能是空输入框', () => {

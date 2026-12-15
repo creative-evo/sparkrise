@@ -187,37 +187,113 @@
   min-height: 52px;
 }
 
-.sr-topbar__scope {
+/* ---- 顶栏品牌条（原型 `SparkRise(2).html:366-371` 的 .globalbar）----
+ * .gb-label / .gb-brand（含 .sw 首字方块）/ .gb-sep / .gb-proj 的数值照原型搬，
+ * 颜色换成设计令牌。
+ */
+.sr-gb {
   display: flex;
   align-items: center;
-  gap: var(--sr-space-2);
+  gap: 10px;
   min-width: 0;
   flex: 1;
+  flex-wrap: wrap;
   font-size: 12.5px;
 }
 
-.sr-topbar__label {
+.sr-gb__label {
+  font-size: 11px;
+  font-weight: 700;
   color: var(--sr-color-text-subtle);
-  font-size: 11.5px;
+  white-space: nowrap;
 }
 
-.sr-topbar__crumb {
+.sr-gb__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border: 1px solid var(--sr-color-border);
+  border-radius: 10px;
+  background: var(--sr-color-surface);
   color: var(--sr-color-text);
-  font-weight: 700;
+  font-size: 12.5px;
+  font-weight: 800;
   white-space: nowrap;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
 }
 
-.sr-topbar__sep {
-  color: var(--sr-color-text-subtle);
+.sr-gb__sw {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, var(--sr-color-primary), #ff9a5b);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+}
+
+.sr-gb__empty {
+  color: var(--sr-color-text-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.sr-gb__link {
+  color: var(--sr-color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.sr-gb__sep {
+  color: #c8c8d2;
+  font-weight: 700;
+}
+
+.sr-gb__proj {
+  padding: 6px 11px;
+  border: 1px solid var(--sr-color-border);
+  border-radius: 10px;
+  background: var(--sr-color-soft);
+  color: var(--sr-color-text);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sr-gb__action {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 11px;
+  border: 1px solid var(--sr-color-border);
+  border-radius: 10px;
+  background: var(--sr-color-surface);
+  color: var(--sr-color-text);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sr-gb__action:hover {
+  border-color: var(--sr-color-primary);
+  color: var(--sr-color-primary);
 }
 
 .sr-topbar__right {
   display: flex;
   align-items: center;
   gap: var(--sr-space-2);
+  margin-left: auto;
   font-size: 12.5px;
 }
 
@@ -229,68 +305,18 @@
   white-space: nowrap;
 }
 
-.sr-chip {
-  padding: 5px 12px;
-  border-radius: var(--sr-radius-pill);
-  border: 1px solid var(--sr-color-border);
-  background: var(--sr-color-soft);
-  color: var(--sr-color-text);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.sr-chip:hover {
-  border-color: var(--sr-color-primary);
-  color: var(--sr-color-primary);
-}
-
-.sr-chip[aria-expanded='true'] {
-  background: var(--sr-color-primary-weak);
-  border-color: var(--sr-color-primary);
-  color: var(--sr-color-primary);
-}
-
 .sr-shell__main {
   flex: 1;
   min-width: 0;
 }
 
-/* ---- 范围面板抽屉（面板始终挂载；关闭时移出视口但保留 DOM/无障碍属性）----
- * 为什么不删除 DOM：单测与「面板跟着 chrome 走」的不变量都以 DOM 存在为准，
- * 面板里还有切库/切空间这类必须可达的操作——用 CSS 收起，打开后立即可用。
+/* ---- 范围面板宿主（面板仍在 DOM 里，但 `hidden`：不可见、不可聚焦）----
+ * 为什么保留 DOM：单测与「面板跟着 chrome 走」的不变量都以 DOM 存在为准；
+ * 更关键的是面板里的 `ScopeSwitcher` 会在挂载后探测候选、单候选自动选中，
+ * 这是把 `session.library_id` 填上的唯一机制。
  */
-.sr-drawer {
-  position: fixed;
-  top: 0;
-  left: var(--sr-rail-width);
-  height: 100vh;
-  width: 340px;
-  max-width: calc(100vw - var(--sr-rail-width));
-  background: var(--sr-color-surface);
-  border-right: 1px solid var(--sr-color-border);
-  box-shadow: var(--sr-shadow-card);
-  z-index: 35;
-  padding: var(--sr-space-4);
-  overflow: auto;
-  transform: translateX(calc(-100% - var(--sr-rail-width)));
-  transition: transform 0.2s ease;
-}
-
-.sr-drawer.is-open {
-  transform: translateX(0);
-}
-
-.sr-drawer__close {
-  margin-top: var(--sr-space-3);
-  border: 0;
-  background: none;
-  color: var(--sr-color-text-muted);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  text-decoration: underline;
+.sr-scope-host[hidden] {
+  display: none;
 }
 
 /* ---- 工作区（带范围侧栏）---- */

@@ -47,12 +47,18 @@ export function getBrand(brandId: string): Promise<BrandView> {
  * `ifMatchTreeRevision` 传的是**库的树版本**（后端 `if_match_optional`），
  * 不是品牌档案的 `revision`：改档案也会 bump 树版本，读端靠它判断
  * 「手里的品牌语义过没过期」。传了就能挡住并发覆盖，不传则跳过 CAS。
+ *
+ * `libraryId` 走 query（后端 `upsert_brand(library_id=Query)`，`resolve_library`
+ * **显式优先**）：品牌页刚自动建出素材库、会话还没来得及切到它时，只有显式
+ * 带上 `library_id` 才能把档案写进那个新库。不给就仍然按会话里的当前库走。
  */
 export function upsertBrand(
   body: BrandUpsertRequest,
   ifMatchTreeRevision?: number | null,
+  libraryId?: string | null,
 ): Promise<BrandView> {
   return api.post<BrandView>(BRAND_WRITE, body, {
+    query: { library_id: libraryId ?? undefined },
     headers:
       ifMatchTreeRevision && ifMatchTreeRevision > 0
         ? { 'If-Match': String(ifMatchTreeRevision) }

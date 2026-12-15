@@ -197,7 +197,7 @@ const importBlockReason = computed<string | null>(() => {
   if (!defaultNodeId.value) {
     return session.libraryId
       ? '当前素材库还没有业务节点，请先到素材页建立业务树'
-      : '请先在页头「切换范围」选择一个工作空间与素材库'
+      : '请先到素材库页把要用的库设为「当前库」（需要先有工作空间与素材库）'
   }
   return inputProblem.value
 })

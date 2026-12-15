@@ -203,7 +203,7 @@ function taskPosts() {
   return postMock.mock.calls.filter((call) => call[0] === '/api/v1/production/generation-tasks')
 }
 
-async function mountPage() {
+async function mountPage(query: Record<string, string> = { content_id: 'cnt-1' }) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const session = useSessionStore()
@@ -227,7 +227,7 @@ async function mountPage() {
       { path: '/settings', name: 'settings', component: { template: '<div />' } },
     ],
   })
-  await router.push({ path: '/generate', query: { content_id: 'cnt-1' } })
+  await router.push({ path: '/generate', query })
 
   const wrapper = mount(GenerationPage, {
     global: { plugins: [pinia, router, [VueQueryPlugin, { queryClient }]] },
@@ -459,7 +459,7 @@ describe('报价 → 确认 → 幂等提交', () => {
     wrapper.unmount()
   })
 
-  it('没有已确认条目：出提示条并禁用提交（不弹 toast、不发请求）', async () => {
+  it('没有已确认条目：不出黄条、提交仍禁用，只留禁用原因 + 一行去规划页的指路', async () => {
     getMock.mockImplementation(async (path: string) => {
       if (path === '/api/v1/plan/plans') {
         return { items: [PLAN], next_cursor: null }
@@ -478,10 +478,59 @@ describe('报价 → 确认 → 幂等提交', () => {
     })
 
     const wrapper = await mountPage()
-    expect(wrapper.text()).toContain('当前没有已确认的内容条目，请先在规划工作台确认规划（FR-018）。')
+    // 用户反馈 6：这条黄条不该出现……
+    expect(wrapper.text()).not.toContain('当前没有已确认的内容条目')
+    // ……而且不许「换句措辞再画一条」：兜底分支用的是提交按钮的禁用原因，
+    // 那句话同样带着「请先在规划工作台确认规划（FR-018）」，这里一并钉住
+    expect(wrapper.text()).not.toContain('请先在规划工作台确认规划')
+    expect(wrapper.findAll('.hint').length).toBe(0)
+
     const submit = wrapper.findAll('button').find((item) => item.text().includes('提交生成任务'))
     expect(submit).toBeTruthy()
     expect(submit?.attributes('disabled')).toBeDefined()
+    // 禁用原因不丢：仍在按钮 title 上
+    expect(submit?.attributes('title')).toContain('没有已确认的内容条目')
+
+    // 轻量指路保留：下拉占位 + 一行可点的「去规划页确认」
+    expect(wrapper.find('#gen-content').text()).toContain('暂无已确认条目')
+    expect(wrapper.find('[data-testid="gen-no-confirmed-note"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="gen-go-plan"]').exists()).toBe(true)
+    expect(postMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  /**
+   * 脚本驱动入口（规划页「生成视频和文案」→ `/generate?from=script&prompt=…`）
+   * 是**零确认条目**下最常被用户走到的路径，也是最容易「黄条又冒出来」的路径：
+   * 兜底分支的文案此时同样是非空的 `submitBlockReason`。所以单独钉一次。
+   */
+  it('脚本驱动进入且零确认条目：同样不出黄条，指路小字仍在', async () => {
+    getMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/plan/plans') {
+        return { items: [PLAN], next_cursor: null }
+      }
+      if (path === '/api/v1/plan/content-items') {
+        return {
+          items: [{ ...CONTENT, status: 'draft', confirmed_script_revision_id: null }],
+          next_cursor: null,
+        }
+      }
+      if (path === '/api/v1/production/generation-tasks') {
+        return { items: [], next_cursor: null }
+      }
+      throw new Error(`unexpected GET ${path}`)
+    })
+
+    const wrapper = await mountPage({ from: 'script', prompt: '夏日新品冷萃咖啡上市，晨间通勤场景' })
+
+    expect(wrapper.text()).not.toContain('当前没有已确认的内容条目')
+    expect(wrapper.text()).not.toContain('请先在规划工作台确认规划')
+    expect(wrapper.findAll('.hint').length).toBe(0)
+
+    const submit = wrapper.findAll('button').find((item) => item.text().includes('提交生成任务'))
+    expect(submit?.attributes('disabled')).toBeDefined()
+    expect(submit?.attributes('title')).toContain('没有已确认的内容条目')
+    expect(wrapper.find('[data-testid="gen-no-confirmed-note"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

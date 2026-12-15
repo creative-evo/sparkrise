@@ -356,7 +356,7 @@ const composerDisabledReason = computed(() => {
     return '当前会话没有 conversation_use 能力'
   }
   if (!scopeReady.value) {
-    return '请先在左侧「当前已核验范围」面板选择工作空间与素材库'
+    return '请先到素材库页把要用的库设为「当前库」'
   }
   if (activeTurnId.value) {
     return '上一轮还在进行，等它结束或先停止'
@@ -601,7 +601,7 @@ const pageError = computed(() => listError.value ?? messagesError.value)
               !canUse
                 ? '当前会话没有 conversation_use 能力'
                 : !scopeReady
-                  ? '请先在左侧「当前已核验范围」面板选择工作空间与素材库'
+                  ? '请先到素材库页把要用的库设为「当前库」'
                   : '请填写标题并选择业务节点'
             "
             @click="createConversation"
