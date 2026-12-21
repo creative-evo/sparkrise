@@ -187,6 +187,16 @@ class ObjectStoragePort(Protocol):
         self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
     ) -> PresignedUrl: ...
 
+    async def presign_get_internal(
+        self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
+    ) -> PresignedUrl:
+        """给**内网服务**（brandvault）用的 GET：按 ``object_endpoint`` 签名。
+
+        ``presign_get`` 签的是浏览器可达的公网端点；服务到服务若也用它，会绕公网
+        再回来（还要信任自签证书），而且公网端点的 nginx 规则是给浏览器设计的。
+        """
+        ...
+
     async def head_object(
         self, *, bucket: str, object_key: str
     ) -> dict | None: ...
@@ -651,6 +661,21 @@ class S3ObjectStorage:
             expires_at=_now_utc() + timedelta(seconds=ttl_seconds),
         )
 
+    async def presign_get_internal(
+        self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
+    ) -> PresignedUrl:
+        url = self._signer.presign(
+            method="GET",
+            bucket=self._bucket_name(bucket),
+            object_key=object_key,
+            expires_in=ttl_seconds,
+        )
+        return PresignedUrl(
+            url=url,
+            object_key=object_key,
+            expires_at=_now_utc() + timedelta(seconds=ttl_seconds),
+        )
+
     async def presign_delete(
         self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_DELETE
     ) -> PresignedUrl:
@@ -789,17 +814,20 @@ class S3ObjectStorage:
         assert_safe_object_key(object_key)
         assert_size(len(body))
 
-        presigned = await self.presign_put(
-            bucket=bucket,
+        # **服务端写走内网端点**（与 head_object / presign_delete 一致）。
+        # 以前复用 presign_put —— 那是给浏览器签的公网端点：容器里的 worker
+        # 要绕到公网 nginx 再回 MinIO，公网是自签证书时 httpx 校验直接失败。
+        presigned_url = self._signer.presign(
+            method="PUT",
+            bucket=self._bucket_name(bucket),
             object_key=object_key,
-            content_type=ct,
-            max_bytes=len(body),
-            ttl_seconds=TTL_PUT_SERVER,
+            expires_in=TTL_PUT_SERVER,
+            extra_headers={"content-type": ct, "content-length": str(len(body))},
         )
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.put(
-                    presigned.url,
+                    presigned_url,
                     content=body,
                     headers={
                         "Content-Type": ct,
@@ -885,6 +913,16 @@ class InMemoryObjectStorage:
         self.gets.append({"bucket": bucket, "object_key": object_key})
         return PresignedUrl(
             url=f"memory://{bucket}/{object_key}?sig=get",
+            object_key=object_key,
+            expires_at=_now_utc() + timedelta(seconds=ttl_seconds),
+        )
+
+    async def presign_get_internal(
+        self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
+    ) -> PresignedUrl:
+        self.gets.append({"bucket": bucket, "object_key": object_key, "internal": True})
+        return PresignedUrl(
+            url=f"memory-internal://{bucket}/{object_key}?sig=get",
             object_key=object_key,
             expires_at=_now_utc() + timedelta(seconds=ttl_seconds),
         )

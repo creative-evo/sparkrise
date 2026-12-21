@@ -56,6 +56,7 @@ from sparkrise.common.external_ports import (
     await_result,
     get_port,
 )
+from sparkrise.common.jsoncol import json_dict, json_list
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.common.storage import (
     InMemoryObjectStorage,
@@ -240,6 +241,82 @@ class StepResult(BaseModel):
         return value
 
 
+#: 客户端快照里**不得**影响出片计费 / 品牌 / 素材的键（服务端重新给出）
+_UNTRUSTED_RENDER_KEYS = ("actual_points", "quoted_points", "brandvault_brand_id", "asset_refs", "_trusted")
+
+
+async def trusted_render_snapshot(
+    task: dict[str, Any], ctx: HandlerContext | None, *, tenant_id: str
+) -> dict[str, Any]:
+    """给声明 ``wants_trusted_snapshot`` 的端口（brandvault 出片）的输入快照。
+
+    客户端快照（画幅、目标时长、渠道等展示参数）照旧透传；但**计费、品牌、素材**一律由服务端给，
+    放在 ``_trusted`` 下：
+
+    - ``cost_points`` ← 任务行（PR-01 冻结的点数）。客户端快照里的点数字段被删掉——
+      否则填 ``actual_points=0`` 就是免费出片；
+    - ``brand_id`` / ``asset_uids`` ← asset 模块按**本租户**解析（``RenderMediaPort``）。
+      客户端的 ``brandvault_brand_id`` / ``sha256_hex`` 一律不用——否则能在别家素材库里挑镜头；
+    - ``script_snapshot`` ← 任务行。
+
+    其它端口（ffmpeg 渲染、LLM 生成）**不走这里**，收到的仍是原始 ``source_snapshot``，行为不变。
+    """
+    media = getattr(getattr(ctx, "ports", None), "render_media", None)
+    if media is None:
+        raise DependencyUnavailableError(
+            message="出片需要素材解析端口（render_media）：worker 未装配跨模块端口",
+            reason=ReasonCode.POLICY_MISSING,
+        )
+    client = json_dict(task.get("source_snapshot"), column="production_generate_task.source_snapshot")
+    for key in _UNTRUSTED_RENDER_KEYS:
+        client.pop(key, None)
+    refs = json_list(task.get("asset_refs"), column="production_generate_task.asset_refs")
+    asset_ids = [str(r["asset_id"]) for r in refs if isinstance(r, dict) and r.get("asset_id")]
+    resolved = await media.resolve(
+        tenant_id=tenant_id,
+        library_id=task.get("library_id"),
+        business_node_id=task.get("business_node_id"),
+        asset_ids=asset_ids,
+    )
+    for key in ("ratio", "target_duration"):
+        if client.get(key) in (None, "") and task.get(key) not in (None, ""):
+            client[key] = task.get(key)
+    client["_trusted"] = {
+        "cost_points": int(task.get("cost_points") or 0),
+        "brand_id": resolved["brand_id"],
+        "asset_uids": list(resolved["asset_uids"]),
+        "script_snapshot": json_dict(
+            task.get("script_snapshot"), column="production_generate_task.script_snapshot"
+        ),
+    }
+    return client
+
+
+async def verify_render_sources(
+    ctx: HandlerContext | None, *, tenant_id: str, produced: dict[str, Any]
+) -> dict[str, Any]:
+    """结算前复核：成片实际用到的素材在本系统仍存在且许可可用（无授权素材 0 条进成片）。
+
+    brandvault 只知道同步那一刻的许可；之后在本系统撤销许可 / 删除素材它不知道，
+    用 ``query`` 自动挑镜头时就可能挑到。不合格 → 抛 422，任务层照常「落失败、退点」。
+    复核完把 ``shots`` 去掉：出片时间线已在出片凭证里，不覆盖生成阶段的分镜对象。
+    """
+    media = getattr(getattr(ctx, "ports", None), "render_media", None)
+    if media is None:
+        raise DependencyUnavailableError(
+            message="出片结算前复核需要 render_media 端口", reason=ReasonCode.POLICY_MISSING
+        )
+    uids = [str(s.get("asset_uid")) for s in produced.get("shots") or [] if s.get("asset_uid")]
+    bad = await media.unusable(tenant_id=tenant_id, asset_uids=uids)
+    if bad:
+        raise ValidationError(
+            message=f"成片用到的素材在本系统已删除或许可不可用（{', '.join(bad[:5])}），已拒绝结算",
+            reason=ReasonCode.VALIDATION_FAILED,
+            http_status=422,
+        )
+    return {**produced, "shots": None}
+
+
 class ProductionPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -248,6 +325,38 @@ class ProductionPayload(BaseModel):
     settle: SettleInfo | None = None
     #: 上游/重投直接给出的分镜（与 ``StepResult.shots`` 同语义）
     shots: list[dict[str, Any]] | None = None
+
+
+async def call_production_port(
+    port: Any,
+    *,
+    task: dict[str, Any],
+    ctx: HandlerContext | None,
+    task_id: str,
+    tenant_id: str,
+    stage: str,
+    payload: dict[str, Any] | None,
+) -> Any:
+    """调外部生产端口。声明 ``wants_trusted_snapshot`` 的端口拿服务端解析的输入并在结算前复核；
+    其它端口拿原始 ``source_snapshot``（与接入 brandvault 前完全一致）。"""
+    trusted = bool(getattr(port, "wants_trusted_snapshot", False))
+    snapshot = (
+        await trusted_render_snapshot(task, ctx, tenant_id=tenant_id)
+        if trusted
+        else task.get("source_snapshot")
+    )
+    produced = await await_result(
+        port(
+            task_id=task_id,
+            tenant_id=tenant_id,
+            stage=stage,
+            source_snapshot=snapshot,
+            payload=payload,
+        )
+    )
+    if trusted:
+        produced = await verify_render_sources(ctx, tenant_id=tenant_id, produced=produced)
+    return produced
 
 
 async def _persist_shots(
@@ -448,14 +557,14 @@ async def _handle_inner(
         port = get_port(capability)
         if port is None:
             raise PortNotConfiguredError(capability, task_name=task_name)
-        produced = await await_result(
-            port(
-                task_id=payload.task_id,
-                tenant_id=tenant_id,
-                stage=stage,
-                source_snapshot=task.get("source_snapshot"),
-                payload=envelope.payload,
-            )
+        produced = await call_production_port(
+            port,
+            task=task,
+            ctx=ctx,
+            task_id=payload.task_id,
+            tenant_id=tenant_id,
+            stage=stage,
+            payload=envelope.payload,
         )
         step = StepResult.model_validate(produced)
 

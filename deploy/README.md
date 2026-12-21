@@ -179,3 +179,22 @@ bash deploy/backup/restore.sh --plan
 正式灾备需业务一致快照、完整日志连续性、对象/Key/墓碑/权限/账本/原调用水位、加密离机与同版本隔离真恢复。共享MySQL实例不能只备业务库后盲回放其他库日志；Nacos存储也须一致导出，不能热拷Derby当恢复证明。
 
 发布失败先关闭受影响新准入、保留原单和账务/删除维护，排空或按原lease恢复，再切换已验证兼容制品。已有新账本、Token、墓碑或外部费用后，不用旧库/旧Redis覆盖新事实；不执行down -v、FLUSHALL或自动清理备份。回退方案必须能找到对应镜像、schema、配置和Key版本，不能只说回到HEAD。
+
+## 12. brandvault AI 服务（可选，2026-12-21）
+
+镜头级素材解析、素材检索（`AS-15`）、实拍混剪出片（`production.render`）由内网 brandvault 服务提供，代码在 `creative-evo/content-marketing-agent`，接口说明见该仓库 `docs/sparkrise-integration.md`。
+
+| 步骤 | 做法 |
+| --- | --- |
+| 构建镜像 | 在 content-marketing-agent 仓库根目录 `docker build -t brandvault:<git-sha> .`（不用 latest） |
+| 准备令牌 | 随机 32 字节以上写入宿主文件（0400），路径填 `BRANDVAULT_TOKEN_FILE`；同一值作为 D1 bootstrap 凭据 `brandvault_api_token` 发布给 web 与 worker-media |
+| 启动 | `BRANDVAULT_IMAGE=brandvault:<git-sha> docker compose -f compose.brandvault.yml up -d` |
+| 接入 | `SPARKRISE_BRANDVAULT_BASE_URL=http://sr-app-brandvault:8080`，重启 web 与 worker-media |
+| 回退 | `SPARKRISE_BRANDVAULT_BASE_URL` 置空并重启 web 与 worker-media：AS-15 恢复 503、出片恢复本机 ffmpeg、素材不再同步；brandvault 数据卷保留 |
+
+接入后的行为：
+
+- 素材解析（`asset.parse`）额外把版本交给 brandvault（异步，失败只记日志，不影响本解析）。品牌取素材所属节点最近的带品牌档案的祖先；许可取该版本最新一条 `asset_asset_license`，只有 `status=valid` 才传——无有效许可的素材能入库，但**检索不到、进不了成片**。
+- `AS-15` 必须带 `brand_id`（品牌节点），命中带 `chunk_id / kind / start_ts / end_ts / text`（秒）；以图搜图、按标签/日期过滤暂不支持，显式报错。
+- 出片：`request_id = sr-render-<task_id>`，worker 重投不会重复渲染；成片与出片凭证写入 `artifacts/{tenant}/production/render/{task}/video.mp4` 与 `manifest.json`；结算点数 = 冻结点数，`billing_command_id = render:<task_id>`。
+- 服务端写对象（`put_object`）改为按内网端点 `SPARKRISE_OBJECT_ENDPOINT` 签名（与 `head_object` 一致），不再绕公网端点。
