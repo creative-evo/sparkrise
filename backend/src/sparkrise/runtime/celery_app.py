@@ -162,6 +162,18 @@ EXTRA_TASK_SPECS: dict[str, tuple[str, str, str]] = {
     # 独立队列名，只作 run 派发的固定后缀使用——把业务事件混进去会让人误以为
     # 每个 ``sr.run.dispatch.<module>`` 都能当 destination 随便用。
     "sr.plan.export": ("plan", "plan", "batch"),
+    # 市场查询（CHG-013，IN-09）：复用 insight.sync.integration 单槽队列，
+    # 不新增队列（13 队列不变）、不建 workflow_run；仅当真实外呼闸开启才写
+    # 这个 destination 的 Outbox 事件。
+    "sr.insight.market_query.integration": ("insight", "sync", "integration"),
+    # 品牌异步同步到 BrandVault（66 §1.2，GAP-01）：品牌保存事务里写 Outbox，
+    # 后台串行 POST /ai/brands。宿主建在 asset 主队列（不新增队列，仍 13 个）。
+    "sr.asset.brand.sync": ("asset", "parse", "media"),
+    # 对象 GC（66 §17.3 产物回收）：purge / 清空回收站把对象标 deleting 后，
+    # 由 Outbox 投递该任务做二次复核 + 物理删除 + 清单置 deleted。
+    "sr.asset.cleanup.media": ("asset", "parse", "media"),
+    # 对象迁移 M3（66 §19）：旧驱动 → OSS 逐对象搬迁（同一资产 media 队列）。
+    "sr.asset.migrate.objects": ("asset", "parse", "media"),
 }
 
 

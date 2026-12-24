@@ -129,6 +129,26 @@ HANDLER_MAP: dict[str, tuple[str, str]] = {
     # 不另写一个只做转发的壳——两个触发点（run 进 queued 的派发事件、导出命令事件）
     # 靠 ``acquire_lease`` 的 CAS 互斥，第二个必然拿到 ``not_claimable``。
     "sr.plan.export": ("sparkrise.common.run_dispatch", "handle_run_dispatch"),
+    # 市场查询（CHG-013，IN-09）：宿主 insight.sync.integration（非队列任务名）
+    "sr.insight.market_query.integration": (
+        "sparkrise.modules.insight.application.market.tasks",
+        "handle_market_query",
+    ),
+    # 品牌异步同步到 BrandVault（66 §1.2，GAP-01）：宿主 asset 主队列（非队列任务名）
+    "sr.asset.brand.sync": (
+        "sparkrise.modules.asset.application.brand_sync_task",
+        "handle_brand_sync",
+    ),
+    # 对象 GC（66 §17.3）：宿主 asset 主队列（非队列任务名）
+    "sr.asset.cleanup.media": (
+        "sparkrise.modules.asset.application.cleanup",
+        "handle_cleanup_media",
+    ),
+    # 对象迁移 M3（66 §19）：旧驱动 → OSS 逐对象搬迁
+    "sr.asset.migrate.objects": (
+        "sparkrise.modules.asset.application.migration",
+        "handle_migrate_objects",
+    ),
 }
 
 #: ``(module, run_type) → 执行器``（run 领到之后到底做什么）。
@@ -150,6 +170,13 @@ RUN_EXECUTOR_MAP: dict[tuple[str, str], tuple[str, str]] = {
     ("production", "production.viral_handoff"): (
         "sparkrise.modules.production.application.run_executor",
         "execute_viral_handoff_run",
+    ),
+    # W4（66 §13.1 / BUG-07）：PR-06 确认渲染 → 实际渲染的唯一交接。
+    # 按 edit_id 取 task_id 走 handle_render（CAP_PRODUCTION_RENDER 端口：
+    # 配了 brandvault 即 BrandvaultRenderAdapter）。
+    ("production", "production.render_confirm"): (
+        "sparkrise.modules.production.application.run_executor",
+        "execute_render_confirm_run",
     ),
     # ---- plan ----
     ("plan", "plan.generate"): (
@@ -176,6 +203,12 @@ RUN_EXECUTOR_MAP: dict[tuple[str, str], tuple[str, str]] = {
         "sparkrise.modules.insight.application.run_executor",
         "execute_insight_report_run",
     ),
+    # C6：应用建议的落地动作仍归 plan（apply_suggestion），但 run 由 insight
+    # 自己的执行器收敛：经 worker 端口调 plan，收到回执才置 applied / 收尾。
+    ("insight", "insight.suggestion.apply"): (
+        "sparkrise.modules.insight.application.run_executor",
+        "execute_suggestion_apply_run",
+    ),
     # ---- asset ----
     ("asset", "asset.parse"): (
         "sparkrise.modules.asset.application.run_executor",
@@ -192,6 +225,13 @@ RUN_EXECUTOR_MAP: dict[tuple[str, str], tuple[str, str]] = {
         "sparkrise.modules.distribution.application.run_executor",
         "execute_publish_run",
     ),
+    # ---- viral ----
+    # VR-01 受理时建真实 run（viral_analyze）：取可读文本 → handle_viral 回写结构；
+    # 缺文本/端口未配置显式失败，不写假结构。
+    ("viral", "viral_analyze"): (
+        "sparkrise.modules.viral.application.run_executor",
+        "execute_viral_analyze_run",
+    ),
 }
 
 #: **故意不登记执行器**的 run_type（每条都必须在 ``tests/unit/test_run_executors.py``
@@ -202,13 +242,6 @@ RUN_EXECUTOR_MAP: dict[tuple[str, str], tuple[str, str]] = {
 #: 任务已完成而实际什么也没发生，所以宁可让 ``run.dispatch.no_executor``
 #: 的 WARNING 把缺口暴露出来（运维可 grep），等真正的处理器落地再登记。
 RUN_EXECUTOR_DEFERRED: dict[tuple[str, str], str] = {
-    ("insight", "insight.suggestion.apply"): (
-        "应用建议归 plan 域（03 §4 apply_suggestion）：insight 只写 "
-        "Outbox(insight.suggestion.apply.requested→plan)，plan 侧处理器未实现"
-    ),
-    ("production", "production.render_confirm"): (
-        "PR-06 只建 run + 把编辑置 rendering；本仓没有「渲染编辑版本并登记正式版本」的处理器"
-    ),
     ("production", "production.regen_shot"): (
         "PR-07 只建 run + production_regen_shot 行；本仓没有镜头重生成的处理器"
     ),

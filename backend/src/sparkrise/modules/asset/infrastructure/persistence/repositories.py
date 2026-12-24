@@ -38,6 +38,7 @@ from sparkrise.common.contracts.errors import (
     ValidationError,
 )
 from sparkrise.common.db import ensure_utc, to_db_naive
+from sparkrise.common.db_cas import lock_row
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.modules.asset.domain.entities import (
     Asset,
@@ -81,6 +82,8 @@ ALLOWED_TABLES = frozenset(
         # 节点子树素材计数（AS-32/33 的 asset_count）走闭包表：
         # 它是 asset 域自己的派生表，同样只读不出模块。
         "asset_business_node_closure",
+        # 删除/恢复/引用登记共用库根锁的锁顺序守卫；GC 复核要确认没有活跃引用
+        "asset_asset_reference",
     }
 )
 
@@ -568,7 +571,7 @@ class ObjectManifestRepository:
         *,
         tenant_id: str,
         object_id: str,
-        object_version: str,
+        object_version: str | None,
         size_bytes: int,
         sha256: bytes,
         object_etag: str | None = None,
@@ -619,6 +622,252 @@ class ObjectManifestRepository:
         )
         if (result.rowcount or 0) != 1:
             raise ConflictError(message="上传清单已被修改或已完成")
+
+    async def list_migratable_objects(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str = "",
+        limit: int = 50,
+    ) -> list[dict]:
+        """M3 迁移候选：活动清单里**尚未切到目标驱动**的对象（66 §19.1/§19.2）。
+
+        只列 ``status IN ('active','sealed')``（未删除/未被回收），按创建时间稳定排序。
+        ``tenant_id`` 为空时跨租户列（运维迁移全部）；有值只列该租户。
+        """
+        lim = clamp_limit(limit)
+        where = "AND m.status IN ('active','sealed') AND m.bucket_alias <> 'oss'"
+        params: dict = {"lim": lim}
+        if tenant_id:
+            where += " AND m.tenant_id = :t"
+            params["t"] = tenant_id
+        rows = (
+            await session.execute(
+                text(
+                    f"""
+                    SELECT m.object_id, m.tenant_id, m.library_id, m.bucket_alias,
+                           m.object_key, m.object_version, m.size_bytes, m.mime,
+                           m.sha256, m.object_etag, m.status, m.revision, m.created_at
+                      FROM asset_object_manifest m
+                     WHERE 1 = 1 {where}
+                     ORDER BY m.created_at, m.object_id
+                     LIMIT :lim
+                    """
+                ),
+                params,
+            )
+        ).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def switch_object_driver(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        object_id: str,
+        expected_revision: int,
+        object_etag: str | None = None,
+        size_bytes: int | None = None,
+    ) -> None:
+        """M3 换指针：对象已在目标驱动读回核对，把清单 ``bucket_alias`` 更新到目标（CAS）。
+
+        CAS 条件含 ``revision``：并发改动/已被切走则 409，绝不覆盖新状态。
+        ETag 跨桶不可沿用（66 §16.2），这里刷新为目标读回值。
+        """
+        now = datetime.now(UTC)
+        result = await session.execute(
+            text(
+                """
+                UPDATE asset_object_manifest
+                   SET bucket_alias = :alias, updated_at = :now,
+                       revision = revision + 1
+                 WHERE tenant_id = :t AND object_id = :oid
+                   AND revision = :rev AND status IN ('active','sealed')
+                """
+            ),
+            {
+                "alias": "oss",
+                "t": tenant_id,
+                "oid": object_id,
+                "rev": expected_revision,
+                "now": to_db_naive(now),
+            },
+        )
+        if (result.rowcount or 0) != 1:
+            raise ConflictError(message="对象清单已被修改或已完成迁移")
+        if object_etag is not None or size_bytes is not None:
+            await session.execute(
+                text(
+                    """
+                    UPDATE asset_object_manifest
+                       SET object_etag = COALESCE(:etag, object_etag),
+                           size_bytes = COALESCE(:size, size_bytes),
+                           updated_at = :now, revision = revision + 1
+                     WHERE tenant_id = :t AND object_id = :oid AND bucket_alias = 'oss'
+                    """
+                ),
+                {
+                    "etag": object_etag,
+                    "size": size_bytes,
+                    "now": to_db_naive(now),
+                    "t": tenant_id,
+                    "oid": object_id,
+                },
+            )
+
+    async def mark_object_deleted(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        object_id: str,
+        expected_revision: int,
+    ) -> None:
+        """GC 物理删除对象后，把清单从 ``deleting`` 推进到 ``deleted``（66 §17.3）。
+
+        CAS 条件含 ``status = 'deleting'`` 与 ``revision``：重复执行 / 并发只生效一次。
+        """
+        now = datetime.now(UTC)
+        result = await session.execute(
+            text(
+                """
+                UPDATE asset_object_manifest
+                   SET status = 'deleted', updated_at = :now,
+                       revision = revision + 1
+                 WHERE tenant_id = :t AND object_id = :oid
+                   AND revision = :rev AND status = 'deleting'
+                """
+            ),
+            {
+                "t": tenant_id,
+                "oid": object_id,
+                "rev": expected_revision,
+                "now": to_db_naive(now),
+            },
+        )
+        if (result.rowcount or 0) != 1:
+            raise ConflictError(message="对象清单状态已变化，GC 未生效")
+
+    async def list_gc_eligible_objects(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        limit: int = 200,
+    ) -> list[dict]:
+        """GC 二次复核：只返回可以物理清理的对象清单行（不负责真删对象）。
+
+        ## 为什么不能只按 ``status='deleting'`` 直接删
+
+        ``deleting`` 是 `AS-13` purge / 清空回收站留下的**清理意图**。对象
+        被标 ``deleting`` 之后，素材仍可能被恢复（例如旧数据/并发窗口遗留的
+        半成品状态），这时对象还是活素材的唯一副本。GC 若只认 manifest
+        状态就会把活素材的文件删掉——不可逆。所以真正删对象前必须同时满足：
+
+        1. manifest ``status='deleting'``；
+        2. 同一素材主档 ``status='deleting'`` 且 ``deleted_at IS NOT NULL``
+           （确实处在清理意图里，不是被恢复成 ``ready`` 的活素材）；
+        3. **没有**指向该素材的 ``asset_asset_reference.status='active'`` 引用。
+
+        ## 异常必须停机，不静默跳过
+
+        若库里存在「活跃主档（``deleted_at IS NULL`` 或 ``status <> 'deleting'``）
+        仍挂着 ``deleting`` 对象」的行，说明主档与对象状态已经不一致（恢复
+        路径/旧版本缺陷遗留）。这时**不能**返回「剩下那些看起来没问题的」
+        让 GC 继续删——异常行可能正是某个活素材的唯一对象副本，还可能伴随
+        备份/恢复窗口未核对。直接抛 ``ConflictError`` 让 GC 停机交运维核对；
+        ``find_active_assets_with_deleting_objects`` 用于告警/定位。
+        """
+        anomalies = await self.find_active_assets_with_deleting_objects(
+            session, tenant_id=tenant_id, limit=1
+        )
+        if anomalies:
+            raise ConflictError(
+                message=(
+                    "检测到活跃素材仍挂有待清理对象，GC 已暂停，请运维核对存储与备份"
+                )
+            )
+        lim = clamp_limit(limit)
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT m.object_id, m.tenant_id, m.library_id, m.object_key,
+                           m.object_version, m.status, m.revision, m.created_at
+                      FROM asset_object_manifest m
+                     WHERE m.tenant_id = :t
+                       AND m.status = 'deleting'
+                       AND EXISTS (
+                            SELECT 1
+                              FROM asset_asset_version v
+                              JOIN asset_asset a
+                                ON a.tenant_id = v.tenant_id
+                               AND a.asset_id = v.asset_id
+                             WHERE v.tenant_id = m.tenant_id
+                               AND v.object_id = m.object_id
+                               AND a.status = 'deleting'
+                               AND a.deleted_at IS NOT NULL
+                       )
+                       AND NOT EXISTS (
+                            SELECT 1
+                              FROM asset_asset_reference r
+                             WHERE r.tenant_id = m.tenant_id
+                               AND r.resource_type = 'asset'
+                               AND r.status = 'active'
+                               AND r.resource_id IN (
+                                    SELECT v2.asset_id
+                                      FROM asset_asset_version v2
+                                     WHERE v2.tenant_id = m.tenant_id
+                                       AND v2.object_id = m.object_id
+                               )
+                       )
+                     ORDER BY m.created_at, m.object_id
+                     LIMIT :lim
+                    """
+                ),
+                {"t": tenant_id, "lim": lim},
+            )
+        ).mappings().all()
+        return [dict(r) for r in rows]
+
+    async def find_active_assets_with_deleting_objects(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        limit: int = 50,
+    ) -> list[dict]:
+        """异常检测：主档不是「已删+清理中」却挂着 ``deleting`` 对象的素材。
+
+        正常路径下 purge 把主档与对象清单同事务一起置 ``deleting``；
+        命中说明主档被恢复（或旧数据只标了对象/只标了主档），需要运维先
+        核对再继续 GC。只返回安全列（不含对象键正文/签名）。
+        """
+        lim = clamp_limit(limit)
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT DISTINCT a.asset_id, a.library_id, a.status,
+                           a.deleted_at, a.revision, m.object_id
+                      FROM asset_object_manifest m
+                      JOIN asset_asset_version v
+                        ON v.tenant_id = m.tenant_id
+                       AND v.object_id = m.object_id
+                      JOIN asset_asset a
+                        ON a.tenant_id = v.tenant_id
+                       AND a.asset_id = v.asset_id
+                     WHERE m.tenant_id = :t
+                       AND m.status = 'deleting'
+                       AND (a.deleted_at IS NULL OR a.status <> 'deleting')
+                     ORDER BY a.asset_id, m.object_id
+                     LIMIT :lim
+                    """
+                ),
+                {"t": tenant_id, "lim": lim},
+            )
+        ).mappings().all()
+        return [dict(r) for r in rows]
 
 
 #: 节点的 ``profile_kind`` 由「哪张档案表里有这行」决定，不存冗余列。
@@ -1475,6 +1724,7 @@ class AssetRepository:
                        revision = revision + 1
                  WHERE tenant_id = :t AND asset_id = :aid
                    AND revision = :rev AND deleted_at IS NOT NULL
+                   AND status <> 'deleting'
                 """
             ),
             {
@@ -1550,6 +1800,7 @@ class AssetRepository:
         *,
         tenant_id: str,
         asset_id: str,
+        expected_revision: int,
     ) -> int:
         """把该素材所有版本指向的对象清单标成 ``deleting``（`AS-13` purge 的落地）。
 
@@ -1586,10 +1837,35 @@ class AssetRepository:
         所以正常路径都满足；这道条件是防「有人对在用素材调它」把一条正常
         素材变成不可见的幽灵行。
 
+        **标记前锁主档并复核** ``deleted_at IS NOT NULL`` / ``status='deleted'``
+        / ``revision == expected_revision``，主档 UPDATE 再带一次同样的语句级
+        条件并校验 ``rowcount == 1``：清空读到候选后素材可能已被恢复，只看
+        manifest 会把活素材的对象标成 deleting（调用方整批回滚兜底）。
+
         返回**实际被标记的对象数**——0 与 N 都要如实告诉调用方
         （素材可能只有主档、还没有任何版本）。
         """
         now = datetime.now(UTC)
+        # 锁顺序：asset_library -> asset_asset -> asset_object_manifest。
+        # 必须先把主档锁住并复核 deleted_at/status/revision：清空或单条 purge
+        # 读到候选后，该素材可能已被另一事务恢复（deleted_at=NULL）；只看
+        # manifest 会把「已恢复的活素材」的对象标成 deleting，主档却没跟着变。
+        locked = await lock_row(
+            session,
+            table="asset_asset",
+            scope={"tenant_id": tenant_id, "asset_id": asset_id},
+        )
+        if (
+            locked is None
+            or locked.get("deleted_at") is None
+            or str(locked.get("status")) != AssetStatus.DELETED.value
+            or int(locked.get("revision") or 0) != expected_revision
+        ):
+            raise ConflictError(
+                message="素材已恢复或已被修改，不能标记清理，请刷新后重试",
+                reason=ReasonCode.REVISION_CONFLICT,
+            )
+
         result = await session.execute(
             text(
                 """
@@ -1605,23 +1881,33 @@ class AssetRepository:
             ),
             {"t": tenant_id, "aid": asset_id, "now": to_db_naive(now)},
         )
-        await session.execute(
+        # 主档 UPDATE 在语句级再带一次 revision/status/deleted_at 条件：
+        # 即使前面的锁读被绕过（或隔离级别下读到旧值），rowcount!=1 也会
+        # 抛冲突让整批回滚，不会出现「manifest 已是 deleting、主档仍 deleted」。
+        updated = await session.execute(
             text(
                 """
                 UPDATE asset_asset
                    SET status = :deleting, updated_at = :now,
                        revision = revision + 1
                  WHERE tenant_id = :t AND asset_id = :aid
+                   AND revision = :rev AND status = 'deleted'
                    AND deleted_at IS NOT NULL
                 """
             ),
             {
                 "t": tenant_id,
                 "aid": asset_id,
+                "rev": expected_revision,
                 "deleting": AssetStatus.DELETING.value,
                 "now": to_db_naive(now),
             },
         )
+        if (updated.rowcount or 0) != 1:
+            raise ConflictError(
+                message="素材状态或修订号已变化，无法标记清理，请刷新后重试",
+                reason=ReasonCode.REVISION_CONFLICT,
+            )
         return result.rowcount or 0
 
     async def update_metadata(
@@ -1917,6 +2203,74 @@ class AssetVersionRepository:
             note=note,
             license_snapshot=license_snapshot,
         )
+
+    async def get_by_id(
+        self,
+        session: AsyncSession,
+        *,
+        version_id: str,
+        tenant_id: str | None = None,
+        asset_id: str | None = None,
+    ) -> AssetVersion | None:
+        """按 ``version_id`` 取版本（可选按租户隔离、按 asset 校验）。
+
+        BUG-08：ASR 的 ``source_resolver(asset_id, asset_version_id) → 下载 URL``
+        需要从版本拿 ``file_key`` 再预签名。``version_id`` 本身是 96-bit 随机
+        不可猜 ID（``ver_<24 hex>``），并同时校验 ``asset_id`` 一致，因此
+        解析器路径可不用 tenant；有租户上下文时传 ``tenant_id`` 走租户隔离。
+        """
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT tenant_id, workspace_id, library_id, version_id, asset_id,
+                           version_no, file_key, sha256, size_bytes, note, operator,
+                           created_at, updated_at, revision, object_id, mime,
+                           license_snapshot, source_revision, business_node_id
+                      FROM asset_asset_version
+                     WHERE version_id = :vid
+                       AND (:t IS NULL OR tenant_id = :t)
+                       AND (:aid IS NULL OR asset_id = :aid)
+                     LIMIT 1
+                    """
+                ),
+                {"t": tenant_id, "vid": version_id, "aid": asset_id},
+            )
+        ).mappings().first()
+        return _row_to_version(rows) if rows else None
+
+    async def find_by_file_key(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        library_id: str,
+        file_key: str,
+    ) -> list[AssetVersion]:
+        """按对象键找版本（跨素材、跨版本）。
+
+        **BUG-05**：AS-16 原先用主档 ``asset_asset.file_key`` 定位素材；换版后
+        主档 ``file_key`` 还是旧键（指针切到 v2 但主档键没变），新版本的键找不到
+        素材 → 换版后解析指向错文件 / 解析不了。这里按版本表 ``file_key`` 查，
+        返回所有匹配版本（由调用方按版本号精确选，**不猜最新**）。
+        """
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT tenant_id, workspace_id, library_id, version_id, asset_id,
+                           version_no, file_key, sha256, size_bytes, note, operator,
+                           created_at, updated_at, revision, object_id, mime,
+                           license_snapshot, source_revision, business_node_id
+                      FROM asset_asset_version
+                     WHERE tenant_id = :t AND library_id = :lib AND file_key = :fk
+                     ORDER BY version_no DESC
+                    """
+                ),
+                {"t": tenant_id, "lib": library_id, "fk": file_key},
+            )
+        ).mappings().all()
+        return [_row_to_version(r) for r in rows]
 
     async def list_for_asset(
         self, session: AsyncSession, *, tenant_id: str, asset_id: str
