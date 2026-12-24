@@ -1,0 +1,57 @@
+# brandvault AI 服务编排（独立文件：不改 compose.app.yml 的 8 服务契约）
+#
+# 镜像：creative-evo/content-marketing-agent 仓库根目录 Dockerfile 构建，含 ffmpeg 与中文字体；
+#   docker build -t brandvault:<git-sha> .        # 在 content-marketing-agent 仓库根目录
+# 启动：
+#   docker compose -f compose.brandvault.yml up -d
+# 接入 SparkRise：
+#   1. SPARKRISE_BRANDVAULT_BASE_URL=http://sr-app-brandvault:8080（compose.app.yml 的 common-env 已透传）
+#   2. D1 bootstrap 凭据加 brandvault_api_token，值与 BRANDVAULT_TOKEN_FILE 文件内容相同
+#   3. 重启 web 与 worker-media（检索在 web，素材解析与出片在 worker-media）
+# 回退：SPARKRISE_BRANDVAULT_BASE_URL 置空并重启上述两个服务，行为与接入前一致。
+
+name: sparkrise-brandvault
+
+services:
+  # ============================================================
+  # brandvault —— AI 服务（镜头级解析 / 检索 / 实拍混剪出片）
+  # ============================================================
+  # 镜像来自 creative-evo/content-marketing-agent 仓库根目录 Dockerfile（含 ffmpeg + 中文字体）。
+  # 只在内网（不映射端口、不经 nginx）；SparkRise 以 http://sr-app-brandvault:8080 访问。
+  # 单进程（任务表是 SQLite，见其 ADR-001）；渲染吃 CPU，按机器调 BRANDVAULT_RENDER_WORKERS。
+  brandvault:
+    image: ${BRANDVAULT_IMAGE:?需要固定版本的 brandvault 镜像，如 brandvault:<git-sha>（不用 latest）}
+    container_name: sr-app-brandvault
+    restart: unless-stopped
+    environment:
+      BRANDVAULT_DB: /data/brandvault.db
+      BRANDVAULT_OBJECT_ROOT: /data/objects
+      # 令牌从只读挂载文件读（entrypoint 支持 *_FILE），不写进 ENV / .env
+      BRANDVAULT_API_TOKEN_FILE: /run/brandvault/api_token
+      # 只接受 SparkRise 内网 MinIO 的预签名 URL（SparkRise 用 presign_get_internal 签）
+      BRANDVAULT_URL_SOURCE_HOSTS: ${BRANDVAULT_URL_SOURCE_HOSTS:-sr-minio:9000}
+      BRANDVAULT_RENDER_WORKERS: ${BRANDVAULT_RENDER_WORKERS:-2}
+      BRANDVAULT_SCENE: ${BRANDVAULT_SCENE:-pyscenedetect}
+      BRANDVAULT_ASR: ${BRANDVAULT_ASR:-none}
+      BRANDVAULT_EMBEDDER: ${BRANDVAULT_EMBEDDER:-hash}
+    volumes:
+      - brandvault-data:/data
+      - type: bind
+        source: ${BRANDVAULT_TOKEN_FILE:?brandvault 令牌文件（与 SparkRise 的 brandvault_api_token 同值）}
+        target: /run/brandvault/api_token
+        read_only: true
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "3"}
+    deploy:
+      resources:
+        limits:
+          memory: 4096M
+
+volumes:
+  brandvault-data:
+
+networks:
+  default:
+    name: ${SR_APP_NETWORK:?explicit shared network required}
+    external: true
