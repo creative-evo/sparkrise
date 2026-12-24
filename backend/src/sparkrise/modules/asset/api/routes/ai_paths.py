@@ -5,7 +5,7 @@
 | AI-03 | ``GET /api/v1/ai/tasks/{task_id}`` | ✅ |
 | AI-05 | ``GET /api/v1/ai/assets/{asset_uid}`` | ✅（安全结果缺列举能力，见下） |
 | AI-06 | ``POST /api/v1/ai/compliance/check`` | ✅ 202（异步受理；缺服务端定价时 503 ``E0011``） |
-| AS-15 | ``POST /api/v1/ai/search`` | ✅ 配置 brandvault 时转调其混合检索（镜头级，带时间坐标）；未配置仍 503 |
+| AS-15 | ``POST /api/v1/ai/search`` | ⚠️ 503（缺检索索引与 RRF 融合） |
 | AS-16 | ``POST /api/v1/ai/assets/ingest`` | ✅（202 接单 + 投递 ``asset.parse`` 队列） |
 
 ## 路径口径：这五个都是「原六个 /ai 绝对路径」
@@ -169,12 +169,6 @@ class SearchHitView(BaseModel):
     asset_version_id: str | None
     score: float
     matched_by: str
-    # ---- 镜头级字段（brandvault 检索时给出；可选，旧调用方不受影响）----
-    chunk_id: str | None = None
-    kind: str | None = None
-    start_ts: float | None = Field(default=None, description="秒，浮点；图片为 null")
-    end_ts: float | None = None
-    text: str | None = None
 
 
 class SearchResponse(BaseModel):
@@ -1089,104 +1083,10 @@ async def search_assets(body: SearchRequest, request: Request) -> SearchResponse
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
-    from sparkrise.common.config.settings import get_settings
-    from sparkrise.common.providers.brandvault import BrandvaultClient, brandvault_config_problem
-
-    settings = get_settings()
-    if brandvault_config_problem(settings) is not None:
-        raise not_implemented(
-            "素材检索",
-            "检索索引（文本 + 向量双路召回）与 RRF 融合实现；配置 brandvault 后启用",
-        )
-    return await _search_via_brandvault(body, request, scope, BrandvaultClient(settings))
-
-
-#: AS-15 ``asset_type`` → brandvault 检索单元 ``kind``
-_KIND_BY_ASSET_TYPE = {"video": "shot", "image": "image", "logo": "image", "audio": "audio"}
-
-
-async def _search_via_brandvault(
-    body: SearchRequest, request: Request, scope: Scope, client: Any
-) -> SearchResponse:
-    """brandvault 混合检索（向量 + BM25，RRF；授权在排序前过滤）→ 映射回本库素材版本。
-
-    - **必须给 ``brand_id``**：可以是品牌节点或其下任意项目节点，按「最近的带品牌档案的祖先」
-      换算成品牌；节点必须属于当前租户 / 当前库（防拿别家品牌 ID 来搜）。不给就是跨品牌检索，拒绝。
-    - **HTTP 调用期间不占 DB 连接**：先查品牌、关会话，再调 brandvault，最后一条查询回映射。
-    - 命中按 sha256 前缀在**该品牌子树**内反查版本；查不到（已删除 / 别的库）就丢弃。
-    - 以图搜图、按标签 / 日期过滤暂不支持：显式报错，不静默忽略条件。
-    """
-    import time as _time
-
-    from sparkrise.modules.asset.application.brandvault_sync import (
-        brand_for_node,
-        map_hits_to_versions,
+    raise not_implemented(
+        "素材检索",
+        "检索索引（文本 + 向量双路召回）与 RRF 融合实现",
     )
-
-    t0 = _time.monotonic()
-    if not body.query:
-        raise not_implemented("以图搜图", "brandvault 目前只支持文本检索")
-    if body.tags or body.date_from or body.date_to:
-        raise ValidationError(
-            message="素材检索暂不支持按标签或日期过滤，请去掉这两个条件",
-            reason=ReasonCode.VALIDATION_FAILED,
-            http_status=422,
-        )
-    if not body.brand_id:
-        raise ValidationError(
-            message="请先选择品牌（brand_id）再检索",
-            reason=ReasonCode.VALIDATION_FAILED,
-            http_status=422,
-        )
-    req: dict[str, Any] = {"query": body.query, "top_k": min(body.limit, 100)}
-    if body.channel:
-        req["channel"] = body.channel
-    if body.asset_type:
-        kind = _KIND_BY_ASSET_TYPE.get(body.asset_type)
-        if kind is None:
-            raise ValidationError(
-                message=f"不支持按素材类型 {body.asset_type} 检索",
-                reason=ReasonCode.VALIDATION_FAILED,
-                http_status=422,
-            )
-        req["kind"] = kind
-    lib = resolve_library(None, scope)
-    async with session_scope(engine_of(request)) as db:
-        brand = await brand_for_node(
-            db, tenant_id=scope.tenant_id, library_id=lib, node_id=body.brand_id
-        )
-    if brand is None:
-        raise NotFoundError(message="品牌不存在，或该节点不在任何品牌下")
-    req["brand_id"] = brand
-    hits = (await client.search(req)).get("hits") or []
-    if not hits:
-        return SearchResponse(items=[], took_ms=int((_time.monotonic() - t0) * 1000))
-    async with session_scope(engine_of(request)) as db:
-        versions = await map_hits_to_versions(
-            db,
-            tenant_id=scope.tenant_id,
-            library_id=lib,
-            brand_id=brand,
-            asset_uids=[str(h.get("asset_uid") or "") for h in hits],
-        )
-    items: list[SearchHitView] = []
-    for h in hits:
-        for v in versions.get(str(h.get("asset_uid") or ""), []):
-            dense, bm25 = h.get("dense_rank"), h.get("bm25_rank")
-            items.append(
-                SearchHitView(
-                    asset_id=str(v["asset_id"]),
-                    asset_version_id=str(v["version_id"]),
-                    score=float(h.get("score") or 0.0),
-                    matched_by="dense+bm25" if dense and bm25 else ("dense" if dense else "bm25"),
-                    chunk_id=h.get("chunk_id"),
-                    kind=h.get("kind"),
-                    start_ts=h.get("start_ts"),
-                    end_ts=h.get("end_ts"),
-                    text=(h.get("text") or None),
-                )
-            )
-    return SearchResponse(items=items[: body.limit], took_ms=int((_time.monotonic() - t0) * 1000))
 
 
 @router.post("/assets/ingest", response_model=IngestAcceptedView, status_code=202)

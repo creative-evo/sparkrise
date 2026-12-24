@@ -43,9 +43,6 @@ from sparkrise.modules.ai.infrastructure.adapters.model_catalog import (
 from sparkrise.modules.asset.infrastructure.adapters.export_records import (
     AssetExportRecordAdapter,
 )
-from sparkrise.modules.asset.infrastructure.adapters.render_media import (
-    AssetRenderMediaAdapter,
-)
 from sparkrise.modules.production.infrastructure.adapters.viral_handoff import (
     ProductionViralHandoffAdapter,
 )
@@ -67,9 +64,6 @@ if TYPE_CHECKING:
     from sparkrise.modules.account.application.ports.points import PointsPort
     from sparkrise.modules.ai.application.ports.model_catalog import AiModelCatalogPort
     from sparkrise.modules.plan.application.ports.export_records import ExportRecordPort
-    from sparkrise.modules.production.application.ports.render_media import (
-        RenderMediaPort,
-    )
     from sparkrise.modules.production.application.ports.viral_handoff import (
         ViralHandoffPort,
     )
@@ -90,8 +84,6 @@ class Ports:
     observation_scope: ObservationScopeProvider | None = None
     observations: Mapping[str, ObservationPort] = field(default_factory=dict)
     private_observations: PrivateRunObservation | None = None
-    #: asset → production：brandvault 出片的品牌 / 素材解析与结算前许可复核
-    render_media: RenderMediaPort | None = None
 
 
 def build_ports(engine: AsyncEngine) -> Ports:
@@ -114,5 +106,4 @@ def build_ports(engine: AsyncEngine) -> Ports:
             "insight": insight_reader(engine), "viral": viral_reader(engine), "conversation": private,
         }),
         private_observations=private,
-        render_media=AssetRenderMediaAdapter(engine),
     )

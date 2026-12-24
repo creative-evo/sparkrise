@@ -55,7 +55,6 @@ from sparkrise.common.external_ports import (
     CAP_VIRAL_ANALYZE,
 )
 from sparkrise.common.observability.logging import get_logger, log_extra
-from sparkrise.common.providers.brandvault import brandvault_config_problem
 from sparkrise.common.providers.openai_compatible import llm_config_problem
 
 if TYPE_CHECKING:
@@ -97,7 +96,7 @@ def register_media_ports(settings: Settings, *, transport: Any = None) -> list[s
     | 能力 | 条件 |
     | --- | --- |
     | ``insight.import.read`` | 无条件（纯 CSV/JSON 解析，本机就能跑） |
-    | ``production.render`` | 配了 brandvault → brandvault 实拍混剪；否则 ``shutil.which(ffmpeg_path)`` 命中 → 本机 ffmpeg |
+    | ``production.render`` | ``shutil.which(ffmpeg_path)`` 命中（或用绝对路径存在） |
     | 其余 5 个 | 基址 + 凭据（+ 模型名）都非空 |
 
     未配置的能力会被 ``unregister_port``（幂等：配置改空后不留旧实现）。
@@ -115,23 +114,13 @@ def register_media_ports(settings: Settings, *, transport: Any = None) -> list[s
         CAP_INSIGHT_IMPORT_READ, lambda: FileImportReader(settings), registered
     )
 
-    # ---- 2. 渲染：配了 brandvault 用它（实拍混剪），否则本机 ffmpeg（图片幻灯片）----
+    # ---- 2. 本机工具链：ffmpeg ----
     from sparkrise.modules.production.infrastructure.adapters.ffmpeg_render import (
         FfmpegRenderAdapter,
     )
 
     binary = (settings.ffmpeg_path or "ffmpeg").strip()
-    if brandvault_config_problem(settings) is None:
-        from sparkrise.modules.production.infrastructure.adapters.brandvault_render import (
-            BrandvaultRenderAdapter,
-        )
-
-        _safe_register(
-            CAP_PRODUCTION_RENDER,
-            lambda: BrandvaultRenderAdapter(settings, client=_brandvault_client(settings, transport)),
-            registered,
-        )
-    elif shutil.which(binary) or Path(binary).is_file():
+    if shutil.which(binary) or Path(binary).is_file():
         _safe_register(
             CAP_PRODUCTION_RENDER,
             lambda: FfmpegRenderAdapter(settings, binary=binary),
@@ -229,11 +218,7 @@ def media_capability_state(settings: Settings) -> dict[str, bool]:
             and _filled(settings.embed_api_key)
             and _filled(settings.embed_model)
         ),
-        CAP_PRODUCTION_RENDER: bool(
-            brandvault_config_problem(settings) is None
-            or shutil.which(binary)
-            or Path(binary).is_file()
-        ),
+        CAP_PRODUCTION_RENDER: bool(shutil.which(binary) or Path(binary).is_file()),
         CAP_DISTRIBUTION_PUBLISH: bool(
             _filled(settings.distribution_base_url)
             and _filled(settings.distribution_api_key)
@@ -278,13 +263,6 @@ def _safe_register(capability: str, build: Any, registered: list[str]) -> None:
         return
     ports.register_port(capability, adapter)
     registered.append(capability)
-
-
-def _brandvault_client(settings: Settings, transport: Any) -> Any:
-    """测试注入 ``httpx.MockTransport`` 时透传给 brandvault 客户端。"""
-    from sparkrise.common.providers.brandvault import BrandvaultClient
-
-    return BrandvaultClient(settings, transport=transport)
 
 
 def _client_for(transport: Any) -> Any:

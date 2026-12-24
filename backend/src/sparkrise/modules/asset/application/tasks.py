@@ -143,45 +143,6 @@ def split_text(text_content: str, *, chunk_chars: int = 500) -> list[dict[str, A
     ]
 
 
-async def _sync_to_brandvault(
-    session: Any, *, tenant_id: str, asset_version_id: str | None
-) -> dict[str, Any] | None:
-    """未配置 brandvault 返回 None（零行为变化）；配置了就同步，任何失败只记日志。
-
-    返回值放进本次解析结果的 ``brandvault`` 字段（不写库）。已知缺口：解析成功后不会再同步，
-    brandvault 宕机期间入库的版本需要重新解析才能补上；许可撤销 / 素材删除也不会通知 brandvault，
-    由出片结算前的 ``verify_render_sources`` 兜底。
-    """
-    from sparkrise.common.config.settings import get_settings
-    from sparkrise.common.providers.brandvault import BrandvaultClient, brandvault_config_problem
-
-    settings = get_settings()
-    if brandvault_config_problem(settings) is not None or not asset_version_id:
-        return None
-    from sparkrise.common.storage import build_object_storage
-    from sparkrise.modules.asset.application.brandvault_sync import sync_version
-
-    try:
-        return await sync_version(
-            session,
-            client=BrandvaultClient(settings),
-            storage=build_object_storage(settings),
-            tenant_id=tenant_id,
-            asset_version_id=str(asset_version_id),
-            ttl_seconds=int(settings.brandvault_source_url_ttl_seconds),
-        )
-    except Exception as exc:  # AI 服务故障不能挡住素材入库
-        log.warning(
-            "素材同步到 brandvault 失败（不影响本解析；需重新解析才会再同步）",
-            extra=log_extra(
-                event_name="asset.brandvault.sync_failed",
-                operation_id=str(asset_version_id),
-                error_type=type(exc).__name__,
-            ),
-        )
-        return {"brandvault": f"failed:{type(exc).__name__}"}
-
-
 async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
     """推进一次素材解析（幂等：已是 ready 直接返回）。"""
     payload = ParsePayload.model_validate(envelope.payload)
@@ -195,11 +156,6 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
         return {"parse_id": payload.parse_id, "status": "ready", "unchanged": True}
     if task["status"] == "failed":
         raise ConflictError(message="解析任务已失败：需先重试（bump_run_version）再执行")
-
-    # 配了 brandvault 就把版本交给它做镜头级解析（尽力而为，失败不影响本解析）
-    brandvault = await _sync_to_brandvault(
-        session, tenant_id=envelope.scope.tenant_id, asset_version_id=task.get("asset_version_id")
-    )
 
     revision = int(task["revision"])
     run_version = int(task["last_run_version"])
@@ -303,15 +259,12 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
             safe_reason=f"chunks={written}",
         ),
     )
-    out: dict[str, Any] = {
+    return {
         "parse_id": payload.parse_id,
         "status": "ready",
         "chunks": written,
         "stage": "done",
     }
-    if brandvault is not None:
-        out["brandvault"] = brandvault
-    return out
 
 
 async def handle_index(session: Any, envelope: Any) -> dict[str, Any]:

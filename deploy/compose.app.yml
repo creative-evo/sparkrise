@@ -70,9 +70,6 @@ x-env: &common-env
   SPARKRISE_OBJECT_ENDPOINT: ${SPARKRISE_OBJECT_ENDPOINT:-http://sr-minio:9000}
   # 预签名 URL 的浏览器侧端点（nginx 反代 /s3/ → sr-minio:9000，Host 保持对外域名）
   SPARKRISE_OBJECT_PUBLIC_ENDPOINT: ${SPARKRISE_OBJECT_PUBLIC_ENDPOINT:-https://47.117.60.42}
-  # brandvault AI 服务（内网；留空 = 不启用，行为与接入前一致）。
-  # 令牌不走 ENV：经 D1 只读挂载的 bootstrap 凭据 ``brandvault_api_token`` 提供。
-  SPARKRISE_BRANDVAULT_BASE_URL: ${SPARKRISE_BRANDVAULT_BASE_URL:-}
   # Qdrant
   SPARKRISE_QDRANT_HOST: ${SPARKRISE_QDRANT_HOST:-sr-qdrant}
   SPARKRISE_QDRANT_PORT: "6333"

@@ -232,23 +232,6 @@ class Settings(BaseSettings):
     #: worker 的子进程池占死，一个挂住的供应商就是一次全站生成停滞。
     adapter_http_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
 
-    # ---- 11b. brandvault AI 服务（镜头级入库 / 检索 / 实拍混剪出片）----
-    #
-    # 内网服务（`content-marketing-agent` 仓库），接口见其 `docs/sparkrise-integration.md`。
-    # **基址 + 令牌都非空才启用**；任一为空 = 不启用，行为与接入前一致：
-    # AS-15 仍 503、production.render 仍走本机 ffmpeg、素材不同步。
-    brandvault_base_url: str = ""  # 如 http://brandvault:8080（不带路径）
-    brandvault_api_token: SecretStr = SecretStr("")
-    #: 单次 HTTP 调用超时（秒）；渲染是异步的，这里不是渲染时长
-    brandvault_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
-    #: 出片轮询间隔与总上限（秒）。超时 = 可重试失败（同 request_id 重投不会重复渲染）
-    brandvault_render_poll_seconds: float = Field(default=2.0, gt=0, le=60)
-    #: 上限 780：一次端口调用同步等出片，必须短于 Celery 软时限 840 秒，
-    #: 否则软超时打断事件循环，失败分支（退点）可能来不及执行
-    brandvault_render_timeout_seconds: float = Field(default=600.0, gt=0, le=780)
-    #: 给 brandvault 拉素材用的预签名 GET 有效期（秒）。brandvault 排队后才下载，不能太短
-    brandvault_source_url_ttl_seconds: int = Field(default=3600, ge=300, le=43200)
-
     # ---- 12. 平台 OIDC（console realm；`03` §9.3 / `27` §5）----
     #
     # 这里是 MG-01/MG-02 的**唯一**配置入口。默认全空 = **显式未接线**：

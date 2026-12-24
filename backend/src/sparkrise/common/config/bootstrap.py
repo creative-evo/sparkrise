@@ -62,8 +62,6 @@ CREDENTIAL_FIELDS: frozenset[str] = frozenset(
         "nacos_username",
         "nacos_password",
         "llm_api_key",
-        # brandvault AI 服务的调用令牌（可选：不配 = 不启用 brandvault）
-        "brandvault_api_token",
     }
 )
 
