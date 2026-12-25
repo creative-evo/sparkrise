@@ -88,7 +88,19 @@ class WorkflowObservationReader:
             row = dict(row)
             resource = location(row)
             if row.get("access_scope", "workspace") != "workspace" or resource.private_account_id is not None or not scope.allows(resource):
-                return None
+                # D-3 兼容：历史 plan_workflow_run.plan 把 business_node_id 写成
+                # library_id（不是真实节点，永远不在 node_ids 里）。若该 id 等于
+                # 当前会话 library_id 且会话库与资源库一致，视为「库级运行」放行，
+                # 否则维持原拒绝。
+                legacy_library_node = (
+                    resource.business_node_id == scope.library_id
+                    and resource.library_id == scope.library_id
+                    and resource.workspace_id == scope.workspace_id
+                    and resource.tenant_id == scope.tenant_id
+                    and scope.is_current()
+                )
+                if not legacy_library_node:
+                    return None
             stage = None
             events = ()
             first_seq = 1

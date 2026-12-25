@@ -1011,6 +1011,21 @@ const generationDisabledReason = computed<string | undefined>(() => {
     return `还有 ${missingFields.value.length} 项必填未完成：${missingFields.value.join('、')}`
   }
   if (plan.value?.status === 'generating') {
+    // D-3：计划被锁在 generating 但当前 run 已终态（failed/dead/cancelled）
+    // 或查不到时，不再永久禁用按钮——后端已放行重新生成；否则用户无自救入口。
+    const snap = planRunQuery.data.value
+    const runUnable =
+      planRunQuery.isSuccess.value &&
+      (snap === undefined || {
+        failed: true,
+        dead: true,
+        cancelled: true,
+      }[snap.status as string])
+    if (runUnable) {
+      // 按钮可用才是修复本意：只是 title 提示用户「上一轮没跑完，可重试」，
+      // 不能再返回字符串——那会把按钮再次禁掉。
+      return undefined
+    }
     return '计划正在生成中，请等这一轮结束再试'
   }
   return undefined

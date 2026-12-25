@@ -40,6 +40,9 @@ from sparkrise.modules.account.infrastructure.adapters.points_port import (
 from sparkrise.modules.ai.infrastructure.adapters.model_catalog import (
     AiModelCatalogAdapter,
 )
+from sparkrise.modules.asset.infrastructure.adapters.business_node_lookup import (
+    AssetBusinessNodeLookupAdapter,
+)
 from sparkrise.modules.asset.infrastructure.adapters.export_records import (
     AssetExportRecordAdapter,
 )
@@ -63,6 +66,9 @@ if TYPE_CHECKING:
 
     from sparkrise.modules.account.application.ports.points import PointsPort
     from sparkrise.modules.ai.application.ports.model_catalog import AiModelCatalogPort
+    from sparkrise.modules.asset.application.ports.business_node_lookup import (
+        BusinessNodeLookupPort,
+    )
     from sparkrise.modules.plan.application.ports.export_records import ExportRecordPort
     from sparkrise.modules.production.application.ports.viral_handoff import (
         ViralHandoffPort,
@@ -84,6 +90,8 @@ class Ports:
     observation_scope: ObservationScopeProvider | None = None
     observations: Mapping[str, ObservationPort] = field(default_factory=dict)
     private_observations: PrivateRunObservation | None = None
+    #: asset → conversation：业务节点存在性只读复核（D-2 CH-01 建会话）
+    business_node_lookup: BusinessNodeLookupPort | None = None
 
 
 def build_ports(engine: AsyncEngine) -> Ports:
@@ -106,4 +114,5 @@ def build_ports(engine: AsyncEngine) -> Ports:
             "insight": insight_reader(engine), "viral": viral_reader(engine), "conversation": private,
         }),
         private_observations=private,
+        business_node_lookup=AssetBusinessNodeLookupAdapter(engine),
     )

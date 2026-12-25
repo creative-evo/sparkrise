@@ -11,3 +11,7 @@ class AssetObservationScope:
 
     async def resolve(self, actor: ActorContext, grants: tuple[NodeGrant, ...]) -> frozenset[str]:
         return await self._repo.resolve(actor, grants)
+
+    async def resolve_library(self, actor: ActorContext) -> frozenset[str]:
+        """整库节点集（库级 read grant 兜底，D-2 续）。"""
+        return await self._repo.resolve_library(actor)

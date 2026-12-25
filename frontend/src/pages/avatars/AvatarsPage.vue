@@ -104,7 +104,11 @@ const createErrors = ref<FieldErrors>({})
 const createFailure = ref<ApiError | null>(null)
 
 const nodesQuery = useQuery({
-  queryKey: computed(() => scopedQueryKey(context.scopeKey, 'asset', 'business-nodes', libraryId.value)),
+  // 独立 key：`['asset','business-nodes',lib]` 被品牌项目数据占用（裸数组），
+  // 这里要的是 Page{items}，共用会命中缓存导致 items 为 undefined。
+  queryKey: computed(() =>
+    scopedQueryKey(context.scopeKey, 'asset', 'avatar-nodes', libraryId.value),
+  ),
   queryFn: () =>
     api.get<Page<BusinessNodeView>>(BUSINESS_NODES_PATH, {
       query: { library_id: libraryId.value, limit: 100 },
@@ -400,7 +404,7 @@ function submitRetire(confirm = false) {
       <form class="avatars__form" @submit.prevent="submitCreate">
         <label class="sr-field">
           <span class="sr-field__label">所属业务节点</span>
-          <select v-model="draft.business_node_id" class="sr-input">
+          <select v-model="draft.business_node_id" class="sr-input" :disabled="nodesQuery.isPending.value">
             <option value="">请选择</option>
             <option
               v-for="node in nodesQuery.data.value?.items ?? []"
@@ -414,7 +418,7 @@ function submitRetire(confirm = false) {
             {{ createErrors.business_node_id }}
           </span>
           <span v-else-if="nodesError" class="sr-field__error">业务节点加载失败：{{ nodesError }}</span>
-          <span v-else-if="(nodesQuery.data.value?.items ?? []).length === 0" class="sr-field__error">
+          <span v-else-if="nodesQuery.isSuccess.value && (nodesQuery.data.value?.items ?? []).length === 0" class="sr-field__error">
             当前库还没有业务节点，请先在素材树中创建节点。
           </span>
         </label>

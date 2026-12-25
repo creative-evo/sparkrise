@@ -562,6 +562,25 @@ async def list_conversations(
     )
 
 
+async def _node_in_library(
+    request: Request, tenant_id: str, library_id: str, workspace_id: str | None, node_id: str
+) -> bool:
+    """D-2：节点是否属于当前库（未删除）。经 asset 发布的 typed port 查询，
+    不直接碰 asset_business_node 表（模块表隔离）。"""
+    ports = getattr(getattr(request.app.state, "sr", None), "ports", None)
+    lookup = getattr(ports, "business_node_lookup", None) if ports is not None else None
+    if lookup is None:
+        raise DependencyUnavailableError(
+            message="业务节点查询不可用", reason=ReasonCode.DEPENDENCY_TIMEOUT
+        )
+    return await lookup.node_exists(
+        tenant_id=tenant_id,
+        library_id=library_id,
+        node_id=node_id,
+        workspace_id=workspace_id,
+    )
+
+
 @router.post("/conversations", response_model=ConversationView, status_code=201)
 async def create_conversation(
     body: CreateConversationRequest, request: Request
@@ -575,13 +594,27 @@ async def create_conversation(
     from sparkrise.common.db import session_scope
 
     allowed = await read_scope(request)
-    if body.business_node_id not in allowed.node_ids:
-        raise NotFoundError(message="节点不存在")
     scope = current_scope(request)
     scope.require("conversation_use")
     workspace_id, library_id = scope.location()
     repo = ConversationRepository()
     state = request.app.state.sr
+
+    # D-2：`allowed.node_ids` 来自 account_membership_scope 的 business_node
+    # grant；但自助注册/开通流程只种了 library 级 grant（见
+    # authorization_port.py「已知边界」），导致「库内正常节点」永远不在集合里 →
+    # 新建会话 100% 404。这里改用 asset 模块自己的 read 端口（不跨表查
+    # asset_business_node）：有节点级授权时仍以授权集合为准，否则按「节点在
+    # 本库存在、未删除、属于当前租户/库/工作区」复核——与 AS-32 同口径。
+    node_exists = False
+    if allowed.node_ids and body.business_node_id not in allowed.node_ids:
+        node_exists = False
+    elif allowed.node_ids:
+        node_exists = True
+    else:
+        node_exists = await _node_in_library(request, scope.tenant_id, library_id, workspace_id, body.business_node_id)
+    if not node_exists:
+        raise NotFoundError(message="节点不存在")
 
     async with session_scope(state.engine) as db:
         created = await repo.create(

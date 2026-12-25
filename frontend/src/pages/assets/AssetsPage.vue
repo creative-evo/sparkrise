@@ -1535,6 +1535,9 @@ async function confirmDelete(): Promise<void> {
     }
     void listQuery.refetch()
     void catalogQuery.refetch()
+    // D-4：删除/恢复改变节点子树计数，nodesQuery 缓存里的 asset_count 必须同步刷新，
+    // 否则统计卡「项目素材总数」停在旧值，与列表条数对不上。
+    void nodesQuery.refetch()
     if (showRecycle.value) {
       void recycleQuery.refetch()
     }
@@ -1671,6 +1674,8 @@ watch(
     if (count > 0) {
       void listQuery.refetch()
       void catalogQuery.refetch()
+      // D-4：新登记素材会让节点子树 asset_count 变化，同步刷新统计卡来源。
+      void nodesQuery.refetch()
     }
   },
 )

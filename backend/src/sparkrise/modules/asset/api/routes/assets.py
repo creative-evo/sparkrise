@@ -392,6 +392,12 @@ async def create_asset(
             db, tenant_id=scope.tenant_id, library_id=library_id, file_key=file_key
         )
         if existing is not None:
+            # BUG-04 历史兼容：已存在的主档若 current_version_id 为空（旧版本创建时
+            # 没建首版），在这里补齐首版指针，回该文件的最新版本；已有版本则不动。
+            if existing.current_version_id is None:
+                existing = await _ensure_first_version(
+                    db, scope.tenant_id, existing, file_key, sha256
+                ) or existing
             await db.commit()
             response.status_code = 200  # 幂等命中：原档，不是新建
             return _asset_view(existing)
@@ -426,6 +432,23 @@ async def create_asset(
             await db.commit()
             raise ConflictError(
                 message="该节点下已存在相同内容的素材",
+                reason=ReasonCode.UNIQUE_CONFLICT,
+            )
+        # D-5：唯一键 uk_asset_03613d0 对软删行同样生效。回收站里的同内容
+        # 素材若被先查漏（deleted_at IS NULL 过滤掉），INSERT 会撞键冒 500。
+        # 这里单独再查一次（含软删）给出可读 409，而不是把 IntegrityError 抛成 500。
+        deleted_same = await repo.find_same_content(
+            db,
+            tenant_id=scope.tenant_id,
+            library_id=library_id,
+            business_node_id=body.business_node_id,
+            sha256=sha256,
+            include_deleted=True,
+        )
+        if deleted_same is not None:
+            await db.commit()
+            raise ConflictError(
+                message="该节点下已有相同内容的素材（含回收站），请先恢复或彻底删除后再上传",
                 reason=ReasonCode.UNIQUE_CONFLICT,
             )
 
@@ -1256,6 +1279,46 @@ async def _subtree_node_ids(
     ids = {str(r["descendant_node_id"]) for r in rows}
     ids.add(node_id)
     return sorted(ids)
+
+
+async def _ensure_first_version(
+    db: Any, tenant_id: str, asset: Any, file_key: str, sha256: bytes
+) -> Any:
+    """BUG-04 历史兼容：给缺 ``current_version_id`` 的旧主档补首版指针，返回最新主档行。
+
+    只在该素材**一个版本都没有**时建 v1 并回填；已有版本则取最早版本回填，
+    绝不用「最大版本」或主档旧键猜测（66 §27.3 第 4 条）。
+    """
+    versions = AssetVersionRepository()
+    rows = await versions.list_for_asset(db, tenant_id=tenant_id, asset_id=asset.asset_id)
+    if rows:
+        first = min(rows, key=lambda v: int(v.version_no))
+        vid = first.version_id
+    else:
+        created = await versions.create(
+            db,
+            tenant_id=tenant_id,
+            workspace_id=asset.workspace_id,
+            library_id=asset.library_id,
+            asset_id=asset.asset_id,
+            file_key=file_key,
+            sha256=sha256,
+            operator=asset.uploader,
+            object_id=str(getattr(asset, "object_id", "") or file_key),
+            mime="application/octet-stream",
+            business_node_id=asset.business_node_id or "",
+            size_bytes=int(asset.size_bytes or 0),
+            note="首版（BUG-04 补登记）",
+        )
+        vid = created.version_id
+    await AssetRepository().set_current_version(
+        db,
+        tenant_id=tenant_id,
+        asset_id=asset.asset_id,
+        version_id=vid,
+        expected_revision=asset.revision,
+    )
+    return await AssetRepository().get(db, tenant_id=tenant_id, asset_id=asset.asset_id)
 
 
 def _asset_view(a: Any) -> AssetView:

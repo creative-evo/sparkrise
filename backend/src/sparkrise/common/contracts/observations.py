@@ -25,6 +25,8 @@ class NodeGrant:
 class ScopeFacts:
     capabilities: frozenset[str]
     node_grants: tuple[NodeGrant, ...]
+    #: 库级 grant（resource_type=library 且 actions 含 read）——覆盖该库全部节点
+    library_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -80,3 +82,4 @@ class ScopeFactsPort(Protocol):
 
 class NodeScopePort(Protocol):
     async def resolve(self, actor: ActorContext, grants: tuple[NodeGrant, ...]) -> frozenset[str]: ...
+    async def resolve_library(self, actor: ActorContext) -> frozenset[str]: ...

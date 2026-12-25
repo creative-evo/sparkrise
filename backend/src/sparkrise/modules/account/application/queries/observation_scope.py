@@ -33,7 +33,22 @@ class AccountObservationScope:
         allowed = {row.capability for row in caps if row.allowed}
         denied = {row.capability for row in caps if not row.allowed}
         now = datetime.now(UTC)
-        nodes = tuple(NodeGrant(str(g["resource_id"]), bool(g["include_descendants"])) for g in grants
-                      if g["resource_type"] == "business_node" and "read" in g["actions"]
-                      and (g["expires_at"] is None or g["expires_at"] > now))
-        return ScopeFacts(frozenset(allowed - denied), nodes)
+        # D-2 续：库级 grant（`resource_type=library`, 含 `read`）应覆盖该库内的
+        # 业务节点——与 authorization_port 的库级写权复核同口径：自助注册/开通
+        # 只种了 library grant，没有逐节点 business_node grant。没有这条兜底，
+        # observation_scope.node_ids 恒为空 → CH-01/CH-05/plan run 观测全部 404。
+        library_ids = {
+            str(g["resource_id"])
+            for g in grants
+            if g["resource_type"] == "library"
+            and "read" in (g["actions"] or [])
+            and (g["expires_at"] is None or g["expires_at"] > now)
+        }
+        nodes = tuple(
+            NodeGrant(str(g["resource_id"]), bool(g["include_descendants"]))
+            for g in grants
+            if g["resource_type"] == "business_node"
+            and "read" in (g["actions"] or [])
+            and (g["expires_at"] is None or g["expires_at"] > now)
+        )
+        return ScopeFacts(frozenset(allowed - denied), nodes, library_ids=frozenset(library_ids))

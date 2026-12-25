@@ -2037,6 +2037,7 @@ class AssetRepository:
         library_id: str,
         business_node_id: str,
         sha256: bytes,
+        include_deleted: bool = False,
     ) -> Asset | None:
         """同一节点下的相同内容（DDL 唯一键 ``uk_asset_03613d0``）。
 
@@ -2059,7 +2060,7 @@ class AssetRepository:
                       FROM asset_asset
                      WHERE tenant_id = :t AND library_id = :lid
                        AND business_node_id = :node AND sha256 = :sha
-                       AND deleted_at IS NULL
+                       {"AND deleted_at IS NULL" if not include_deleted else ""}
                      LIMIT 1
                     """
                 ),

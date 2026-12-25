@@ -79,7 +79,11 @@ const createFailure = ref<ApiError | null>(null)
 const notice = ref<string | null>(null)
 
 const nodesQuery = useQuery({
-  queryKey: computed(() => scopedQueryKey(context.scopeKey, 'asset', 'business-nodes', libraryId.value)),
+  // 独立 key：`['asset','business-nodes',lib]` 被品牌项目数据占用（裸数组），
+  // 这里要的是 Page{items}，共用会命中缓存导致 items 为 undefined。
+  queryKey: computed(() =>
+    scopedQueryKey(context.scopeKey, 'asset', 'knowledge-nodes', libraryId.value),
+  ),
   queryFn: () =>
     api.get<Page<BusinessNodeView>>(BUSINESS_NODES_PATH, {
       query: { library_id: libraryId.value, limit: 100 },
@@ -386,7 +390,7 @@ function rightsLabel(status: string): string {
           </select>
           <span v-if="createErrors.business_node_id" class="sr-field__error">{{ createErrors.business_node_id }}</span>
           <span v-else-if="nodesError" class="sr-field__error">业务节点加载失败：{{ nodesError }}</span>
-          <span v-else-if="(nodesQuery.data.value?.items ?? []).length === 0" class="sr-field__error">
+          <span v-else-if="nodesQuery.isSuccess.value && (nodesQuery.data.value?.items ?? []).length === 0" class="sr-field__error">
             当前库还没有业务节点，请先在素材树中创建节点。
           </span>
         </label>

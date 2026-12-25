@@ -45,6 +45,7 @@ from sparkrise.common.contracts.errors import (
     ValidationError,
 )
 from sparkrise.common.contracts.run_refs import run_links
+from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.common.db import ensure_utc, session_scope, to_db_naive
 from sparkrise.common.jsoncol import json_dict, json_list
 from sparkrise.common.outbox import OutboxRepository
@@ -70,6 +71,8 @@ from sparkrise.modules.plan.infrastructure.persistence.repositories import (
     PRODUCT_STAGES,
     PlanRepository,
 )
+
+log = get_logger("plan.routes")
 
 router = APIRouter(prefix="/api/v1/plan", tags=["plan"])
 
@@ -590,6 +593,33 @@ async def request_plan_generation(
         # 计划只推进到 generating；run 的成功与否不回写成计划确认状态
         from sqlalchemy import text
 
+        # D-3：计划被锁在 generating 的兜底放行——上一轮 run 已终态
+        # （failed/dead/cancelled）或根本查不到（run 记录丢失）时，计划状态
+        # 不可能再被推进，必须允许重新发起；否则「生成中」永久禁用且无自救入口。
+        # 判定只看真实 run 状态，不猜：run 仍 queued/running 时照旧 409。
+        expected_rev = as_int(plan["revision"], 1)
+        release_stale = 0
+        if str(plan.get("status") or "") == "generating":
+            prev_run_id = str(plan.get("workflow_run_id") or "")
+            prev_run = (
+                await runs.get(db, tenant_id=scope.tenant_id, run_id=prev_run_id)
+                if prev_run_id
+                else None
+            )
+            if prev_run is None or str(prev_run.get("status") or "") in {
+                "failed",
+                "dead",
+                "cancelled",
+            }:
+                release_stale = 1
+                log.info(
+                    "计划曾被锁在 generating 但上一轮 run 已不可推进，放行重新生成",
+                    extra=log_extra(
+                        event_name="plan.generation.stale_released",
+                        operation_id=plan_id,
+                    ),
+                )
+
         result = await db.execute(
             text(
                 "UPDATE plan_plan"
@@ -601,7 +631,7 @@ async def request_plan_generation(
                 "       revision = revision + 1"
                 " WHERE tenant_id = :t AND plan_id = :pid"
                 "   AND revision = :rev AND deleted_at IS NULL"
-                "   AND status <> 'generating'"
+                "   AND (status <> 'generating' OR :release_stale = 1)"
             ),
             {
                 "rid": str(run["run_id"]),
@@ -613,7 +643,8 @@ async def request_plan_generation(
                 "now": _now(),
                 "t": scope.tenant_id,
                 "pid": plan_id,
-                "rev": as_int(plan["revision"], 1),
+                "rev": expected_rev,
+                "release_stale": release_stale,
             },
         )
         if (result.rowcount or 0) != 1:
