@@ -27,6 +27,7 @@ import ViralResultPage from '@/pages/viral-result/ViralResultPage.vue'
 import { sha256Hex, versionFingerprint } from '@/features/rewrite-viral/viralRewrite'
 import type {
   ViralItemView,
+  ViralRunAccepted,
   ViralVersionSummaryView,
   ViralVersionView,
 } from '@/shared/api/types'
@@ -63,13 +64,13 @@ function makeItem(overrides: Partial<ViralItemView> = {}): ViralItemView {
     compliance_confirmed: true,
     infringement_risk: false,
     rights_declared: true,
-    source_revision: 2,
+    source_revision: '2',
     source_hash: 'f'.repeat(64),
     current_version_id: 'ver-2',
     error_code: null,
     deleted_at: null,
     created_at: '2026-12-11T01:00:00Z',
-    revision: 3,
+    revision: '3',
     ...overrides,
   }
 }
@@ -103,7 +104,40 @@ function makeVersion(overrides: Partial<ViralVersionView> = {}): ViralVersionVie
     knowledge_ids: [],
     source_snapshot: { rewrite_output: { sha256: 'a'.repeat(64) } },
     created_at: '2026-12-11T02:00:00Z',
-    revision: 1,
+    revision: '1',
+    ...overrides,
+  }
+}
+
+/** `VR-01` 202 受理回执：严格 `RunAccepted`，**没有 `viral_id`**（`31` §4/§27）。 */
+function makeRunAccepted(overrides: Partial<ViralRunAccepted> = {}): ViralRunAccepted {
+  return {
+    owner_service: 'viral',
+    run_id: 'run-imp-1',
+    command_id: 'run:viral-import-key-00000001',
+    status_url: '/api/v1/viral/runs/run-imp-1',
+    events_url: '/api/v1/viral/runs/run-imp-1/events',
+    status: 'queued',
+    revision: '2',
+    ...overrides,
+  }
+}
+
+/** run 观测快照（`GET /api/v1/viral/runs/{run_id}`）。 */
+function makeRunSnapshot(overrides: Record<string, unknown> = {}) {
+  return {
+    owner_service: 'viral',
+    run_id: 'run-imp-1',
+    status: 'succeeded',
+    run_type: 'viral_analyze',
+    stage: null,
+    progress: 100,
+    last_event_seq: '1',
+    revision: '3',
+    error_code: null,
+    terminal: true,
+    created_at: '2026-12-21T01:00:00Z',
+    updated_at: '2026-12-21T01:00:01Z',
     ...overrides,
   }
 }
@@ -146,8 +180,8 @@ function primeViralList(): void {
             profile_kind: null,
             attributes: {},
             sort_order: 0,
-            revision: 1,
-            tree_revision: 1,
+            revision: '1',
+            tree_revision: '1',
           },
         ],
         next_cursor: null,
@@ -155,6 +189,9 @@ function primeViralList(): void {
     }
     if (path === '/api/v1/viral/viral-items') {
       return { items: [], next_cursor: null }
+    }
+    if (path.startsWith('/api/v1/viral/runs/')) {
+      return makeRunSnapshot()
     }
     throw new Error(`unexpected path ${path}`)
   })
@@ -169,7 +206,8 @@ function baseSession(): void {
   session.tenantId = 'tenant-1'
   session.workspaceId = 'ws-1'
   session.libraryId = 'lib-1'
-  session.capabilities = ['content_edit']
+  // VR-01 导入按 `31:155` 要求 plan_manage；其余 viral 读写仍需 content_edit
+  session.capabilities = ['content_edit', 'plan_manage']
   // 写凭据：真实登录会带 csrf_token；缺它会命中「会话写凭据已失效」前置提示
   session.csrfToken = 'csrf-test-token'
 }
@@ -282,9 +320,9 @@ describe('导入：合规勾选是硬门槛（原型 `viralProduce` 绕过合规
     wrapper.unmount()
   })
 
-  it('勾选合规 + 填链接 → 真发 VR-01，带权利声明与合规确认', async () => {
+  it('勾选合规 + 填链接 → 真发 VR-01，带权利声明/模型/报价与稳定幂等键', async () => {
     primeViralList()
-    postMock.mockResolvedValue(makeItem({ status: 'imported', structure: { status: 'pending_analysis', schema_version: 1 } }))
+    postMock.mockResolvedValue(makeRunAccepted())
     const wrapper = await mountPage(ViralPage, '/viral')
 
     await wrapper.find('#viral-compliance').setValue(true)
@@ -297,15 +335,82 @@ describe('导入：合规勾选是硬门槛（原型 `viralProduce` 绕过合规
     await flushPromises()
 
     expect(postMock).toHaveBeenCalledTimes(1)
-    const [path, body] = postMock.mock.calls[0] as [
+    const [path, body, options] = postMock.mock.calls[0] as [
       string,
-      { import_type: string; source_url: string; rights_declaration: Record<string, unknown>; compliance_confirmed: boolean },
+      {
+        import_type: string
+        source_url: string
+        rights_declaration: Record<string, unknown>
+        model_version_id: string
+        quote: Record<string, unknown>
+        compliance_confirmed: boolean
+      },
+      { idempotencyKey?: string },
     ]
     expect(path).toBe('/api/v1/viral/viral-items')
     expect(body.import_type).toBe('url')
     expect(body.source_url).toBe('https://www.douyin.com/video/7300000000000000000')
     expect(body.compliance_confirmed).toBe(true)
     expect(Object.keys(body.rights_declaration).length).toBeGreaterThan(0)
+    // `31:155` 必填：model_version_id / quote
+    expect(body.model_version_id).toBeTruthy()
+    expect(body.quote).toMatchObject({ action: 'viral.import' })
+    // Idempotency-Key 必填且稳定（同一来源重试复用同一个键）
+    expect(options.idempotencyKey).toMatch(/^viral-import:[0-9a-f]{40}$/)
+
+    // 202 严格 RunAccepted：没有 viral_id 也不报错，按 run 观测追踪状态
+    expect(wrapper.text()).toContain('已受理导入')
+    expect(wrapper.text()).toContain('run-imp-1')
+    expect(wrapper.text()).not.toContain('不会有拆解结果')
+    expect(wrapper.text()).not.toContain('端口未注册')
+    wrapper.unmount()
+  })
+
+  it('run 终态失败 E7001 → 页面提示需补文案，不假装已拆解', async () => {
+    getMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/asset/business-nodes') {
+        return {
+          items: [
+            {
+              node_id: 'node-1',
+              library_id: 'lib-1',
+              parent_node_id: null,
+              node_type_code: 'campaign',
+              display_name: '双十一',
+              profile_kind: null,
+              attributes: {},
+              sort_order: 0,
+              revision: '1',
+              tree_revision: '1',
+            },
+          ],
+          next_cursor: null,
+        }
+      }
+      if (path === '/api/v1/viral/viral-items') {
+        return { items: [], next_cursor: null }
+      }
+      if (path.startsWith('/api/v1/viral/runs/')) {
+        return makeRunSnapshot({
+          status: 'failed',
+          progress: 0,
+          error_code: 'E7001',
+          terminal: true,
+        })
+      }
+      throw new Error(`unexpected path ${path}`)
+    })
+    postMock.mockResolvedValue(makeRunAccepted())
+    const wrapper = await mountPage(ViralPage, '/viral')
+
+    await wrapper.find('#viral-compliance').setValue(true)
+    await wrapper.find('#viral-link').setValue('https://www.douyin.com/video/7300000000000000001')
+    await flushPromises()
+    await findByText(wrapper, '导入并拆解')?.trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('需补充文案')
     wrapper.unmount()
   })
 

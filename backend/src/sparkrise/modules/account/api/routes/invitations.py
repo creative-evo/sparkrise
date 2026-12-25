@@ -67,6 +67,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import ensure_utc
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.modules.account.api.routes.billing import current_scope
@@ -162,7 +163,7 @@ class InvitationView(BaseModel):
     role: str
     status: str
     expires_at: datetime
-    revision: int
+    revision: RevisionInt
     scope_grants: dict[str, Any]
     invitee_login_name: str
     accepted_membership_id: str | None = None

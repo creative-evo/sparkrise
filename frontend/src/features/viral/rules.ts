@@ -142,6 +142,7 @@ const SOURCE_LABELS: Record<string, string> = {
   url: '链接',
   text: '文案',
   object: '视频',
+  file: '文件',
 }
 
 export function sourceLabel(importType: string): string {
@@ -153,7 +154,7 @@ export function importTypeHint(importType: string): string {
   if (importType === 'url') {
     return '链接导入'
   }
-  if (importType === 'object') {
+  if (importType === 'object' || importType === 'file') {
     return '视频上传'
   }
   if (importType === 'text') {
@@ -258,7 +259,36 @@ export function structureGapText(item: ViralItemView): string {
   if (item.error_code) {
     return `结构拆解未完成：error_code=${item.error_code}（素材状态：${itemStatusLabel(item.status)}）`
   }
-  return `结构拆解尚未产出（素材状态：${itemStatusLabel(item.status)}）。拆解依赖 viral.analyze 端口，当前环境未注册该端口，服务端返回 503。`
+  return (
+    `结构拆解尚未产出（素材状态：${itemStatusLabel(item.status)}）。` +
+    '后台分析 run 完成后会回写结构；链接/视频没有可读文案时需改用「粘贴文案」导入后再拆解。'
+  )
+}
+
+/**
+ * `VR-01` 分析 run 的中文进度（`GET /api/v1/viral/runs/{run_id}` 的 `status`）。
+ *
+ * 英文枚举不外露；`E7001` 是「来源不能解析/缺少可读文本」的确定性失败，
+ * 页面直接告诉用户「需补文案」而不是笼统的失败。
+ */
+export function importRunStatusLabel(
+  status: string,
+  terminal: boolean,
+  errorCode?: string | null,
+): string {
+  if (status === 'succeeded') {
+    return '结构拆解完成'
+  }
+  if (status === 'failed' || status === 'cancelled' || status === 'dead') {
+    return errorCode === 'E7001' ? '需补充文案或改用文本导入' : '结构拆解失败'
+  }
+  if (status === 'running' || status === 'retrying' || status === 'finalizing') {
+    return '结构拆解中'
+  }
+  if (status === 'queued' || status === 'created' || status === 'awaiting_reservation') {
+    return terminal ? '受理已结束' : '已受理，等待拆解'
+  }
+  return terminal ? '分析已结束' : '已受理，等待拆解'
 }
 
 /** 版本卡（原型 `.version`）。 */

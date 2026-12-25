@@ -39,8 +39,11 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     RevisionMismatchError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.common.jsoncol import json_dict, json_list
+from sparkrise.common.outbox import OutboxRepository
+from sparkrise.common.workflow import task_envelope
 from sparkrise.modules.asset.api.routes.shared import (
     Page,
     current_scope,
@@ -97,8 +100,8 @@ class BrandView(BaseModel):
     logo_rules: dict[str, Any]
     auth_channels: list[str]
     industry: str | None
-    revision: int
-    tree_revision: int | None
+    revision: RevisionInt
+    tree_revision: RevisionInt | None
     created_at: datetime
     updated_at: datetime
 
@@ -136,7 +139,7 @@ class BrandRetirementRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    expected_tree_revision: int = Field(ge=1)
+    expected_tree_revision: RevisionInt = Field(ge=1)
     reference_disposition: str = Field(
         default="block", pattern="^(block|retire_references)$"
     )
@@ -273,6 +276,36 @@ async def upsert_brand(
             expected_revision=int(container["revision"]),
         )
         row = await profiles.get(db, tenant_id=scope.tenant_id, brand_id=body.brand_id)
+        # 66 §1.2（GAP-01）：品牌档案与「同步到 BrandVault」事件**同一事务**写入。
+        # 事务回滚则事件不落（零推送）；提交后由 control 的 OutboxPump 投递
+        # 到 sr.asset.brand.sync 任务，由后台串行 POST /ai/brands。
+        await OutboxRepository("asset").append(
+            db,
+            aggregate_type="asset_brand_profile",
+            aggregate_id=body.brand_id,
+            aggregate_revision=int(written["revision"]),
+            event_type="asset.brand.sync",
+            payload=task_envelope(
+                owner="asset",
+                role="parse",
+                lane="media",
+                tenant_id=scope.tenant_id,
+                run_id=f"brand:{body.brand_id}:{int(written['revision'])}",
+                workspace_id=workspace_of(scope),
+                library_id=lib,
+                payload={
+                    "tenant_id": scope.tenant_id,
+                    "brand_id": body.brand_id,
+                    "revision": int(written["revision"]),
+                    "library_id": lib,
+                },
+            ),
+            destination="sr.asset.brand.sync",
+            tenant_id=scope.tenant_id,
+            workspace_id=workspace_of(scope),
+            library_id=lib,
+            business_node_id=body.brand_id,
+        )
         await db.commit()
 
     if row is None:

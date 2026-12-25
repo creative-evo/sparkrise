@@ -26,6 +26,7 @@ import type {
   KnowledgeRetiredView,
   KnowledgeView,
   Page,
+  Revision,
 } from '@/shared/api/types'
 import { formatDateTime } from '@/shared/lib/dates'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
@@ -159,11 +160,11 @@ function openEdit(row: KnowledgeView) {
 }
 
 const editMutation = useMutation({
-  mutationFn: (payload: { knowledge_id: string; content: string; revision: number }) =>
+  mutationFn: (payload: { knowledge_id: string; content: string; revision: Revision }) =>
     api.patch<KnowledgeView>(
       KNOWLEDGE_PATH,
       { knowledge_id: payload.knowledge_id, content: payload.content },
-      { headers: { 'If-Match': String(payload.revision) }, idempotencyKey: true },
+      { headers: { 'If-Match': payload.revision }, idempotencyKey: true },
     ),
   onSuccess: async () => {
     notice.value = '正文已更新：source_revision 已递增，索引状态重置为 pending。'

@@ -15,8 +15,10 @@
 
 import { ApiError, toApiError } from './errors'
 import { newIdempotencyKey } from './idempotency'
+import { isPureReadRetryPath, sendReadWithRetry } from './readRetry'
+import type { ReadRetryInfo } from './readRetry'
 import { send } from './transport'
-import type { HttpMethod } from './transport'
+import type { HttpMethod, TransportRequest } from './transport'
 
 export interface ApiClientDeps {
   /** 当前会话的 CSRF token（未登录返回 null）。 */
@@ -27,6 +29,11 @@ export interface ApiClientDeps {
   onUnauthenticated?: (error: ApiError) => void
   /** 统一错误观察点（埋点/日志/全局提示）。 */
   onError?: (error: ApiError) => void
+  /**
+   * 纯读重试观测点（可选）：只收到 `{path, attempt, delayMs, elapsedMs, reason}`，
+   * 不含 query/body/Token/账号名；不注入时由 readRetry 打同结构安全日志。
+   */
+  onReadRetry?: (info: ReadRetryInfo) => void
 }
 
 export interface ApiRequestOptions {
@@ -79,16 +86,25 @@ export function createApiClient(deps: ApiClientDeps): ApiClient {
       }
     }
 
+    const transportRequest: TransportRequest = {
+      method,
+      path,
+      query: options.query,
+      body: options.body,
+      headers,
+      signal: options.signal,
+    }
+
     let result: { status: number; headers: Headers; data: T }
     try {
-      result = await send<T>({
-        method,
-        path,
-        query: options.query,
-        body: options.body,
-        headers,
-        signal: options.signal,
-      })
+      // 重试唯一入口：只有 GET 且命中纯读清单才走 readRetry；其余方法/路径一律单次发送。
+      result =
+        method === 'GET' && isPureReadRetryPath(path)
+          ? await sendReadWithRetry<T>(transportRequest, {
+              getContextEpoch: deps.getContextEpoch,
+              onReadRetry: deps.onReadRetry,
+            })
+          : await send<T>(transportRequest)
     } catch (cause) {
       const error = toApiError(cause)
       if (error.isUnauthenticated) {

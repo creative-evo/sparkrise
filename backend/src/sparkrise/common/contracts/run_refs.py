@@ -24,6 +24,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sparkrise.common.contracts.revision import RevisionInt
 
 #: 异步受理的终态（`03` §11：「未完成不能使用"已保存/已生成/已退款"」）。
 #:
@@ -93,7 +94,7 @@ class RunSnapshot(BaseModel):
             raise ValueError("invalid sequence")
         return result
     #: 行修订号（`03` §3 的 ``revision``）。**不是业务版本号**
-    revision: int = 0
+    revision: RevisionInt = 0
     error_code: str | None = None
     #: 到了终态，``events_url`` 会在发完最后一帧后关流
     terminal: bool

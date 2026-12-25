@@ -41,7 +41,7 @@ function plan(id: string) {
     brand_constraints: null,
     custom_fields: {},
     workflow_run_id: null,
-    revision: 1,
+    revision: '1',
     confirmed_at: null,
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',

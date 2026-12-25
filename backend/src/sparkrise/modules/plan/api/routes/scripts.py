@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 
 from sparkrise.common.auth.capabilities import Capability
 from sparkrise.common.contracts.errors import NotFoundError
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.modules.plan.api.routes.shared import (
     as_int,
@@ -73,7 +74,7 @@ class ScriptRevisionView(BaseModel):
     status: str
     confirmed_by: str | None
     confirmed_at: datetime | None
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     updated_at: datetime
 

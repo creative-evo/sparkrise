@@ -272,7 +272,7 @@ async function submitRevision(): Promise<void> {
     const created = await api.post<RevisionCreated>(
       `/api/v1/plan/content-items/${item.content_id}/script-revisions`,
       body,
-      { headers: { 'If-Match': String(item.revision) } },
+      { headers: { 'If-Match': item.revision } },
     )
     editor.open = false
     editorBaseline.value = editorSignature()
@@ -326,7 +326,7 @@ async function submitConfirm(): Promise<void> {
         // 原样回传服务端算好的内容指纹：前端复刻 Python 序列化无法保证一致
         input_hash: current.content_hash,
       },
-      { headers: { 'If-Match': String(item.revision) } },
+      { headers: { 'If-Match': item.revision } },
     )
     confirmOpen.value = false
     notice.value = `已确认 v${current.version_no}，确认指纹 ${hashPrefix(result.confirmed_hash)}（${result.status}）`
@@ -371,7 +371,7 @@ async function submitRevert(): Promise<void> {
     const result = await api.post<ReversionAccepted>(
       `/api/v1/plan/content-items/${item.content_id}/reversion-requests`,
       { reason: revertReason.value.trim() || null },
-      { headers: { 'If-Match': String(item.revision) } },
+      { headers: { 'If-Match': item.revision } },
     )
     revertOpen.value = false
     selectedId.value = result.script_revision_id

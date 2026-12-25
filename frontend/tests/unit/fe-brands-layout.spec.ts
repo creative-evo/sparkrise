@@ -43,7 +43,7 @@ const brand = (over: Partial<BrandView>): BrandView => ({
   logo_rules: {},
   auth_channels: [],
   industry: '美妆',
-  revision: 1,
+  revision: '1',
   tree_revision: null,
   created_at: '2026-12-01T00:00:00+00:00',
   updated_at: '2026-12-02T00:00:00+00:00',
@@ -60,8 +60,8 @@ const node = (over: Partial<BusinessNodeView>): BusinessNodeView => ({
   asset_count: 0,
   attributes: {},
   sort_order: 0,
-  revision: 1,
-  tree_revision: 9,
+  revision: '1',
+  tree_revision: '9',
   ...over,
 })
 
@@ -364,8 +364,8 @@ describe('没有素材库时的空态（问题 3）', () => {
       if (parsed.pathname === '/api/v1/asset/libraries') {
         return jsonResponse(200, {
           items: [
-            { library_id: 'lib-a', library_name: '甲库', description: null, status: 'enabled', revision: 1, created_at: '2026-12-01T00:00:00+00:00', updated_at: '2026-12-01T00:00:00+00:00' },
-            { library_id: 'lib-b', library_name: '乙库', description: null, status: 'enabled', revision: 1, created_at: '2026-12-01T00:00:00+00:00', updated_at: '2026-12-01T00:00:00+00:00' },
+            { library_id: 'lib-a', library_name: '甲库', description: null, status: 'enabled', revision: '1', created_at: '2026-12-01T00:00:00+00:00', updated_at: '2026-12-01T00:00:00+00:00' },
+            { library_id: 'lib-b', library_name: '乙库', description: null, status: 'enabled', revision: '1', created_at: '2026-12-01T00:00:00+00:00', updated_at: '2026-12-01T00:00:00+00:00' },
           ],
           next_cursor: null,
         })

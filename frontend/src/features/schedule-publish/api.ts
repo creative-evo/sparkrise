@@ -12,10 +12,10 @@ import type {
   ManualExportRequest,
   ManualExportView,
   PublishBatchRequest,
-  PublishBatchResponse,
   PublishTaskListResponse,
   ReconciliationRequest,
   ReconciliationView,
+  RunAcceptedSet,
 } from '@/shared/api/types'
 
 export const PUBLISH_TASKS_PATH = '/api/v1/distribution/publish-tasks'
@@ -30,8 +30,9 @@ export const CAPTION_PATH = '/api/v1/distribution/caption-generation-requests'
 export function createPublishTasks(
   body: PublishBatchRequest,
   idempotencyKey: string,
-): Promise<PublishBatchResponse> {
-  return api.post<PublishBatchResponse>(PUBLISH_TASKS_PATH, body, { idempotencyKey })
+): Promise<RunAcceptedSet> {
+  // 202 = 逐目标受理（RunAcceptedSet），不是已发布结论；整批全幂等重放为 200。
+  return api.post<RunAcceptedSet>(PUBLISH_TASKS_PATH, body, { idempotencyKey })
 }
 
 /** DS-04：按批次/平台/游标查子任务（返回聚合的 summary）。 */

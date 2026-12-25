@@ -98,6 +98,11 @@ export interface PutObjectRequest {
   url: string
   body: Blob
   contentType: string
+  /**
+   * 66 §17.1/§17.2：服务端返回的必带请求头（OSS 签入的 Content-Type、
+   * `x-oss-forbid-overwrite` 等）。缺任何一项都会签名失配。
+   */
+  requiredHeaders?: Record<string, string> | undefined
   signal?: AbortSignal | undefined
   onProgress?: ((loadedBytes: number) => void) | undefined
 }
@@ -139,6 +144,12 @@ export const putObjectViaXhr: PutObjectFn = (request) =>
     xhr.open('PUT', request.url, true)
     // 类型必须与签名时一致，否则存储侧签名失配
     xhr.setRequestHeader('Content-Type', request.contentType)
+    // 服务端签入的必带头（如 x-oss-forbid-overwrite）——原样带回，缺一项即 403
+    for (const [name, value] of Object.entries(request.requiredHeaders ?? {})) {
+      // Content-Type 上面已设（且值相同），避免重复 set 造成浏览器拒绝
+      if (name.toLowerCase() === 'content-type') continue
+      xhr.setRequestHeader(name, value)
+    }
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {
@@ -360,6 +371,7 @@ export function createAssetUploader(deps: UploaderDeps): AssetUploader {
           url: intent.upload_url,
           body: file,
           contentType: intent.content_type,
+          requiredHeaders: intent.required_headers ?? {},
           signal: options.signal,
           onProgress: (loadedBytes) => {
             if (loadedBytes > file.size) {

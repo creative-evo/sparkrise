@@ -73,6 +73,7 @@ from sparkrise.common.contracts.errors import (
     ValidationError,
 )
 from sparkrise.common.db import ensure_utc, to_db_naive
+from sparkrise.common.db_cas import lock_row
 from sparkrise.common.observability.logging import get_logger, log_extra
 
 if TYPE_CHECKING:
@@ -813,6 +814,66 @@ class PlanRepository:
             )
         ).mappings().first()
         return dict(row) if row else None
+
+    async def lock_for_suggestion_apply(
+        self, session: AsyncSession, *, tenant_id: str, plan_id: str
+    ) -> dict | None:
+        """按行锁定目标计划（供 ``apply_suggestion`` 复核后写入）。
+
+        ``FOR UPDATE`` 走 ``common.db_cas.lock_row``（sqlite 替身会剥掉 FOR UPDATE）。
+        锁粒度是**单个 (tenant, plan) 行**：不同计划互不阻塞；锁内不再等其它模块
+        ——当前写权已在开本事务之前由 account 端口复核完（先授权、后开事务）。
+        """
+        return await lock_row(
+            session,
+            table="plan_plan",
+            scope={"tenant_id": tenant_id, "plan_id": plan_id},
+        )
+
+    async def apply_suggestion_link(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        plan_id: str,
+        expected_revision: int,
+        suggestion_id: str,
+    ) -> dict:
+        """把建议链到目标计划：只写 ``suggestion_id/updated_at/revision``（不新增列）。
+
+        条件带 ``revision = :rev AND deleted_at IS NULL`` 并核对 ``rowcount == 1``：
+        即使调用方漏了锁内复核，也不会覆盖已并发的修改或已删除的计划。
+        """
+        now = datetime.now(UTC)
+        result = await session.execute(
+            text(
+                """
+                UPDATE plan_plan
+                   SET suggestion_id = :sug,
+                       updated_at = :now,
+                       revision = revision + 1
+                 WHERE tenant_id = :t AND plan_id = :pid
+                   AND revision = :rev AND deleted_at IS NULL
+                """
+            ),
+            {
+                "t": tenant_id,
+                "pid": plan_id,
+                "sug": suggestion_id,
+                "rev": expected_revision,
+                "now": to_db_naive(now),
+            },
+        )
+        if (result.rowcount or 0) != 1:
+            raise ConflictError(
+                message="计划已被修改或不存在",
+                reason=ReasonCode.REVISION_CONFLICT,
+            )
+        return {
+            "plan_id": plan_id,
+            "revision": expected_revision + 1,
+            "suggestion_id": suggestion_id,
+        }
 
     async def advance_generation(
         self,

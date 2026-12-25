@@ -62,6 +62,12 @@ class AuditAction(StrEnum):
     LOGIN_RATE_LIMITED = "account.login.rate_limited"
     #: 自助注册被 IP 维度限流拒绝（与 ``LOGIN_RATE_LIMITED`` 并列）
     REGISTRATION_RATE_LIMITED = "account.registration.rate_limited"
+    #: 注册限流依赖缺失/故障：fail-closed 拒绝开户（503），不是普通限流
+    REGISTRATION_LIMITER_UNAVAILABLE = "account.registration.limiter_unavailable"
+    #: 注册失败（唯一冲突/参数非法/内部异常）：可审计分支，不写新注册的业务行
+    REGISTRATION_FAILED = "account.registration.failed"
+    #: 开户已提交但 asset 侧默认素材库创建失败（不回滚账号，独立留痕）
+    REGISTRATION_LIBRARY_FAILED = "account.registration.library_failed"
     LOGOUT = "account.logout"
     SESSION_REVOKED = "account.session.revoked"
     PASSWORD_CHANGED = "account.password.changed"
@@ -87,6 +93,10 @@ class AuditReason(StrEnum):
     BAD_PASSWORD = "BAD_PASSWORD"
     ACCOUNT_DISABLED = "ACCOUNT_DISABLED"
     RATE_LIMITED = "RATE_LIMITED"
+    UNIQUE_CONFLICT = "UNIQUE_CONFLICT"
+    VALIDATION_FAILED = "VALIDATION_FAILED"
+    DEPENDENCY_UNAVAILABLE = "DEPENDENCY_UNAVAILABLE"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
     SESSION_EXPIRED = "SESSION_EXPIRED"
     CSRF_INVALID = "CSRF_INVALID"
     SCOPE_MISSING = "SCOPE_MISSING"
@@ -232,6 +242,11 @@ SAFE_METADATA_KEYS: frozenset[str] = frozenset(
         "method",
         "http_status",
         "event_count",
+        # 注册可观测性：仅错误码/异常类型名/库开通状态这类枚举安全值，
+        # 不含异常消息、堆栈、口令或账号名原文。
+        "error_code",
+        "error_type",
+        "library_status",
     }
 )
 

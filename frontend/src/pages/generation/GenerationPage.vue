@@ -402,7 +402,8 @@ const pointsQuery = useQuery({
   enabled: computed(() => session.authenticated && canViewBalance.value),
 })
 
-const pointsAccounts = computed(() => pointsQuery.data.value ?? [])
+// `listPointsAccounts` 返回 `Page`：账户在 `.items`（旧后端裸数组已由解析器包成单页）
+const pointsAccounts = computed(() => pointsQuery.data.value?.items ?? [])
 const tenantAccount = computed(
   () => pointsAccounts.value.find((account) => account.scope_kind === 'tenant') ?? null,
 )
@@ -968,7 +969,7 @@ onBeforeRouteLeave(() => {
       </div>
 
       <!-- 提交链路的真实反馈（202 只代表已受理，不代表成片） -->
-      <div v-if="accepted" class="hint p">
+      <div v-if="accepted" class="hint p" role="status" aria-live="polite">
         已受理：任务 <b>#{{ accepted.task_id }}</b> · 冻结 {{ accepted.cost_points }} 点 ·
         服务端状态「{{ acceptedStatusLabel }}」。
         202 只表示已排队，成片要等 run 走到终态。
@@ -1228,7 +1229,14 @@ onBeforeRouteLeave(() => {
             <span class="chip" :class="auditChip === '审核通过' ? 'g' : ''">{{ auditChip }}</span>
           </div>
 
-          <div class="progress">
+          <div
+            class="progress"
+            role="progressbar"
+            :aria-valuenow="progress.percent"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-label="`生成进度：${progress.label}`"
+          >
             <div class="progress-track">
               <div class="progress-fill" :style="{ width: `${progress.percent}%` }" />
             </div>

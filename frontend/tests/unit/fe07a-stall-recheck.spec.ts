@@ -102,7 +102,7 @@ beforeEach(() => {
         library_id: 'lib-1',
         business_node_id: 'node-1',
         created_at: '2026-12-11T02:00:00Z',
-        revision: 4,
+        revision: '4',
       }
     }
     if (path === `${BASE}/messages`) {

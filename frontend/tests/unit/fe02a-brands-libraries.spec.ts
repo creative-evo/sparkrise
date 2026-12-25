@@ -40,7 +40,7 @@ const brand: BrandView = {
   logo_rules: {},
   auth_channels: [],
   industry: '美妆',
-  revision: 3,
+  revision: '3',
   tree_revision: null,
   created_at: '2026-12-01T00:00:00+00:00',
   updated_at: '2026-12-02T00:00:00+00:00',
@@ -136,8 +136,8 @@ describe('品牌页：空态与游标分页', () => {
       profile_kind: 'brand',
       attributes: {},
       sort_order: 0,
-      revision: 1,
-      tree_revision: 3,
+      revision: '1',
+      tree_revision: '3',
     }
     vi.stubGlobal('fetch', async (url: string) => {
       urls.push(url)
@@ -264,8 +264,8 @@ describe('业务树装配', () => {
     asset_count: 0,
     attributes: {},
     sort_order: 0,
-    revision: 1,
-    tree_revision: 7,
+    revision: '1',
+    tree_revision: '7',
     ...over,
   })
 

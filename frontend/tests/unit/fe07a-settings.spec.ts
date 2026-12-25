@@ -7,11 +7,16 @@
  */
 
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Mock } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
+import { api } from '@/app/providers/http'
+import { useSessionStore } from '@/app/providers/session'
+import { ApiError } from '@/shared/api/errors'
+import type { PointsAccountView } from '@/shared/api/types'
 import SettingsHostPage from '@/pages/settings/SettingsHostPage.vue'
 
 vi.mock('@/app/providers/http', () => ({
@@ -19,6 +24,8 @@ vi.mock('@/app/providers/http', () => ({
   ENDPOINTS: {},
   configureApiClient: vi.fn(),
 }))
+
+const getMock = api.get as unknown as Mock
 
 beforeAll(() => {
   // jsdom 对 <dialog> 的模态方法支持不稳定：补一个最小实现（open 属性即状态）
@@ -70,6 +77,7 @@ function closeButton(wrapper: Awaited<ReturnType<typeof mountSettings>>['wrapper
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  getMock.mockReset()
 })
 
 describe('/settings：overlay 关闭回来源', () => {
@@ -105,5 +113,144 @@ describe('/settings：overlay 关闭回来源', () => {
     const { wrapper } = await mountSettings('/settings?from=/plan')
     expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('后端暂未提供偏好设置接口')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// C9 · R5-3：点数页签消费 `Page`（兼容旧后端裸数组）
+//
+// 变异验证记录：
+// - 把设置页改回直接 `api.get<PointsAccountView[]>` → Page 两条用例红（表格为空）；
+// - 删掉 `listPointsAccounts` 的数组兼容分支 → 裸数组用例红（走错误态）；
+// - 把 403/503 吞成空数组 → 错误态两条用例红（会显示「当前范围没有积分账户」）。
+// ---------------------------------------------------------------------------
+
+const TENANT_ACCOUNT: PointsAccountView = {
+  points_account_id: 'pa-tenant',
+  scope_kind: 'tenant',
+  scope_key: 'tenant-1',
+  total_points: 120,
+  reserved_points: 12,
+  available_points: 108,
+  revision: '3',
+}
+
+const WORKSPACE_ACCOUNT: PointsAccountView = {
+  points_account_id: 'pa-workspace',
+  scope_kind: 'workspace',
+  scope_key: 'ws-1',
+  total_points: 40,
+  reserved_points: 0,
+  available_points: 40,
+  revision: '1',
+}
+
+interface PointsGetCall {
+  path: string
+  options: { query?: Record<string, unknown>; signal?: AbortSignal }
+}
+
+function pointsGetCalls(): PointsGetCall[] {
+  return (getMock.mock.calls as unknown as Array<[string, PointsGetCall['options']]>).map(
+    ([path, options]) => ({ path, options }),
+  )
+}
+
+async function mountPointsSettings() {
+  const session = useSessionStore()
+  session.authenticated = true
+  session.status = 'authenticated'
+  return mountSettings('/settings?tab=points')
+}
+
+describe('/settings 点数页签：AC-11 分页消费', () => {
+  it('Page 单页：请求带 limit=50，表格显示账户摘要', async () => {
+    getMock.mockResolvedValue({ items: [TENANT_ACCOUNT], next_cursor: null })
+
+    const { wrapper } = await mountPointsSettings()
+    await flushPromises()
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(1)
+    const text = rows[0]?.text() ?? ''
+    expect(text).toContain('tenant-1')
+    expect(text).toContain('120')
+    expect(text).toContain('12')
+    expect(text).toContain('108')
+
+    const calls = pointsGetCalls()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.path).toBe('/api/v1/account/points-accounts')
+    expect(calls[0]?.options.query?.limit).toBe(50)
+    expect(calls[0]?.options.query?.cursor).toBeUndefined()
+  })
+
+  it('Page 两页：带 cursor 继续取完并渲染全部账户', async () => {
+    getMock
+      .mockResolvedValueOnce({ items: [WORKSPACE_ACCOUNT], next_cursor: 'c-2' })
+      .mockResolvedValueOnce({ items: [TENANT_ACCOUNT], next_cursor: null })
+
+    const { wrapper } = await mountPointsSettings()
+    await flushPromises()
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    const text = wrapper.find('table').text()
+    expect(text).toContain('ws-1')
+    expect(text).toContain('tenant-1')
+
+    const calls = pointsGetCalls()
+    expect(calls).toHaveLength(2)
+    expect(calls[0]?.options.query?.limit).toBe(50)
+    expect(calls[0]?.options.query?.cursor).toBeUndefined()
+    expect(calls[1]?.options.query?.limit).toBe(50)
+    expect(calls[1]?.options.query?.cursor).toBe('c-2')
+  })
+
+  it('旧后端裸数组：同样正确解析显示，不报错', async () => {
+    getMock.mockResolvedValue([TENANT_ACCOUNT, WORKSPACE_ACCOUNT])
+
+    const { wrapper } = await mountPointsSettings()
+    await flushPromises()
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(wrapper.find('table').text()).toContain('tenant-1')
+    expect(wrapper.find('table').text()).toContain('ws-1')
+    expect(pointsGetCalls()).toHaveLength(1)
+  })
+
+  it('403：走已有错误态，不把失败当空列表', async () => {
+    getMock.mockRejectedValue(
+      new ApiError({
+        kind: 'http',
+        httpStatus: 403,
+        code: 'E0003',
+        message: '无权执行该操作',
+        traceId: 'tr-403',
+      }),
+    )
+
+    const { wrapper } = await mountPointsSettings()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('无权执行该操作')
+    expect(wrapper.text()).not.toContain('当前范围没有积分账户')
+    expect(wrapper.find('table').exists()).toBe(false)
+    expect(wrapper.find('[data-trace-id="tr-403"]').exists()).toBe(true)
+  })
+
+  it('503：走已有错误态（兜底人话），不把失败当空列表', async () => {
+    getMock.mockRejectedValue(
+      new ApiError({ kind: 'http', httpStatus: 503, code: 'E0007', traceId: 'tr-503' }),
+    )
+
+    const { wrapper } = await mountPointsSettings()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('请求未完成，请稍后重试或联系管理员')
+    expect(wrapper.text()).not.toContain('当前范围没有积分账户')
+    expect(wrapper.find('table').exists()).toBe(false)
+    expect(wrapper.find('[data-trace-id="tr-503"]').exists()).toBe(true)
   })
 })

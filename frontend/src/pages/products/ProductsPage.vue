@@ -49,6 +49,7 @@ import type {
   ExportAcceptedView,
   GenerationTaskListResponse,
   GenerationTaskSummary,
+  Revision,
 } from '@/shared/api/types'
 import Button from '@/shared/ui/Button/Button.vue'
 import Dialog from '@/shared/ui/Dialog/Dialog.vue'
@@ -253,7 +254,7 @@ const exportBusinessNodeId = ref('')
 const exportResolving = ref(false)
 const exportSubmitting = ref(false)
 const exportError = ref<string | null>(null)
-const exportSourceRevision = ref(1)
+const exportSourceRevision = ref<Revision>('1')
 /** 本次会话提交的导出记录（进程内内存，不落 localStorage）。 */
 const exportRecords = reactive<Record<string, ExportRecordView>>({})
 /** 一次业务意图一个幂等键：在打开对话框时生成，重试复用同一个。 */
@@ -265,7 +266,7 @@ async function openExport(task: GenerationTaskSummary): Promise<void> {
   }
   exportTarget.value = task
   exportBusinessNodeId.value = ''
-  exportSourceRevision.value = 1
+  exportSourceRevision.value = '1'
   exportError.value = null
   exportCommandId = newIdempotencyKey()
   exportOpen.value = true
@@ -347,7 +348,7 @@ async function confirmArchive(): Promise<void> {
     await api.patch<ArtifactView>(
       `/api/v1/asset/artifacts/${task.artifact_id}`,
       { archived: true },
-      { headers: { 'If-Match': String(artifact.revision) }, idempotencyKey: archiveCommandId },
+      { headers: { 'If-Match': artifact.revision }, idempotencyKey: archiveCommandId },
     )
     archiveTarget.value = null
     notice.value = '产物已归档：进入回收站，可在保留期内恢复。'

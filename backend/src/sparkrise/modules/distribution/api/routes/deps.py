@@ -112,6 +112,35 @@ async def start_run(
     payload: dict,
 ) -> str:
     """起本域 run。``publish_task.workflow_run_id`` 非空外键，必须有 run。"""
+    run = await start_run_record(
+        db,
+        scope,
+        run_type=run_type,
+        aggregate_type=aggregate_type,
+        aggregate_id=aggregate_id,
+        command_id=command_id,
+        payload=payload,
+    )
+    return str(run["run_id"])
+
+
+async def start_run_record(
+    db: Any,
+    scope: Scope,
+    *,
+    run_type: str,
+    aggregate_type: str,
+    aggregate_id: str,
+    command_id: str,
+    payload: dict,
+) -> dict[str, Any]:
+    """同 :func:`start_run`，但返回 ``{run_id, status, revision}``。
+
+    DS-03 的 ``RunAcceptedSet`` 每个目标要回一个 ``RunAccepted``
+    （``run_id/command_id/status/revision/status_url/events_url``），
+    只拿 ``run_id`` 拼不出准确的 run 状态与修订号，所以在这里把仓储
+    返回的三列原样带回（幂等重放时也是**原 run** 的状态/修订号）。
+    """
     repo = WorkflowRunRepository("distribution")
     run = await repo.start(
         db,
@@ -134,4 +163,8 @@ async def start_run(
             "library_id": scope.library_id,
         },
     )
-    return str(run["run_id"])
+    return {
+        "run_id": str(run["run_id"]),
+        "status": str(run.get("status") or "queued"),
+        "revision": int(run.get("revision") or 1),
+    }

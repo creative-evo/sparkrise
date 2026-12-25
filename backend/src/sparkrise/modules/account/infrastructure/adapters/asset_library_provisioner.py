@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from sqlalchemy.exc import IntegrityError
+
+from sparkrise.common.contracts.errors import ConflictError
 from sparkrise.modules.account.application.ports.library_provisioning import (
     LibraryProvisioned,
     LibraryScopeView,
@@ -68,13 +71,25 @@ class AssetLibraryProvisioner:
         library_name: str,
         description: str | None = None,
     ) -> LibraryProvisioned:
-        result: Any = await create_library_with_root(
-            self._engine,
-            tenant_id=tenant_id,
-            workspace_id=workspace_id,
-            library_name=library_name,
-            description=description,
-        )
+        # 幂等键 = (tenant, workspace, 归一库名)：asset 侧先按名查，命中就返回原库。
+        # 并发重试时两个请求可能同时查不到，后到的会被唯一键/预检拒绝——
+        # 此时重查一次即可复用先提交的那一个，**不会建出第二个默认库**。
+        try:
+            result: Any = await create_library_with_root(
+                self._engine,
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                library_name=library_name,
+                description=description,
+            )
+        except (ConflictError, IntegrityError):
+            result = await create_library_with_root(
+                self._engine,
+                tenant_id=tenant_id,
+                workspace_id=workspace_id,
+                library_name=library_name,
+                description=description,
+            )
         return LibraryProvisioned(
             library_id=result.library_id,
             library_name=result.library_name,

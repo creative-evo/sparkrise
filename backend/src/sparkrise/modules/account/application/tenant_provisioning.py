@@ -195,6 +195,11 @@ class TenantProvisionResult:
     invitation_replayed: bool = False
     library: LibraryProvisioned | None = None
     notes: list[str] = field(default_factory=list)
+    #: 建库阶段结果：``pending``（未执行）/``created``/``not_configured``/
+    #: ``failed``/``not_requested``。只放枚举，不进异常消息或堆栈。
+    library_status: str = "pending"
+    #: 建库失败时的安全异常类型名（如 ``RuntimeError``），不含堆栈/消息。
+    library_error_type: str | None = None
 
     def to_summary(self) -> dict[str, Any]:
         """安全摘要（管理端 ``result_summary`` 用）。
@@ -402,10 +407,15 @@ class TenantProvisioner:
         失败**不回滚**已提交的开通结果（`25` §20.1「失败保持guard暂停，
         不自动DROP/回滚已确认账本」），而是写进 ``notes`` 明说没建成——
         让操作员看见真实状态，而不是以为有库。
+
+        **失败后不得重开账户**：本方法只碰 asset 侧并回填状态，绝不调用
+        ``provision_account``；重试建库也复用同参数默认库（asset 侧幂等）。
         """
         if not library_name:
+            result.library_status = "not_requested"
             return result
         if self.library_port is None:
+            result.library_status = "not_configured"
             result.notes.append(
                 "未配置素材库端口：asset_library 未创建，/assets 与 /brands 在选定库前不可用"
             )
@@ -425,12 +435,16 @@ class TenantProvisioner:
                     error_type=type(exc).__name__,
                 ),
             )
+            result.library_status = "failed"
+            # 只记类型名：异常消息可能带 SQL/内部细节，不能进审计或响应
+            result.library_error_type = type(exc).__name__
             result.notes.append(
                 "默认素材库创建失败："
                 f"{type(exc).__name__}；租户与权限已开通，库需按 I6 阶段重试"
             )
             return result
         result.library = library
+        result.library_status = "created"
         return result
 
     # ------------------------------------------------------------------

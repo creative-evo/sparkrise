@@ -30,6 +30,9 @@
 | 清空翻页不传 ``exclude_cleaning`` | ``test_second_clear_is_noop`` |
 | ``mark_objects_for_cleanup`` 不把主档置 ``deleting`` | ``test_recycle_bin_list_becomes_empty`` 等 7 条 |
 | 仓储不拼 ``status <> 'deleting'`` 条件 | ``test_recycle_bin_list_becomes_empty`` 等 4 条 |
+| 清空不写/不读幂等回执（每次重新扫描回收站） | ``test_same_key_replays_exact_receipt`` / ``test_same_key_different_*_conflicts`` |
+| 幂等作用域把 ``library_id`` 放进 scope_key | ``test_same_key_different_library_conflicts`` |
+| 确认闸放在幂等判定之前 | ``test_same_key_different_confirm_conflicts`` |
 """
 
 from __future__ import annotations
@@ -42,7 +45,12 @@ from typing import Any
 
 import pytest
 
-from sparkrise.common.contracts.errors import ValidationError
+from sparkrise.common.contracts.errors import (
+    ConflictError,
+    IdempotencyKeyReusedError,
+    ValidationError,
+)
+from sparkrise.common.outbox import IdempotencyRepository
 from sparkrise.modules.asset.api.routes import assets as assets_route
 from sparkrise.modules.asset.infrastructure.persistence.repositories import (
     AssetRepository,
@@ -54,6 +62,7 @@ from tests.unit._sqlite_session import SqliteDB, SqliteSession
 TENANT = "tnt_rc"
 WS = "ws_rc"
 LIB = "lib_rc"
+LIB2 = "lib_rc2"
 NODE = "nod_rc"
 BUCKET = "sparkrise-asset"
 
@@ -62,6 +71,11 @@ TABLES = (
     "asset_object_manifest",
     "asset_asset_version",
     "asset_asset_reference",
+    # 统一锁顺序第一环要锁 asset_library；AS-14 幂等回执写 asset_idempotency_record
+    "asset_library",
+    "asset_idempotency_record",
+    # 66 §17.3：清空回收站标记 deleting 后同事务写「对象 GC」Outbox 事件
+    "asset_outbox_event",
 )
 
 
@@ -72,6 +86,8 @@ TABLES = (
 
 class _Scope:
     tenant_id = TENANT
+    account_id = "acc_rc"
+    workspace_id = WS
     library_id = LIB
 
     def require(self, _capability: Any) -> None:  # noqa: D401 - 桩
@@ -89,9 +105,26 @@ def _run(coro: Any) -> Any:
 @pytest.fixture()
 def env(monkeypatch: pytest.MonkeyPatch) -> Any:
     db = SqliteDB(TABLES)
+    for lib in (LIB, LIB2):
+        db.seed(
+            "asset_library",
+            tenant_id=TENANT,
+            workspace_id=WS,
+            library_id=lib,
+            library_name=f"库 {lib}",
+            status="enabled",
+            created_at=datetime(2026, 12, 13, tzinfo=UTC),
+            updated_at=datetime(2026, 12, 13, tzinfo=UTC),
+            revision=1,
+            deleted_at=None,
+            active_name=None,
+        )
+    db.conn.commit()
 
     @asynccontextmanager
     async def _cm():  # type: ignore[no-untyped-def]
+        # 显式开事务：让「抛错整批回滚（含幂等占位）」可被 sqlite 替身验证
+        db.conn.execute("BEGIN")
         session = SqliteSession(db.conn)
         try:
             yield session
@@ -102,7 +135,9 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(assets_route, "session_scope", lambda _engine: _cm(), raising=True)
     monkeypatch.setattr(assets_route, "engine_of", lambda _request: None, raising=True)
     monkeypatch.setattr(assets_route, "current_scope", lambda _request: _Scope(), raising=True)
-    monkeypatch.setattr(assets_route, "idempotency_key", lambda _req, _cid: None, raising=True)
+    monkeypatch.setattr(
+        assets_route, "idempotency_key", lambda _req, cid: cid or "cmd_rc", raising=True
+    )
 
     yield _Env(db=db)
     db.close()
@@ -227,9 +262,14 @@ def _recycle_asset_ids(db: SqliteDB) -> list[str]:
     return [a.asset_id for a in items]
 
 
-def _clear(*, confirm: bool = True, library_id: str | None = LIB) -> Any:
+def _clear(
+    *,
+    confirm: bool = True,
+    library_id: str | None = LIB,
+    key: str = "cmd_rc",
+) -> Any:
     """直接调路由函数（缺陷在函数体里，绕过 HTTP 层）。"""
-    body = assets_route.RecycleClearRequest(confirm=confirm, command_id="cmd_rc")
+    body = assets_route.RecycleClearRequest(confirm=confirm, command_id=key)
     return _run(
         assets_route.clear_recycle_bin(
             body=body, request=None, library_id=library_id  # type: ignore[arg-type]
@@ -281,11 +321,14 @@ class TestClearsRecycleBin:
         assert row["status"] == "deleting"
 
     def test_second_clear_is_noop(self, env: _Env) -> None:
-        """再点一次清空：回收站已空 → processed=0，不重复标对象。"""
-        _run(_seed_deleted_asset(env.db, sha256=b"\x1b" * 32))
-        _clear()
+        """用新键再点一次清空：回收站已空 → processed=0，不重复标对象。
 
-        again = _clear()
+        同键的第二次请求不是「再清一次」，而是 AS-14 幂等重放（另有用例）。
+        """
+        _run(_seed_deleted_asset(env.db, sha256=b"\x1b" * 32))
+        _clear(key="cmd_rc_first")
+
+        again = _clear(key="cmd_rc_second")
 
         assert again.processed == 0
         assert again.cleanup_objects == 0
@@ -306,6 +349,143 @@ class TestClearsRecycleBin:
         assert after["deleted_at"] == before["deleted_at"] is not None
         assert int(after["revision"]) == int(before["revision"]) + 1
         assert after["status"] == "deleting"
+
+
+# ---------------------------------------------------------------------------
+# 1.5 AS-14 幂等回执：同键原样重放，不再扫描后来新增的回收站成员
+# ---------------------------------------------------------------------------
+
+
+class _OtherActorScope(_Scope):
+    """同一租户/工作区/库，换一个操作者：用于「同键异摘要」的 actor 维度。"""
+
+    account_id = "acc_rc_other"
+
+
+def _assert_e0010_conflict(excinfo: pytest.ExceptionInfo[Any]) -> None:
+    assert isinstance(excinfo.value, IdempotencyKeyReusedError)
+    assert excinfo.value.code == "E0010"
+    assert excinfo.value.http_status == 409
+
+
+class TestIdempotentReplay:
+    def test_same_key_replays_exact_receipt(self, env: _Env) -> None:
+        """首次清空 2 条 → 之后新增第 3 条软删 → 同键重放仍回原回执。
+
+        变异：不保存回执、每次重新扫描回收站 → 第二次 processed 变成 3，
+        且第 3 条会被顺手标成 deleting（本用例红）。
+        """
+        first = _run(_seed_deleted_asset(env.db, sha256=b"\x21" * 32))
+        second = _run(_seed_deleted_asset(env.db, sha256=b"\x22" * 32))
+        view = _clear(key="idem-replay-1")
+        assert view.processed == 2
+
+        later = _run(_seed_deleted_asset(env.db, sha256=b"\x23" * 32))
+        replay = _clear(key="idem-replay-1")
+
+        assert replay.model_dump() == view.model_dump()
+        assert replay.processed == 2
+        assert replay.cleanup_objects == 2
+        assert replay.skipped == []
+        # 首次提交后新进入回收站的第 3 条不能被重放顺手清掉
+        assert _object_status(env.db, later["object_id"]) == "active"
+        assert _object_status(env.db, first["object_id"]) == "deleting"
+        assert _object_status(env.db, second["object_id"]) == "deleting"
+        assert _recycle_asset_ids(env.db) == [later["asset_id"]]
+        assert env.db.count("asset_idempotency_record") == 1
+
+    def test_new_key_clears_later_asset_and_old_receipt_unchanged(
+        self, env: _Env
+    ) -> None:
+        """异键新请求可清掉后来者；旧键回执保持首次结果不变。"""
+        _run(_seed_deleted_asset(env.db, sha256=b"\x24" * 32))
+        _run(_seed_deleted_asset(env.db, sha256=b"\x25" * 32))
+        first_view = _clear(key="idem-k1")
+        later = _run(_seed_deleted_asset(env.db, sha256=b"\x26" * 32))
+
+        second_view = _clear(key="idem-k2")
+
+        assert second_view.processed == 1
+        assert second_view.cleanup_objects == 1
+        assert _object_status(env.db, later["object_id"]) == "deleting"
+        assert _recycle_asset_ids(env.db) == []
+        assert env.db.count("asset_idempotency_record") == 2
+        # 旧键重放不能因为后来者已被 k2 清掉就改变原回执
+        assert _clear(key="idem-k1").model_dump() == first_view.model_dump()
+
+    def test_same_key_different_actor_conflicts(
+        self, env: _Env, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seeded = _run(_seed_deleted_asset(env.db, sha256=b"\x27" * 32))
+        _clear(key="idem-actor")
+
+        monkeypatch.setattr(
+            assets_route, "current_scope", lambda _req: _OtherActorScope(), raising=True
+        )
+        with pytest.raises(IdempotencyKeyReusedError) as excinfo:
+            _clear(key="idem-actor")
+        _assert_e0010_conflict(excinfo)
+        # 拒绝后不产生第二次处理，也不改原结果
+        assert _object_status(env.db, seeded["object_id"]) == "deleting"
+        assert env.db.count("asset_idempotency_record") == 1
+
+    def test_same_key_different_library_conflicts(self, env: _Env) -> None:
+        """同键换库是异摘要 409 E0010（不能因 scope_key 不同而悄悄新建记录）。"""
+        seeded = _run(_seed_deleted_asset(env.db, sha256=b"\x28" * 32))
+        _clear(key="idem-lib")
+
+        with pytest.raises(IdempotencyKeyReusedError) as excinfo:
+            _clear(key="idem-lib", library_id=LIB2)
+        _assert_e0010_conflict(excinfo)
+        assert env.db.count("asset_idempotency_record") == 1
+        assert _object_status(env.db, seeded["object_id"]) == "deleting"
+
+    def test_same_key_different_confirm_conflicts(self, env: _Env) -> None:
+        """同键异 confirm 先命中 409 E0010，而不是被确认闸报 400。"""
+        seeded = _run(_seed_deleted_asset(env.db, sha256=b"\x29" * 32))
+        _clear(key="idem-confirm")
+
+        with pytest.raises(IdempotencyKeyReusedError) as excinfo:
+            _clear(key="idem-confirm", confirm=False)
+        _assert_e0010_conflict(excinfo)
+        assert _object_status(env.db, seeded["object_id"]) == "deleting"
+
+    def test_same_key_in_flight_conflicts_without_touching(self, env: _Env) -> None:
+        """同键首次仍在执行（in_flight）→ 409 稍后重试，不并行清第二次。"""
+        seeded = _run(_seed_deleted_asset(env.db, sha256=b"\x2a" * 32))
+        payload = {
+            "actor_id": "acc_rc",
+            "library_id": LIB,
+            "confirm": True,
+            "command_id": "idem-inflight",
+        }
+
+        async def _claim() -> dict:
+            session = SqliteSession(env.db.conn)
+            claim = await IdempotencyRepository("asset").begin(
+                session,
+                caller_service="asset",
+                operation="asset.recycle.clear",
+                idempotency_key="idem-inflight",
+                request_payload=payload,
+                tenant_id=TENANT,
+                workspace_id=WS,
+                library_id=None,
+            )
+            await session.commit()
+            return claim
+
+        claim = _run(_claim())
+        assert claim["state"] == "claimed"
+
+        with pytest.raises(ConflictError) as excinfo:
+            _clear(key="idem-inflight")
+        assert excinfo.value.code == "E0005"
+        assert excinfo.value.http_status == 409
+        assert "正在处理中" in str(excinfo.value.message)
+        assert _object_status(env.db, seeded["object_id"]) == "active"
+        assert _recycle_asset_ids(env.db) == [seeded["asset_id"]]
+        assert env.db.count("asset_idempotency_record") == 1
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +542,8 @@ class TestConfirmGate:
         # 拒绝后不能留下半成品：对象仍 active、素材仍在回收站
         assert _object_status(env.db, seeded["object_id"]) == "active"
         assert _recycle_asset_ids(env.db) == [seeded["asset_id"]]
+        # 幂等占位随异常整批回滚（同键重试还能正常执行）
+        assert env.db.count("asset_idempotency_record") == 0
 
     def test_confirm_defaults_to_false(self) -> None:
         assert assets_route.RecycleClearRequest().confirm is False

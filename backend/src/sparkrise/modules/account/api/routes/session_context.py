@@ -55,6 +55,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     UnauthenticatedError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.modules.account.api.routes.billing import current_scope
 from sparkrise.modules.account.application.session_service import (
     CUSTOMER_COOKIE,
@@ -146,7 +147,7 @@ class TenantSummaryView(BaseModel):
     tenant_id: str
     name: str
     status: str
-    revision: int
+    revision: RevisionInt
 
 
 class WorkspaceBriefView(BaseModel):
@@ -157,7 +158,7 @@ class WorkspaceBriefView(BaseModel):
     workspace_id: str
     name: str
     status: str
-    revision: int
+    revision: RevisionInt
 
 
 class AuthorizedContextView(BaseModel):

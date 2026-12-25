@@ -1,0 +1,165 @@
+"""``AuthorizationPort`` 的 account 侧实现（**只读**）。
+
+## 为什么自开 ``session_scope(engine)``
+
+`AGENTS.md` 禁止跨模块共享 Session。调用方（plan 的 suggestion_apply 适配器）
+在**自己的写事务之外**调用这里：不持 plan 行锁等 account 查询
+（`31` §6「当前授权先于幂等回执」；`31` §16.1 不持锁等外部模块）。
+
+## 解析口径（与 ``app/middleware/auth.py`` 同源，以仓库实际查询为准）
+
+1. ``account_account``：账号不存在或非 ``enabled`` → ``ACCOUNT_DISABLED``
+   （中间件 ``auth.py``「账号不可用」同口径；在途命令不能靠旧会话继续写）
+2. ``account_tenant``：租户不存在或非 ``active`` → ``TENANT_INACTIVE``
+   （``observation_scope.py`` 同口径：租户停用即拒绝）
+3. ``account_membership``：成员不存在或 ``status != 'active'`` → ``MEMBERSHIP_MISSING``
+4. ``account_role_capability``：按成员 ``role_code`` 展开能力，**显式拒绝优先**
+   （``allowed - denied``，与中间件同一行逻辑），缺能力 → ``CAPABILITY_MISSING``
+5. ``account_workspace``：给了 ``workspace_id`` 就必须是本租户的 ``active`` 工作空间，
+   否则 ``SCOPE_MISSING``（跨租户/停用/不存在对外不区分）
+6. ``account_membership_scope``：给了 ``library_id`` 就必须有该成员对该库的
+   未过期库级授权，且动作含写（``write`` 或能力码本身），否则 ``SCOPE_MISSING``
+
+第 5/6 步是**缺省拒绝**：不把角色能力当成全机构万能权限（`26` DBT-009 注）。
+``library_id is None`` 时只校验账号/租户/成员/能力与（若有）工作空间。
+
+**已知边界**：开通流程（``tenant_provisioning``）不种 ``account_membership_scope``；
+自助注册的 admin 没有库级 grant 行时，带 ``library_id`` 的复核会回
+``SCOPE_MISSING``（即 IN-07 应用建议为 ``forbidden``），需要管理端/开通侧补授权。
+
+## 只读
+
+本适配器只经 account 既有仓储执行 SELECT，不写任何表、不 commit。
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from sparkrise.common.db import session_scope
+from sparkrise.modules.account.application.ports.authorization import (
+    REASON_ACCOUNT_DISABLED,
+    REASON_CAPABILITY_MISSING,
+    REASON_MEMBERSHIP_MISSING,
+    REASON_OK,
+    REASON_SCOPE_MISSING,
+    REASON_TENANT_INACTIVE,
+    AuthorizationDecision,
+)
+from sparkrise.modules.account.infrastructure.persistence.billing_repositories import (
+    MembershipScopeRepository,
+    WorkspaceRepository,
+)
+from sparkrise.modules.account.infrastructure.persistence.repositories import (
+    AccountRepository,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
+#: 库级授权里代表「可写」的动作名（既有邀请授权样例：``["read", "write"]``）
+WRITE_ACTION = "write"
+
+_ACTIVE = "active"
+
+
+def _deny(reason: str) -> AuthorizationDecision:
+    return AuthorizationDecision(allowed=False, reason=reason)
+
+
+def _library_grant_allows(
+    grants: list[dict[str, Any]],
+    *,
+    library_id: str,
+    capability: str,
+    now: datetime,
+) -> bool:
+    """该成员是否持有目标库的**有效写授权**。
+
+    只认 ``resource_type == "library"`` 且 ``resource_id == library_id`` 的精确行：
+    别的库 / 别的资源类型（``workspace`` / ``business_node``）不隐含库写权。
+    过期授权视为无效但不删行（``MembershipScopeRepository.check`` 同口径，保留审计痕迹）。
+    """
+    for g in grants:
+        if str(g.get("resource_type")) != "library":
+            continue
+        if str(g.get("resource_id")) != library_id:
+            continue
+        expires_at = g.get("expires_at")
+        if expires_at is not None and expires_at <= now:
+            continue
+        actions = {str(a) for a in (g.get("actions") or [])}
+        if WRITE_ACTION in actions or capability in actions:
+            return True
+    return False
+
+
+class AccountAuthorizationAdapter:
+    """用 account 自己的仓储实现 ``AuthorizationPort``。**只读、自开 UoW**。"""
+
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._engine = engine
+
+    async def assert_capability(
+        self,
+        *,
+        tenant_id: str,
+        account_id: str,
+        workspace_id: str | None,
+        library_id: str | None,
+        capability: str,
+    ) -> AuthorizationDecision:
+        if not tenant_id or not tenant_id.strip():
+            return _deny(REASON_TENANT_INACTIVE)
+        if not account_id or not account_id.strip():
+            return _deny(REASON_ACCOUNT_DISABLED)
+        if not capability or not capability.strip():
+            return _deny(REASON_CAPABILITY_MISSING)
+
+        accounts = AccountRepository()
+        async with session_scope(self._engine) as db:
+            # 先复核账号与租户的**启用态**：停用账号/停用租户的在途命令不能靠旧会话继续写
+            account = await accounts.get_account(db, account_id)
+            if account is None or not account.is_enabled:
+                return _deny(REASON_ACCOUNT_DISABLED)
+
+            tenant = await accounts.get_tenant(db, tenant_id)
+            if tenant is None or tenant.status.value != _ACTIVE:
+                return _deny(REASON_TENANT_INACTIVE)
+
+            member = await accounts.get_membership(db, tenant_id, account_id)
+            if member is None or member.status.value != _ACTIVE:
+                return _deny(REASON_MEMBERSHIP_MISSING)
+
+            caps = await accounts.list_capabilities(db, tenant_id, (member.role_code,))
+            allowed = {c.capability for c in caps if c.allowed}
+            denied = {c.capability for c in caps if not c.allowed}
+            if capability not in (allowed - denied):
+                return _deny(REASON_CAPABILITY_MISSING)
+
+            if workspace_id is not None:
+                ws = await WorkspaceRepository().get(
+                    db, tenant_id=tenant_id, workspace_id=workspace_id
+                )
+                if ws is None or str(ws.get("status")) != _ACTIVE:
+                    return _deny(REASON_SCOPE_MISSING)
+
+            if library_id is not None:
+                grants = await MembershipScopeRepository().list_for_membership(
+                    db,
+                    tenant_id=tenant_id,
+                    membership_id=member.membership_id,
+                )
+                if not _library_grant_allows(
+                    grants,
+                    library_id=library_id,
+                    capability=capability,
+                    now=datetime.now(UTC),
+                ):
+                    return _deny(REASON_SCOPE_MISSING)
+
+        return AuthorizationDecision(allowed=True, reason=REASON_OK)
+
+
+__all__ = ["AccountAuthorizationAdapter", "WRITE_ACTION"]

@@ -111,6 +111,22 @@ class TestAssetReference:
     def test_status_whitelist(self) -> None:
         assert REFERENCE_STATUS == {"active", "released", "orphaned"}
 
+    def test_create_locks_library_root_before_insert(self) -> None:
+        """C1：引用登记与清空/恢复共用库根锁，锁在写之前。"""
+        src = inspect.getsource(AssetReferenceRepository.create)
+        assert "lock_row(" in src
+        assert 'table="asset_library"' in src
+        assert "FOR UPDATE" not in src.upper()
+        assert src.index("lock_row(") < src.index("INSERT INTO asset_asset_reference")
+
+    def test_create_rejects_deleted_or_deleting_asset(self) -> None:
+        """C1：不能给已删/清理中的素材新建 active 引用（GC 删对象会变悬空引用）。"""
+        src = inspect.getsource(AssetReferenceRepository.create)
+        assert "asset_asset" in src
+        assert "deleted_at" in src
+        assert "deleting" in src
+        assert "ConflictError" in src
+
 
 class TestLicense:
     def test_versioned_not_overwritten(self) -> None:
@@ -200,6 +216,8 @@ class TestBoundaries:
             "asset_asset_reference",
             "asset_asset_license",
             "asset_model_access_policy",
+            # C1：引用 create 复核素材仍可被引用（未删除/未清理）
+            "asset_asset",
         }
         unknown = tables - allowed
         assert not unknown, f"意外引用 {unknown}"

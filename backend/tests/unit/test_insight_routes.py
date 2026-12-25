@@ -136,6 +136,7 @@ class TestScopeFromAuth:
             metrics.create_metric_import,
             metrics.create_metric_sync,
             reports.create_report_request,
+            reports.request_suggestion_application,
         ):
             src = _code_of(fn)
             assert re.search(
@@ -230,18 +231,177 @@ class TestSyncWindow:
 
 class TestApplyNotClaimed:
     def test_apply_does_not_mark_applied(self) -> None:
-        """IN-07：plan 未确认前不许报「已应用」。"""
+        """IN-07：plan 未确认前不许报「已应用」；路由只置 applying。"""
         src = _code_of(reports.request_suggestion_application)
         assert "applied=False" in src
         assert "mark_applied" not in src
-        assert "applied=1" not in src.replace("applied=1", "", 0)
-        assert not re.search(r"UPDATE insight_iteration_suggestion", src)
+        assert "mark_applying" in src, "路由必须把 suggestion CAS 置 applying"
+        assert "OutboxRepository" not in src
+        assert "destination=" not in src, "不再写 destination=plan 的不可路由 outbox"
 
     def test_apply_checks_revision(self) -> None:
-        """If-Match 承载建议 revision，不符 409。"""
+        """If-Match 仅在提供时按建议 revision 校验，不符 409 E0009。"""
         src = _code_of(reports.request_suggestion_application)
         assert "if_match" in src
         assert "REVISION_CONFLICT" in src
+        assert "RevisionMismatchError" in src
+
+    def test_apply_prechecks_via_port_before_creating_run(self) -> None:
+        """预检必须在建 run 之前（失败不建 run）；节点取建议行真实值。"""
+        src = _code_of(reports.request_suggestion_application)
+        assert "precheck_apply(" in src
+        assert src.index("precheck_apply(") < src.index("runs.start(")
+        helper_src = _code_of(reports._raise_for_precheck_failure)
+        assert "SUCCESS_OUTCOMES" in helper_src
+        assert "data_view_export" in src and "plan_manage" in src
+        # 不得把 scope.library_id 当 business_node_id（:484/:509 回归）
+        assert "business_node_id=scope.library_id" not in src
+        assert "str(row['business_node_id'])" in src or 'str(row["business_node_id"])' in src
+        assert "in07_apply_enabled" in src
+
+
+class TestApplyRequestContract:
+    """`31:149`：请求 DTO 仅 target_plan_id / target_plan_revision / confirmed。"""
+
+    def test_fields_are_exact(self) -> None:
+        assert set(reports.ApplyRequest.model_fields) == {
+            "target_plan_id",
+            "target_plan_revision",
+            "confirmed",
+        }
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"command_id": "cmd-1"},
+            {"reason": "想应用"},
+            {"expected_plan_revision": 3},
+        ],
+    )
+    def test_extra_body_fields_rejected(self, extra: dict) -> None:
+        with pytest.raises(Exception):  # pydantic ValidationError → FastAPI 422 E0001
+            reports.ApplyRequest(
+                target_plan_id="pln_1", target_plan_revision=3, confirmed=True, **extra
+            )
+
+    @pytest.mark.parametrize(
+        "missing",
+        [
+            {"target_plan_id": "pln_1", "target_plan_revision": 3},
+            {"target_plan_revision": 3, "confirmed": True},
+            {"target_plan_id": "pln_1", "confirmed": True},
+        ],
+    )
+    def test_missing_fields_rejected(self, missing: dict) -> None:
+        with pytest.raises(Exception):
+            reports.ApplyRequest(**missing)
+
+    @pytest.mark.parametrize(
+        "raw",
+        [0, -1, "0", "-1", "0123", "1.5", "1e3", " 1x", True, 1.5, None],
+    )
+    def test_plan_revision_must_be_positive_decimal(self, raw) -> None:
+        with pytest.raises(Exception):
+            reports.ApplyRequest(
+                target_plan_id="pln_1", target_plan_revision=raw, confirmed=True
+            )
+
+    def test_plan_revision_accepts_int_and_decimal_string(self) -> None:
+        assert (
+            reports.ApplyRequest(
+                target_plan_id="pln_1", target_plan_revision="3", confirmed=True
+            ).target_plan_revision
+            == 3
+        )
+        assert (
+            reports.ApplyRequest(
+                target_plan_id="pln_1", target_plan_revision=3, confirmed=True
+            ).target_plan_revision
+            == 3
+        )
+        big = "9007199254740993"
+        assert (
+            reports.ApplyRequest(
+                target_plan_id="pln_1", target_plan_revision=big, confirmed=True
+            ).target_plan_revision
+            == int(big)
+        )
+
+    @pytest.mark.parametrize("raw", [None, "true", 1, 0])
+    def test_confirmed_must_be_strict_bool(self, raw) -> None:
+        """非布尔值（1/0/"true"）→ 模型层 422；``False`` 由路由 422 E0001 拒绝。"""
+        with pytest.raises(Exception):
+            reports.ApplyRequest(
+                target_plan_id="pln_1", target_plan_revision=3, confirmed=raw
+            )
+
+    def test_missing_or_false_confirmed_is_422_e0001(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """路由层：``confirmed is not True`` → ValidationError E0001 / 422。"""
+        from types import SimpleNamespace
+
+        from sparkrise.common.contracts.errors import ErrorCode, ValidationError
+
+        def _req():
+            actor = SimpleNamespace(
+                actor_id="acc_1",
+                scope=SimpleNamespace(
+                    tenant_id="t1", workspace_id="w1", library_id="lib1"
+                ),
+                capabilities=("data_view_export", "plan_manage"),
+            )
+            return SimpleNamespace(
+                state=SimpleNamespace(auth=SimpleNamespace(actor=actor)),
+                app=SimpleNamespace(state=SimpleNamespace(sr=None)),
+            )
+
+        # 绕过模型校验构造 confirmed=False（模拟旧客户端/绕过路径）
+        body = reports.ApplyRequest.model_construct(
+            target_plan_id="pln_1",
+            target_plan_revision=3,
+            confirmed=False,
+        )
+        with pytest.raises(ValidationError) as err:
+            import asyncio
+
+            asyncio.run(
+                reports.request_suggestion_application(
+                    "sug_1", body, _req(), SimpleNamespace(status_code=None),
+                    idempotency_key="cmd-1", if_match=None,
+                )
+            )
+        assert err.value.code == ErrorCode.INVALID_ARGUMENT
+        assert err.value.code.value == "E0001"
+        assert err.value.http_status == 422
+
+    def test_missing_idempotency_key_is_422(self) -> None:
+        from types import SimpleNamespace
+
+        from sparkrise.common.contracts.errors import ErrorCode, ValidationError
+
+        actor = SimpleNamespace(
+            actor_id="acc_1",
+            scope=SimpleNamespace(tenant_id="t1", workspace_id="w1", library_id="lib1"),
+            capabilities=("data_view_export", "plan_manage"),
+        )
+        request = SimpleNamespace(
+            state=SimpleNamespace(auth=SimpleNamespace(actor=actor)),
+            app=SimpleNamespace(state=SimpleNamespace(sr=None)),
+        )
+        body = reports.ApplyRequest(
+            target_plan_id="pln_1", target_plan_revision=3, confirmed=True
+        )
+        import asyncio
+
+        for key in (None, "", "   "):
+            with pytest.raises(ValidationError) as err:
+                asyncio.run(
+                    reports.request_suggestion_application(
+                        "sug_1", body, request, SimpleNamespace(status_code=None),
+                        idempotency_key=key, if_match=None,
+                    )
+                )
+            assert err.value.code == ErrorCode.INVALID_ARGUMENT
+            assert err.value.http_status == 422
 
 
 class TestEventWhitelist:

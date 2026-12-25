@@ -61,7 +61,7 @@ const PLAN = {
   brand_constraints: null,
   custom_fields: {},
   workflow_run_id: null,
-  revision: 1,
+  revision: '1',
   confirmed_at: null,
   created_at: '2026-12-01T00:00:00Z',
   updated_at: '2026-12-01T00:00:00Z',
@@ -77,7 +77,7 @@ const CONTENT = {
   current_script_revision_id: 'scr-2',
   confirmed_script_revision_id: 'scr-2',
   requires_reconfirmation: false,
-  revision: 3,
+  revision: '3',
   updated_at: '2026-12-10T00:00:00Z',
 } as ContentItemView
 
@@ -98,7 +98,7 @@ const ACCEPTED = {
   status: 'generating',
   cost_points: 12,
   points_reservation_id: 'resv_1',
-  revision: 1,
+  revision: '1',
   accepted: true,
   note: '已受理',
   owner_service: 'production',
@@ -120,7 +120,7 @@ const FAILED_TASK = {
   error_code: 'E3001',
   created_at: '2026-12-13T01:20:00',
   finished_at: '2026-12-13T01:21:00',
-  revision: 3,
+  revision: '3',
 }
 
 const FAILED_DETAIL = {
@@ -150,7 +150,7 @@ const TERMINAL_SNAPSHOT = {
   stage: null,
   progress: 100,
   last_event_seq: 2,
-  revision: 6,
+  revision: '6',
   error_code: 'E3001',
   terminal: true,
   created_at: null,

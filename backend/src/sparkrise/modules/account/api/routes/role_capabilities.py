@@ -57,6 +57,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.modules.account.api.routes.billing import current_scope
 from sparkrise.modules.account.infrastructure.persistence.role_capability_repository import (
     RoleCapabilityRepository,
@@ -90,7 +91,7 @@ class RoleMatrix(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    revision: int
+    revision: RevisionInt
     entries: list[MatrixEntry]
 
 
@@ -104,7 +105,7 @@ class MatrixUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     entries: list[MatrixEntry] = Field(min_length=1, max_length=32)
-    revision: int | None = Field(default=None, ge=0)
+    revision: RevisionInt | None = Field(default=None, ge=0)
 
 
 # ---------------------------------------------------------------------------

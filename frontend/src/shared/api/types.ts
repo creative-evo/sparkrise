@@ -22,6 +22,20 @@
  */
 
 // ---------------------------------------------------------------------------
+// 行修订号 / 序号（`31:8` §1、`31:27`、`26`）
+// ---------------------------------------------------------------------------
+
+/**
+ * `revision` / `*_revision` 的线格式：十进制字符串（`BIGINT UNSIGNED`）。
+ *
+ * `26` 各表修订号是 BIGINT（上限 2^64-1），`31:8` §1 禁止前端 `Number()`
+ * 丢精度：超过 2^53-1 的相邻修订号经 IEEE-754 会塌成同一个值，CAS 的
+ * `If-Match` / `expected_*_revision` 就无法区分。前端只原样透传字符串，
+ * 确需比较时用 `shared/api/revision.ts` 的 BigInt helper。
+ */
+export type Revision = string
+
+// ---------------------------------------------------------------------------
 // 统一错误信封（common/contracts/errors.py: ErrorEnvelope）
 // ---------------------------------------------------------------------------
 
@@ -144,14 +158,14 @@ export interface TenantSummary {
   tenant_id: string
   name: string
   status: string
-  revision: number
+  revision: Revision
 }
 
 export interface WorkspaceBrief {
   workspace_id: string
   name: string
   status: string
-  revision: number
+  revision: Revision
 }
 
 export interface AvailableContexts {
@@ -223,8 +237,8 @@ export interface BrandView {
   logo_rules: Record<string, unknown>
   auth_channels: string[]
   industry: string | null
-  revision: number
-  tree_revision: number | null
+  revision: Revision
+  tree_revision: Revision | null
   created_at: string
   updated_at: string
 }
@@ -247,7 +261,7 @@ export interface BrandUpsertRequest {
 
 /** `AS-03` 退役请求：`expected_tree_revision` 必带（`>=1`）。 */
 export interface BrandRetirementRequest {
-  expected_tree_revision: number
+  expected_tree_revision: Revision
   /** 有活跃引用时必须显式选「连带退役」，不能由服务端替用户决定。 */
   reference_disposition: 'block' | 'retire_references'
   command_id?: string | null
@@ -267,7 +281,7 @@ export interface LibraryView {
   library_name: string
   description: string | null
   status: string
-  revision: number
+  revision: Revision
   created_at: string
   updated_at: string
 }
@@ -275,7 +289,7 @@ export interface LibraryView {
 /** `AS-04` POST 的返回：同事务建出的根节点 + 树版本。 */
 export interface LibraryCreatedView extends LibraryView {
   root_node_id: string
-  tree_revision: number
+  tree_revision: Revision
 }
 
 /** `AS-04` POST：**不接收 `brand_id`**——库不是品牌的子级。 */
@@ -313,8 +327,8 @@ export interface BusinessNodeView {
   asset_count: number
   attributes: Record<string, unknown>
   sort_order: number
-  revision: number
-  tree_revision: number
+  revision: Revision
+  tree_revision: Revision
 }
 
 /** `AS-38` 业务上下文：路径 + 语义/授权/配置三个版本。**不是授权凭据**。 */
@@ -323,8 +337,8 @@ export interface BusinessContextView {
   node_id: string
   /** 闭包表祖先链，**含自身**，按距离升序。 */
   path_node_ids: string[]
-  tree_revision: number
-  authz_revision: number
+  tree_revision: Revision
+  authz_revision: Revision
   active_schema_id: string | null
   schema_definition_hash: string | null
   query_mode: 'path' | 'subtree'
@@ -344,7 +358,7 @@ export interface KnowledgeView {
   source_type: string
   content: string
   /** 服务端递增，**客户端不可写**。 */
-  source_revision: number
+  source_revision: Revision
   source_hash: string | null
   parse_status: string
   index_status: string
@@ -352,7 +366,7 @@ export interface KnowledgeView {
   license_evidence_object_id: string | null
   tags: string[]
   error_code: string | null
-  revision: number
+  revision: Revision
   created_at: string
   updated_at: string
 }
@@ -400,7 +414,7 @@ export interface AvatarView {
   status: string
   rights_status: string
   license_evidence_object_id: string | null
-  revision: number
+  revision: Revision
   created_at: string
   updated_at: string
 }
@@ -454,7 +468,7 @@ export interface ModelOptionsView {
   /** 交集内部的默认模型；没有任何可用模型时为 `null`。 */
   default_model_version_id: string | null
   /** 本作用域策略集合的修订号（并发标记，不是业务版本号）。 */
-  revision: number
+  revision: Revision
 }
 
 /** `AS-22` 准入策略。`default_stage` 是**阶段名**不是布尔。 */
@@ -467,7 +481,7 @@ export interface ModelAccessPolicyView {
   is_default: boolean
   default_stage: string | null
   budget_policy_ref: string | null
-  revision: number
+  revision: Revision
   created: boolean
 }
 
@@ -523,7 +537,7 @@ export interface AssetView {
   error_code: string | null
   current_version_id: string | null
   /** 行修订号，PATCH 的 `If-Match` 用它。 */
-  revision: number
+  revision: Revision
   created_at: string
   updated_at: string
 }
@@ -539,8 +553,8 @@ export interface AssetVersionView {
   mime: string
   operator: string
   note: string | null
-  source_revision: number
-  revision: number
+  source_revision: Revision
+  revision: Revision
   created_at: string
 }
 
@@ -592,9 +606,9 @@ export interface CategoryView {
   type_hint: string | null
   sort_order: number
   depth: number
-  path_revision: number
+  path_revision: Revision
   business_node_id: string
-  revision: number
+  revision: Revision
   created_at: string
   updated_at: string
 }
@@ -653,15 +667,24 @@ export interface UploadIntentRequest {
 
 /** `AS-08` 返回：pending 清单 + 短签名上传地址（10 分钟 TTL）。 */
 export interface UploadIntentView {
+  /** 66 §17.1：意图 ID（= upload_intent_id，新名） */
+  intent_id?: string
   upload_intent_id: string
   /** `upload_intent_id` 就是 pending manifest 的 `object_id`（库里没有单独意图表）。 */
   object_id: string
   object_key: string
   /** 含签名，**不可写日志/上报**（`37` §13.1）。 */
   upload_url: string
+  /** 66 §17.1：直传方法（固定 PUT） */
+  method?: string
   expires_at: string
   content_type: string
   max_bytes: number
+  /**
+   * `required_headers`（66 §17.1/§17.2）：PUT 时必须原样带回的请求头
+   * （如 OSS 签入的 Content-Type、`x-oss-forbid-overwrite`）；空对象表示无额外头。
+   */
+  required_headers?: Record<string, string>
 }
 
 /**
@@ -740,7 +763,7 @@ export interface PlanView {
   custom_fields: Record<string, unknown>
   workflow_run_id: string | null
   /** CAS 版本号：所有写操作都要 `If-Match: <revision>`。 */
-  revision: number
+  revision: Revision
   confirmed_at: string | null
   created_at: string
   updated_at: string
@@ -795,7 +818,7 @@ export interface ContentItemView {
   /** 用户最后一次确认的版本；与 current 不同即「需重新确认」。 */
   confirmed_script_revision_id: string | null
   requires_reconfirmation: boolean
-  revision: number
+  revision: Revision
   updated_at: string
 }
 
@@ -878,7 +901,7 @@ export interface ScriptRevisionView {
   status: string
   confirmed_by: string | null
   confirmed_at: string | null
-  revision: number
+  revision: Revision
   created_at: string
   updated_at: string
 }
@@ -920,15 +943,9 @@ export interface ReversionAccepted {
   note: string
 }
 
-/** `PL-02` / `PL-08`：202 受理（**只表示受理，不代表完成**）。 */
-export interface RunAccepted {
-  plan_id: string
-  run_id: string
-  run_type: string
-  status: string
-  accepted: boolean
-  note: string
-}
+// `PL-02` / `PL-08` 的计划受理结构体实际在 `features/plan-calendar/api.ts: PlanRunAccepted`
+// （含 `owner_service` / `status_url` / `events_url`）。`RunAccepted` 这个名字按 31 §4
+// 统一给发布域（`distribution`）的 run 受理回执，定义见下方 distribution 段。
 
 // ---------------------------------------------------------------------------
 // run 观测（`03` §3 / §11）——FE-04B
@@ -961,7 +978,7 @@ export interface RunSnapshot {
   progress: number
   /** 续流游标：`events` 从 `seq > last_event_seq` 继续才不重复。 */
   last_event_seq: string | number
-  revision: number
+  revision: Revision
   error_code: string | null
   /** 终态后服务端发完最后一帧即关流。 */
   terminal: boolean
@@ -1002,7 +1019,7 @@ export interface GenerationTaskDetail {
   model_version_id: string | null
   script_snapshot: Record<string, unknown>
   source_snapshot: Record<string, unknown>
-  revision: number
+  revision: Revision
   created_at: string
   finished_at: string | null
 }
@@ -1089,7 +1106,7 @@ export interface GenerationTaskAccepted {
   status: string
   cost_points: number
   points_reservation_id: string | null
-  revision: number
+  revision: Revision
   accepted: boolean
   note: string
   owner_service: string
@@ -1112,7 +1129,7 @@ export interface GenerationTaskSummary {
   error_code: string | null
   created_at: string
   finished_at: string | null
-  revision: number
+  revision: Revision
 }
 
 /** PR-02 游标分页：`next_cursor === null` 即到底。 */
@@ -1179,7 +1196,7 @@ export interface ArtifactView {
   producer_attempt_id: string | null
   edit_version_ref: string | null
   object_id: string | null
-  revision: number
+  revision: Revision
   created_at: string
   updated_at: string
 }
@@ -1220,7 +1237,7 @@ export interface PointsAccountView {
   total_points: number
   reserved_points: number
   available_points: number
-  revision: number
+  revision: Revision
 }
 
 // ---------------------------------------------------------------------------
@@ -1255,7 +1272,7 @@ export interface EditVersionView {
   artifact_id: string | null
   has_output: boolean
   /** CAS 修订号：PATCH/确认都要用它做 `If-Match`。 */
-  revision: number
+  revision: Revision
   created_at: string
   updated_at: string
 }
@@ -1292,7 +1309,7 @@ export interface EditConfirmationRequest {
 /** `PR-07` 镜头重生成：`parent_edit_revision` 必须是**用户当前看到的那一版**。 */
 export interface ShotRegenerationRequest {
   shot_id: string
-  parent_edit_revision: number
+  parent_edit_revision: Revision
   regen_prompt?: string | null
   model_version_id?: string | null
   pricing_policy_id?: string | null
@@ -1303,7 +1320,7 @@ export interface ShotRegenerationRequest {
 /** `PR-08` 音频重生成：`expected_revision` 是 worker 应用前的闸门。 */
 export interface AudioRegenerationRequest {
   kind: 'voice' | 'bgm'
-  expected_revision: number
+  expected_revision: Revision
   voice?: string | null
   bgm?: string | null
   pricing_policy_id?: string | null
@@ -1325,18 +1342,25 @@ export interface EditRunAccepted {
 }
 
 // ---------------------------------------------------------------------------
-// distribution 模块：平台账号 / 发布任务 / 查单 / 转导出 / 候选文案（FE-06A）
+// distribution 模块：平台账号 / 发布任务 / 查单 / 转导出 / 候选文案（FE-06A，63 P-W1 更新）
 //
-// 字段来源不是猜，而是后端模型（2026-12-11 实读）：
+// 字段来源不是猜，而是后端模型（P-W1 工作树实读）：
 // - `distribution/api/routes/platforms.py`：PlatformAccountView / BindRequest /
 //   BindView / RevokeRequest / RevokeView / SyncPolicyRequest
-// - `distribution/api/routes/publishing.py`：PublishTarget / PublishBatchRequest /
-//   PublishTaskView / PublishBatchResponse / PublishTaskListResponse /
-//   ReconciliationRequest|View / ManualExportRequest|View / CaptionRequest|View
+// - `distribution/api/routes/publishing.py`：PublishCaption / PublishTargetV2 /
+//   PublishBatchRequest / RunAcceptedSet（RunAcceptedTask + RunAccepted）/
+//   PublishTaskView（含派生展示字段）/ PublishTaskListResponse /
+//   ReconciliationRequest|View / ManualExportRequest|View（含 ManualExportSession）/
+//   CaptionRequest|View
+// - `application/publish_rules.py`：`compute_batch_input_hash` 的规范（前端
+//   `features/publish/rules.ts: computeBatchInputHash` 逐字对齐）
 //
-// 两处与 `03` 文字不同，按实现为准：
+// 与 `03` 文字不同，按实现为准：
 // 1. `GET /platform-accounts` 返回 `{items}`（**裸列表**，不是 Page、无 cursor）；
-// 2. `POST /publish-tasks` 返回一批 `tasks`，每个平台**一条**独立子任务。
+// 2. `POST /publish-tasks` 返回 `RunAcceptedSet{batch_id, tasks:[{target_key,
+//    platform_account_id, artifact_ref, run: RunAccepted}]}`（每目标独立 run，
+//    按 `target_key` 关联；旧 `PublishBatchResponse` 已从后端移除）；
+// 3. `GET /publish-tasks`（DS-04）只需 `publish` 能力（D2）。
 // ---------------------------------------------------------------------------
 
 /** DS-01 平台账号视图。**没有 secret_ref / key_id / ciphertext**（后端列白名单）。 */
@@ -1358,7 +1382,7 @@ export interface PlatformAccountView {
   scopes: string[]
   credential_version: number
   /** CAS 修订号：撤权 / 改策略都要回传 `If-Match` */
-  revision: number
+  revision: Revision
   created_at: string
 }
 
@@ -1416,11 +1440,18 @@ export interface SyncPolicyRequest {
   timezone: string
 }
 
-/** DS-03 单平台发布目标：账号 + 冻结的产物版本 + 文案 + 排期。 */
+/**
+ * DS-03 单平台发布目标（**旧平铺形状**）。
+ *
+ * 仅为兼容旧引用保留：新写端统一用 31 形状的 {@link PublishTargetV2}
+ * （`artifact_ref = artifact_id:revision` + `caption{title,description,tags}` +
+ * `approval_input_hash`）。后端仍能读旧平铺请求，但 DS-03 响应已统一为
+ * `RunAcceptedSet`（不再返回旧 `PublishBatchResponse`）。
+ */
 export interface PublishTarget {
   platform_account_id: string
   artifact_id: string
-  artifact_revision: number
+  artifact_revision: Revision
   title?: string | null
   description?: string | null
   tags?: string[]
@@ -1432,21 +1463,115 @@ export interface PublishTarget {
   approved_hash: string
 }
 
-/** DS-03 一次外发意图（`confirmed` 必须 true，后端否则 422）。 */
-export interface PublishBatchRequest {
-  content_id: string
-  batch_id: string
-  batch_input_hash: string
-  confirmed: boolean
-  targets: PublishTarget[]
-  command_id?: string | null
+/** 31 形状目标文案（`caption{title?,description?,tags?}`）。 */
+export interface PublishCaption {
+  title?: string | null
+  description?: string | null
+  tags?: string[]
 }
+
+/** DS-03 单目标（31 形状，新写端唯一形状；后端 `PublishTargetV2`）。 */
+export interface PublishTargetV2 {
+  /** 稳定目标键（缺省 `{command_id}:{index}`；前端用 `pa_id` 保证跨重试稳定） */
+  target_key?: string | null
+  platform_account_id: string
+  /** `artifact_id:revision`（版本必须是 >= 1 的十进制整数） */
+  artifact_ref: string
+  caption: PublishCaption
+  cover_ref?: string | null
+  ratio?: string | null
+  /** UTC ISO 排期时间；空表示立即发布 */
+  schedule_time?: string | null
+  /** IANA 时区（缺省 Asia/Shanghai） */
+  schedule_tz?: string
+  /** 批准时的输入指纹（1..64 字符）；改动任一批准字段都会变 */
+  approval_input_hash: string
+}
+
+/** DS-03 一次外发意图（`targets` 1..20；`confirmed` 必须 true，后端否则 422）。 */
+export interface PublishBatchRequest {
+  targets: PublishTargetV2[]
+  /**
+   * 对**排序后的完整目标集合**复算的 SHA-256（64 hex，与后端
+   * `compute_batch_input_hash` 同规范）。给了就必须与后端复算一致，否则 422
+   * 「批准摘要不一致」。
+   */
+  batch_input_hash?: string | null
+  confirmed: boolean
+  command_id?: string | null
+  batch_id?: string | null
+  content_id?: string | null
+}
+
+/** 单目标已受理 run（31 §4 精确结构；只代表受理，不代表已发布）。 */
+export interface RunAccepted {
+  owner_service: string
+  run_id: string
+  command_id: string
+  status_url: string
+  events_url: string
+  status: string
+  revision: Revision
+}
+
+/** `RunAcceptedSet.tasks` 单项：按 `target_key` 关联回账号行（不得按顺序猜）。 */
+export interface RunAcceptedTask {
+  target_key: string
+  platform_account_id: string
+  artifact_ref: string
+  run: RunAccepted
+}
+
+/**
+ * DS-03 响应：整批受理回执 = 逐目标 `RunAccepted`（202；整批全幂等重放 200）。
+ *
+ * **不是**整批成功 run：每个目标独立命令、独立 run、独立重试。
+ */
+export interface RunAcceptedSet {
+  batch_id: string
+  tasks: RunAcceptedTask[]
+}
+
+/** 外发结果（按证据派生；`failed` = 明确未创建，`unknown` = 结果待核实）。 */
+export type PublishOutboundState =
+  | 'not_called'
+  | 'submitted'
+  | 'rejected'
+  | 'unknown'
+  | 'failed'
+
+/** 平台侧公开状态（没有收据/审核证据前一律 `unverified`；旧 `published` 不追溯公开）。 */
+export type PublishPlatformState = 'unverified' | 'under_review' | 'rejected' | 'public'
+
+/** 流程阶段（`progress_stage`）。 */
+export type PublishProgressStage =
+  | 'pending_approval'
+  | 'accepted'
+  | 'scheduled'
+  | 'uploading'
+  | 'submitting'
+  | 'finished'
+  | 'stopped'
+  | 'cancelled'
+
+/** 下一步动作（`next_action`）。 */
+export type PublishNextAction =
+  | 'wait'
+  | 'reconcile'
+  | 'retry_single_or_export'
+  | 'check_receipt'
+  | 'download_or_verify'
+  | 'none'
 
 /**
  * DS-04 单平台子任务。
  *
  * `outcome_state` 是**平台侧真实结果**：unknown/confirmed/failed/rejected。
  * 初始值就是 `unknown`——入队不等于发出去了。
+ *
+ * 展示层按**证据派生**（后端 `publish_rules.derive_publish_view` 可选返回）：
+ * `confirmed` 只代表平台已接收，公开状态未核验；`unknown` 禁止重发；
+ * 旧 `status=published` 不追溯认定公开。旧行/旧响应这些字段可缺省，前端回退旧规则。
  */
 export interface PublishTaskView {
   publish_id: string
@@ -1464,35 +1589,37 @@ export interface PublishTaskView {
   /** 平台结果（unknown/confirmed/failed/rejected） */
   outcome_state: string
   artifact_id: string
-  artifact_revision: number
-  revision: number | null
+  artifact_revision: Revision
+  revision: Revision | null
   published_url: string | null
   /** 平台适配器/执行器给出的真实错误码（可能是类名，如 `PortNotConfiguredError`）。 */
   error_code: string | null
   /** 本平台独立 run 的观测句柄（`GET /api/v1/distribution/runs/{id}`）。 */
   workflow_run_id: string
   created_at: string | null
+  /** ---- 按证据派生的可选展示字段（旧行/旧响应缺省） ---- */
+  target_key?: string | null
+  progress_stage?: PublishProgressStage | null
+  outbound_state?: PublishOutboundState | null
+  platform_state?: PublishPlatformState | null
+  next_action?: PublishNextAction | null
+  /** 仅 `failed`/`rejected` 且任务 stopped 时为 true；`unknown` 恒 false。 */
+  resend_allowed?: boolean
 }
 
-/** DS-03 响应：每平台一条 tasks。 */
-export interface PublishBatchResponse {
-  batch_id: string
-  batch_input_hash: string
-  tasks: PublishTaskView[]
-  accepted: boolean
-  note: string
+/** DS-04 `summary`：聚合部分成功与是否允许整批重发（整批重发永不允许）。 */
+export interface PublishTaskSummary {
+  total: number
+  by_status: Record<string, number>
+  by_outcome: Record<string, number>
+  partial_success: boolean
+  resend_allowed: boolean
 }
 
 /** DS-04 列表：`summary` 含聚合的部分成功与是否允许整批重发。 */
 export interface PublishTaskListResponse {
   items: PublishTaskView[]
-  summary: {
-    total: number
-    by_status: Record<string, number>
-    by_outcome: Record<string, number>
-    partial_success: boolean
-    resend_allowed: boolean
-  }
+  summary: PublishTaskSummary
   next_cursor: string | null
 }
 
@@ -1502,33 +1629,58 @@ export interface ReconciliationRequest {
   reason_code: string
 }
 
-/** DS-05 响应（202，status 恒为 reconciling）。 */
+/** DS-05 响应（202，status 恒为 reconciling；next_action=reconcile 只查不重发）。 */
 export interface ReconciliationView {
   publish_id: string
   status: string
   accepted: boolean
   note: string
+  next_action?: string | null
 }
 
-/** DS-06 转手动导出（导出成功 ≠ 平台已发布）。 */
+/** 导出格式（后端 `Literal["mp4","zip","pdf"]`）。 */
+export type ManualExportFormat = 'mp4' | 'zip' | 'pdf'
+
+/**
+ * DS-06 转手动导出（导出成功 ≠ 平台已发布）。
+ *
+ * 兼容旧形状 `{artifact_revision, format}` 与 31 形状
+ * `{source_revision, formats}`；`source_revision`/`formats` 是后端的别名。
+ */
 export interface ManualExportRequest {
-  artifact_revision: number
-  format: 'mp4' | 'zip' | 'pdf'
+  artifact_revision?: Revision | null
+  format?: ManualExportFormat
+  source_revision?: Revision | null
+  formats?: ManualExportFormat[]
 }
 
-/** DS-06 响应（202）。 */
+/**
+ * DS-06 手机会话（默认 15 分钟）。
+ *
+ * `token` **只在本次响应返回一次**：前端只在内存持有、不渲染、不落
+ * localStorage、不进日志；到期后只能重新获取。
+ */
+export interface ManualExportSession {
+  token: string
+  expires_at: string
+  ttl_seconds: number
+}
+
+/** DS-06 响应（202）：登记导出 + 可选短期只读手机会话。 */
 export interface ManualExportView {
   publish_id: string
   mode: string
   status: string
   accepted: boolean
   note: string
+  format?: string | null
+  session?: ManualExportSession | null
 }
 
 /** DS-08 候选文案请求（只读候选，不外发）。 */
 export interface CaptionRequest {
   artifact_id: string
-  artifact_revision: number
+  artifact_revision: Revision
   platforms: string[]
   style: string
   model_version_id: string
@@ -1575,6 +1727,7 @@ export const REPORT_TYPE = {
   TREND_FORECAST: 'trend_forecast',
   ATTRIBUTION: 'attribution',
   CUSTOM: 'custom',
+  INDUSTRY_BENCHMARK: 'industry_benchmark',
 } as const
 
 export type ReportType = (typeof REPORT_TYPE)[keyof typeof REPORT_TYPE]
@@ -1588,6 +1741,7 @@ export const REPORT_TYPE_LABEL: Readonly<Record<ReportType, string>> = {
   trend_forecast: '趋势预测',
   attribution: '归因分析',
   custom: '自定义',
+  industry_benchmark: '行业对标',
 }
 
 /** 重导模式：只有 `correction` 表示「同 hash 也允许再导」。 */
@@ -1617,7 +1771,7 @@ export interface MetricImportRequest {
 export interface MetricImportView {
   import_id: string
   status: string
-  revision: number
+  revision: Revision
   deduplicated: boolean
   note: string
 }
@@ -1653,7 +1807,7 @@ export interface MetricSyncRequest {
 export interface MetricSyncView {
   sync_id: string
   status: string
-  revision: number
+  revision: Revision
 }
 
 /**
@@ -1686,18 +1840,58 @@ export interface MetricObservationList {
   caliber_version: string | null
 }
 
-/** IN-05 请求体。 */
+/**
+ * IN-05 请求体（`31:148`；R1 增量兼容）。
+ *
+ * - 旧 5 个报告类型：仍用 `target_id` / `date_from` / `date_to`（必填，由后端校验）；
+ * - `industry_benchmark`：改用 `target_ids` / `window_start` / `window_end` / `quote` /
+ *   `cohort_ref` / `timezone`，**不得**同时带旧字段（混传后端 422）。
+ *
+ * 所以这里旧字段也标成可选：同一接口承载两种字段集，互斥约束由后端校验兜底。
+ */
 export interface InsightReportRequest {
   report_type: ReportType
-  target_id: string
+  /** 旧 5 类型必填；`industry_benchmark` 下不得出现。 */
+  target_id?: string
   content_id?: string | null
-  date_from: string
-  date_to: string
+  /** 旧 5 类型必填；`industry_benchmark` 下不得出现。 */
+  date_from?: string
+  /** 旧 5 类型必填；`industry_benchmark` 下不得出现。 */
+  date_to?: string
   caliber_version?: string | null
   model_version_id?: string | null
   prompt_version_id?: string | null
   template_id?: string | null
   command_id?: string | null
+  /** `industry_benchmark`：对标作品 ID 列表（1..20，只认本租户窗口内自有观测）。 */
+  target_ids?: string[]
+  /** `industry_benchmark`：统计窗口（YYYY-MM-DD）。 */
+  window_start?: string
+  window_end?: string
+  /** `industry_benchmark`：0 点报价（`marketQuote()` 产物，不编造点数）。 */
+  quote?: MarketQuote
+  /** `industry_benchmark`：本域 `kind=benchmark_cohort` 已完成查询的 `query_id`（`mkt_...`）。 */
+  cohort_ref?: string
+  /** `industry_benchmark`：时区，默认 `Asia/Shanghai`（仅 `Asia/Shanghai` / `UTC`）。 */
+  timezone?: string
+  /**
+   * 发布后观察时长（R5：展示型参数）。允许 `all` 或
+   * `le3d | 4-7d | 8-14d | 15-30d | gt30d`；只影响按发布时间推导的年龄分档标签/限制，
+   * **不改变取数窗口**（样本为快照数据，不按发布后 N 小时取数）。
+   */
+  observation_age?: string
+}
+
+/** 行业对标样本摘要（`31:266` ReportView.sample_summary）。 */
+export interface BenchmarkSampleSummary {
+  n_works: number
+  n_authors: number
+  n_works_raw?: number
+  window: { start: string; end: string; timezone: string }
+  source_label: string
+  sample_bias: boolean
+  algorithm_version: string
+  limitations: string[]
 }
 
 /** IN-05 响应（202）：`evidence_status=insufficient` 时结论留空。 */
@@ -1726,16 +1920,22 @@ export interface InsightReportView {
   model_version_id: string | null
   prompt_version_id: string | null
   result_schema_version: string
-  revision: number
+  revision: Revision
   created_at: string
+  /** 仅 `industry_benchmark`：对标样本查询引用；旧类型缺省。 */
+  cohort_ref?: string | null
+  /** 仅 `industry_benchmark`：证据引用列表；旧类型缺省。 */
+  evidence_refs?: MarketEvidenceRef[]
+  /** 仅 `industry_benchmark`：样本摘要（有效作品/作者数、时窗、来源、偏样本、限制）。 */
+  sample_summary?: BenchmarkSampleSummary | null
 }
 
-/** IN-07 采纳建议（跨域命令：改的是 plan）。 */
+/** IN-07 采纳建议（跨域命令：改的是 plan；对齐 `31:149` 与 C6 的 `ApplyRequest`）。 */
 export interface SuggestionApplyRequest {
   target_plan_id: string
-  expected_plan_revision: number
-  command_id?: string | null
-  reason?: string | null
+  /** 目标计划行修订号：正十进制字符串（`31:27`），不 `Number()`。 */
+  target_plan_revision: Revision
+  confirmed: boolean
 }
 
 /** IN-07 响应（202）：`accepted=true` 但 `applied=false`——plan 确认后才算应用。 */
@@ -1763,8 +1963,11 @@ export interface SuggestionApplyView {
 //   全量字段只在 `ViralVersionView` 里。
 // ---------------------------------------------------------------------------
 
-/** `ImportItemRequest.import_type`。`object` 需要服务端已存在的对象 ID。 */
-export type ViralImportType = 'url' | 'text' | 'object'
+/**
+ * `ImportItemRequest.import_type`（`31:155`）。
+ * `file` 需要已上传对象的 `source_object_id`（后端内部映射为 `object` 语义）。
+ */
+export type ViralImportType = 'url' | 'file' | 'text'
 
 /** `VR-01` / `VR-02`：爆款素材 + 结构拆解结果。 */
 export interface ViralItemView {
@@ -1784,13 +1987,13 @@ export interface ViralItemView {
   compliance_confirmed: boolean
   infringement_risk: boolean
   rights_declared: boolean
-  source_revision: number
+  source_revision: Revision
   source_hash: string | null
   current_version_id: string | null
   error_code: string | null
   deleted_at: string | null
   created_at: string
-  revision: number
+  revision: Revision
 }
 
 /** `VR-06`：素材历史（游标 `after_seq` 是不透明串，原样回传）。 */
@@ -1833,19 +2036,43 @@ export interface ViralVersionView {
   /** 「这一版用什么输入生成的」不可变证据（含 rewrite_output 摘要）。 */
   source_snapshot: Record<string, unknown>
   created_at: string
-  revision: number
+  revision: Revision
 }
 
-/** `VR-01` 请求。`rights_declaration` **必填**（后端空字典直接 400）。 */
+/**
+ * `VR-01` 请求（`31:155`，后端 `extra="forbid"`）。
+ *
+ * `rights_declaration` / `model_version_id` / `quote` **必填**：
+ * 缺权利声明 → 400；缺后两者 → 422。来源字段按 `import_type` 必填
+ * （`url`→`source_url`、`file`→`source_object_id`、`text`→`source_text`）。
+ */
 export interface ImportViralItemRequest {
   import_type: ViralImportType
   business_node_id: string
   rights_declaration: Record<string, unknown>
+  model_version_id: string
+  quote: Record<string, unknown>
   source_url?: string | null
   source_key?: string | null
   source_text?: string | null
   source_object_id?: string | null
   compliance_confirmed?: boolean
+}
+
+/**
+ * `VR-01` 202 受理回执：**严格 `RunAccepted`，没有 `viral_id`**（`31` §4/§27）。
+ *
+ * 资源 ID 要等分析 run 推进后经 run 观测（`status_url` 的 `aggregate_id`）
+ * 或 `VR-02`/`VR-06` 取得；前端不得因为首响应没有 `viral_id` 就当失败。
+ */
+export interface ViralRunAccepted {
+  owner_service: string
+  run_id: string
+  command_id: string
+  status_url: string
+  events_url: string
+  status: string
+  revision: Revision
 }
 
 /** `VR-03` 请求。`input_hash` 是客户端对本次改写输入的摘要（审计/幂等）。 */
@@ -1957,7 +2184,7 @@ export interface ConversationView {
   library_id: string
   business_node_id: string
   created_at: string
-  revision: number
+  revision: Revision
 }
 
 /** `CH-01` GET：本人会话列表。`next_cursor` 是**不透明串**，只能原样回传。 */
@@ -1977,8 +2204,8 @@ export interface ConversationMessageView {
   message_id: string
   turn_id: string
   seq: string | number
-  message_revision?: string | number
-  revision?: string | number
+  message_revision?: Revision
+  revision?: Revision
   role: string
   status: string
   content_text: string
@@ -2002,7 +2229,7 @@ export interface ConversationTurnView {
   status: string
   failure_code: string | null
   created_at: string
-  revision: number
+  revision: Revision
 }
 
 /**
@@ -2068,4 +2295,313 @@ export interface RegistrationResult {
   library_id: string | null
   requires_login: boolean
   notes: string[]
+}
+
+// ---------------------------------------------------------------------------
+// 市场数据（CHG-013，IN-09 / IN-10 / IN-11；`31` §4 Market DTO）
+//
+// 字段来源是后端 `modules/insight/contracts/market/{queries,content,metrics,creator}.py`
+// （全部 `extra="forbid"`），**仅白名单字段**：不含 raw JSON / 供应商内部序号 /
+// 游标原值 / 鉴权串 / 评论 / 画像 / Key。`MarketQueryAccepted` 是资源型受理回执，
+// 没有 `run_id` / `events_url`——进度只走 IN-10 轮询。
+// 枚举常量与后端 `Literal[...]` 逐字对齐；`revision` 沿用 `Revision`（十进制字符串），
+// `estimated_cost.min_credits/max_credits` 与 `cost.*_credits` 是十进制字符串。
+// ---------------------------------------------------------------------------
+
+/** 查询状态（后端 `QueryStatus`；`awaiting_confirmation` 是暂停等确认，不是终态）。 */
+export const QUERY_STATUS = {
+  ACCEPTED: 'accepted',
+  RUNNING: 'running',
+  SUCCEEDED: 'succeeded',
+  PARTIAL: 'partial',
+  FAILED: 'failed',
+  UNKNOWN: 'unknown',
+  AWAITING_CONFIRMATION: 'awaiting_confirmation',
+  EXPIRED: 'expired',
+} as const
+
+export type QueryStatus = (typeof QUERY_STATUS)[keyof typeof QUERY_STATUS]
+
+export const QUERY_STATUS_VALUES: readonly QueryStatus[] = Object.values(QUERY_STATUS)
+
+/** 安全警告码：仅注册枚举，不透传供应商 msg 原文。 */
+export const WARNING_CODE = {
+  PROVIDER_UNKNOWN: 'MARKET_PROVIDER_UNKNOWN',
+  SESSION_CONFIRMATION_REQUIRED: 'MARKET_SESSION_CONFIRMATION_REQUIRED',
+  EVIDENCE_EXPIRED: 'MARKET_EVIDENCE_EXPIRED',
+  BUDGET_FROZEN: 'MARKET_BUDGET_FROZEN',
+  SAMPLE_BIAS: 'MARKET_SAMPLE_BIAS',
+} as const
+
+export type WarningCode = (typeof WARNING_CODE)[keyof typeof WARNING_CODE]
+
+export const WARNING_CODE_VALUES: readonly WarningCode[] = Object.values(WARNING_CODE)
+
+/** 用途白名单（`monitor` 属 W6，不纳入首期）。 */
+export const MARKET_PURPOSE = {
+  DISCOVERY: 'discovery',
+  BENCHMARK: 'benchmark',
+  ASSISTANT: 'assistant',
+} as const
+
+export type MarketPurpose = (typeof MARKET_PURPOSE)[keyof typeof MARKET_PURPOSE]
+
+export const MARKET_PURPOSE_VALUES: readonly MarketPurpose[] = Object.values(MARKET_PURPOSE)
+
+/** 查询种类（判别联合；`content_search` 按关键词/类目，`content_detail` 按作品 ID）。 */
+export const MARKET_QUERY_KIND = {
+  CONTENT_SEARCH: 'content_search',
+  CONTENT_DETAIL: 'content_detail',
+  BENCHMARK_COHORT: 'benchmark_cohort',
+} as const
+
+export type MarketQueryKind = (typeof MARKET_QUERY_KIND)[keyof typeof MARKET_QUERY_KIND]
+
+export const MARKET_QUERY_KIND_VALUES: readonly MarketQueryKind[] = Object.values(MARKET_QUERY_KIND)
+
+/** 供应商响应分类（`MarketEvidenceRef.status_class`）；E50000 未命中白名单落 `provider_unknown_error`。 */
+export const PROVIDER_STATUS_CLASS = {
+  NO_RESULT_CONFIRMED: 'no_result_confirmed',
+  PARAM_ERROR: 'param_error',
+  PERMISSION: 'permission',
+  TIMEOUT: 'timeout',
+  RATE_LIMIT: 'rate_limit',
+  CREDITS_EXHAUSTED: 'credits_exhausted',
+  MALFORMED: 'malformed',
+  PROVIDER_UNKNOWN_ERROR: 'provider_unknown_error',
+} as const
+
+export type ProviderStatusClass = (typeof PROVIDER_STATUS_CLASS)[keyof typeof PROVIDER_STATUS_CLASS]
+
+export const PROVIDER_STATUS_CLASS_VALUES: readonly ProviderStatusClass[] = Object.values(
+  PROVIDER_STATUS_CLASS,
+)
+
+/** 成本状态（供应商积分只记平台侧，不折客户点数）。 */
+export const COST_STATUS = {
+  ESTIMATED: 'estimated',
+  SETTLED: 'settled',
+  UNKNOWN: 'unknown',
+  FROZEN: 'frozen',
+} as const
+
+export type CostStatus = (typeof COST_STATUS)[keyof typeof COST_STATUS]
+
+export const COST_STATUS_VALUES: readonly CostStatus[] = Object.values(COST_STATUS)
+
+/** 指标键（首期仅这五个；未提供=null 不等于 0；播放/阅读/曝光不合并）。 */
+export const MARKET_METRIC_KEYS = ['views', 'likes', 'comments', 'favorites', 'shares'] as const
+
+export type MarketMetricKey = (typeof MARKET_METRIC_KEYS)[number]
+
+/** 排序白名单（后端 `Literal["digg_count","comment_count","share_count"]`）。 */
+export const MARKET_SORT_KEYS = ['digg_count', 'comment_count', 'share_count'] as const
+
+export type MarketSortKey = (typeof MARKET_SORT_KEYS)[number]
+
+/** 平台稳定编码（市场首期仅抖音；后端 `Literal["douyin"]`）。 */
+export type MarketPlatform = 'douyin'
+
+/** `IN-09` 预计消耗：积分是十进制字符串，`bill_to: 'platform'` 表示不向客户扣点。 */
+export interface MarketEstimatedCost {
+  min_credits: string
+  max_credits: string
+  unit: 'provider_credits'
+  bill_to: 'platform'
+}
+
+/** `IN-09` 202 受理回执（资源型；**无** `run_id` / `events_url`）。 */
+export interface MarketQueryAccepted {
+  owner_service: string
+  query_id: string
+  status: QueryStatus
+  status_url: string
+  estimated_cost?: MarketEstimatedCost | null
+  expires_at?: string | null
+}
+
+/**
+ * AC-12 报价形状（本域试点 0 点）。
+ *
+ * 后端只校验 `cost_points` 为 0；`max_credits` 用于硬预算预占上限（可缺省）。
+ * 前端不得自造点数——这里只透传服务端下发的 0 点报价。
+ */
+export interface MarketQuote {
+  cost_points: 0 | '0'
+  action?: string
+  quote_id?: string
+  max_credits?: string
+}
+
+/** 时间窗（`YYYY-MM-DD`；缺省=近 7 天 T+1）。 */
+export interface MarketWindow {
+  start: string
+  end: string
+  timezone?: string
+}
+
+/** 视频时长分档（后端 `DurationBand` 同源；`durations` 筛选取值）。 */
+export type MarketDurationBand = '0-15' | '15-30' | '30-60' | '60-'
+
+/**
+ * `IN-09` 有界筛选条件（后端 `MarketContentSearchFilters`，`extra="forbid"`）。
+ *
+ * - `follower_count` / `digg`：`min-max` 十进制字符串（各 ≤9 位，min<=max）；
+ * - `durations`：只接受 4 档时长编码；
+ * - 不含 `publish_time`（时间窗就是顶层 `window`）。
+ */
+export interface MarketContentSearchFilters {
+  follower_count?: string
+  digg?: string
+  durations?: MarketDurationBand
+}
+
+/** `IN-09` 请求体（`31:152`；后端 `MarketQueryRequest`，`extra="forbid"`）。 */
+export interface MarketQueryRequest {
+  platform: MarketPlatform | string
+  purpose: MarketPurpose
+  kind: MarketQueryKind
+  keyword?: string | null
+  category_id?: string | null
+  content_type?: 'video' | null
+  window?: MarketWindow | null
+  sort?: MarketSortKey | null
+  filters?: MarketContentSearchFilters
+  content_id?: string | null
+  follower_band?: string | null
+  cursor_ref?: string | null
+  session_acknowledge?: boolean
+  quote: MarketQuote
+  confirmed: boolean
+}
+
+/** 单项指标：`value` 是可展示的安全字符串或 null（null=未提供，显示「—」）。 */
+export interface MarketMetricItem {
+  value: string | null
+  unit: string
+  definition: string
+  window: string
+  mode: 'snapshot' | 'increment'
+  estimated: boolean
+  caliber_version: string
+}
+
+/** `MarketMetrics`：五项均可空；区间/指数不得参与算术或环比。 */
+export interface MarketMetrics {
+  views?: MarketMetricItem | null
+  likes?: MarketMetricItem | null
+  comments?: MarketMetricItem | null
+  favorites?: MarketMetricItem | null
+  shares?: MarketMetricItem | null
+}
+
+/** 创作者公开最小摘要（无抖音号/画像）。 */
+export interface MarketCreator {
+  creator_id?: string | null
+  display_name?: string | null
+  follower_count?: number | null
+}
+
+/** 一条标准化的市场作品（不含封面/播放地址，媒体只走获准代理）。 */
+export interface MarketContent {
+  platform: string
+  provider: string
+  provider_version: string
+  content_id: string
+  content_type: 'video'
+  title?: string | null
+  description?: string | null
+  source_url?: string | null
+  creator?: MarketCreator | null
+  published_at?: string | null
+  observed_at?: string | null
+  metrics?: MarketMetrics | null
+  limitations: string[]
+}
+
+/** 证据里的 session 摘要（无原始 session_id/鉴权串）。 */
+export interface MarketEvidenceCallSession {
+  status: string
+  call_count?: number | null
+  remind_at?: number | null
+  notify: boolean
+  reminder_text?: string | null
+}
+
+/** 供应商 session 提醒摘要；`call_count=null` → 计数未知，不写 0。 */
+export interface MarketSessionSummary extends MarketEvidenceCallSession {
+  count_known: boolean
+}
+
+/** 查询成本摘要（十进制字符串；`cost_status` ∈ estimated/settled/unknown/frozen）。 */
+export interface MarketCostSummary {
+  estimated_credits?: string | null
+  settled_credits?: string | null
+  cost_status: CostStatus
+}
+
+/** 安全警告（只认注册枚举；`message` 不直接透传供应商原文）。 */
+export interface MarketQueryWarning {
+  code: WarningCode
+  message: string
+}
+
+/** 证据引用（`31` §4；无原始回执/msg 原文/session 原值）。 */
+export interface MarketEvidenceRef {
+  evidence_id: string
+  query_ref: string
+  call_ref?: string | null
+  provider: string
+  capability: string
+  status_class: ProviderStatusClass
+  warning_code?: string | null
+  http_status?: number | null
+  call_session?: MarketEvidenceCallSession | null
+  observed_at?: string | null
+  window?: Record<string, unknown> | null
+  caliber_version?: string | null
+  license_version?: string | null
+  expires_at?: string | null
+  request_hash: string
+  response_sha256?: string | null
+}
+
+/** `IN-10` 查询详情（纯读投影；`revision` 为十进制字符串）。 */
+export interface MarketQueryView {
+  query_id: string
+  platform: string
+  provider: string
+  capability: string
+  status: QueryStatus
+  items: MarketContent[]
+  next_cursor?: string | null
+  as_of?: string | null
+  coverage?: Record<string, unknown> | null
+  warnings: MarketQueryWarning[]
+  session?: MarketSessionSummary | null
+  cost: MarketCostSummary
+  evidence_refs: MarketEvidenceRef[]
+  expires_at?: string | null
+  revision: Revision
+}
+
+/** 一个平台在当前 scope/purpose 下的可用能力投影（`IN-11`）。 */
+export interface MarketCapabilityPlatform {
+  platform: string
+  content_types: string[]
+  capabilities: string[]
+  filters: string[]
+  sorts: string[]
+  metrics: string[]
+  requires_confirmation: boolean
+  limitations: string[]
+}
+
+/** `IN-11` 能力矩阵（只读配置/授权，不外呼）。 */
+export interface MarketCapabilitiesView {
+  purpose: string
+  version: string
+  as_of?: string | null
+  platforms: MarketCapabilityPlatform[]
+  expires_at?: string | null
 }

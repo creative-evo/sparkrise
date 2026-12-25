@@ -301,7 +301,7 @@ async function subscribe(turnId: string): Promise<void> {
         if (event.type !== 'message.final' || !payload?.message_id || !/^(0|[1-9][0-9]*)$/.test(String(payload.seq))) return
         messages.value = mergeMessages(messages.value, [{
           message_id: payload.message_id, turn_id: payload.turn_id ?? turnId,
-          seq: payload.seq!, message_revision: payload.message_revision ?? 0,
+          seq: payload.seq!, message_revision: payload.message_revision ?? '0',
           role: payload.role ?? 'assistant', status: payload.status ?? 'completed',
           content_text: payload.content_text ?? '', citations: [], redacted_at: null,
           created_at: payload.created_at ?? '',

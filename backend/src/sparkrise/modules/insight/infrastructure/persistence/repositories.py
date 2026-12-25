@@ -112,15 +112,30 @@ REPORT_TYPES: frozenset[str] = frozenset(
     {
         "content_performance", "account_diagnosis", "competitor_analysis",
         "trend_forecast", "attribution", "custom",
+        # W4 IN-05：行业对标（证据前置校验 + 确定性统计 + 只解释数字）
+        "industry_benchmark",
     }
 )
 
-#: 证据状态
-EVIDENCE_STATUS: frozenset[str] = frozenset({"sufficient", "insufficient", "partial"})
+#: 证据状态（`31:266` 四值；``invalid`` 仅由复算失败 ``mark_invalid`` 写入）
+EVIDENCE_STATUS: frozenset[str] = frozenset(
+    {"sufficient", "insufficient", "invalid", "partial"}
+)
 
 #: 建议状态
 SUGGESTION_STATUS: frozenset[str] = frozenset(
     {"draft", "ready", "applied", "dismissed", "expired"}
+)
+
+#: 允许**发起/重新发起**应用的建议状态（IN-07）。
+#:
+#: 为什么含 ``failed``：上次应用被 plan 拒绝（如版本冲突/撤权）时建议不置
+#: ``applied``（仍为 0），把 ``failed`` 纳入允许集合后可用**新的幂等键**
+#: 重新预检并应用；同旧幂等键重放仍只返回原 failed run（见路由摘要比对）。
+#: H5 观察项：``applying``/``failed`` 是应用流程态，不在既有 ``SUGGESTION_STATUS``
+#: （draft/ready/applied/dismissed/expired）里，26 枚举则包含它们。
+APPLYABLE_SUGGESTION_STATUSES: frozenset[str] = frozenset(
+    {"draft", "ready", "failed"}
 )
 
 
@@ -646,7 +661,8 @@ class ReportRepository:
         workflow_version_id: str | None = None,
         workflow_run_id: str | None = None,
         result_schema_version: str = "v1",
-        evidence_status: str = "sufficient",
+        evidence_status: str = "insufficient",
+        report_id: str | None = None,
     ) -> dict:
         """建报告。
 
@@ -655,8 +671,9 @@ class ReportRepository:
 
         ``evidence_status`` 表达证据是否充分：
         - ``sufficient``：数据齐备，结论可信
-        - ``partial``：部分数据缺失
-        - ``insufficient``：数据太少，结论仅供参考
+        - ``partial``：部分数据缺失（或偏样本封顶）
+        - ``insufficient``：数据太少，结论仅供参考（**缺省值：不默认充分**）
+        - ``invalid``：仅由复算失败 ``mark_invalid`` 写入
         """
         if report_type not in REPORT_TYPES:
             raise ValidationError(
@@ -673,7 +690,7 @@ class ReportRepository:
                 message="target_id 不能为空", reason=ReasonCode.VALIDATION_FAILED
             )
 
-        rid = _new_id("rpt")
+        rid = report_id.strip() if isinstance(report_id, str) and report_id.strip() else _new_id("rpt")
         now = datetime.now(UTC)
         dhash = data_fingerprint(data_snapshot)
 
@@ -734,9 +751,12 @@ class ReportRepository:
         expected_run_version: int,
         conclusion: str,
         evidence: list | None = None,
-        evidence_status: str = "sufficient",
+        evidence_status: str = "insufficient",
     ) -> None:
-        """AI 生成完成后回填结论。**防陈旧 worker 回写**。"""
+        """AI 生成完成后回填结论。**防陈旧 worker 回写**。
+
+        ``evidence_status`` 缺省 ``insufficient``：模型没给状态时不得默认充分。
+        """
         if evidence_status not in EVIDENCE_STATUS:
             raise ValidationError(
                 message=f"非法 evidence_status {evidence_status}",
@@ -762,6 +782,49 @@ class ReportRepository:
             raise ConflictError(
                 message="报告已回填或本次运行已过期（陈旧 worker 回写被拒）"
             )
+
+    async def mark_invalid(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        report_id: str,
+        expected_revision: int,
+        expected_run_version: int,
+        reason_code: str,
+    ) -> None:
+        """复算失败：把报告判为 ``invalid`` 且结论保持 NULL（**不落模型文字**）。
+
+        与 ``complete`` 同构的 CAS（``stale_guard`` + ``conclusion IS NULL``）：
+        只写 ``evidence_status='invalid'``，**不改** ``evidence``/``data_snapshot``
+        （快照仍可复算审计）。``reason_code`` 只进日志，不写库/不回前端
+        （``insight_report`` 无错误码列，避免加列）。
+        """
+        if not reason_code or not reason_code.strip():
+            raise ValidationError(
+                message="reason_code 不能为空", reason=ReasonCode.VALIDATION_FAILED
+            )
+        spec = CasSpec(
+            table="insight_report",
+            scope={"tenant_id": tenant_id, "report_id": report_id},
+            assignments={"evidence_status": "invalid", "conclusion": None},
+            extra_where=[stale_guard(), "conclusion IS NULL"],
+        )
+        sql, params = spec.build(expected_revision=expected_revision)
+        params["__rv"] = expected_run_version
+        result = await session.execute(text(sql), params)
+        if (result.rowcount or 0) != 1:
+            raise ConflictError(
+                message="报告已回填或本次运行已过期（陈旧 worker 回写被拒）"
+            )
+        log.warning(
+            "报告复算未通过，已判 invalid",
+            extra=log_extra(
+                event_name="insight.report.invalid",
+                operation_id=report_id,
+                safe_code=reason_code[:32],
+            ),
+        )
 
     async def verify_reproducible(
         self, session: AsyncSession, *, tenant_id: str, report_id: str
@@ -849,6 +912,98 @@ class ReportRepository:
 
 class IterationSuggestionRepository:
     """迭代建议。**应用是跨模块动作（改 plan）**。"""
+
+    async def get_for_apply(
+        self, session: AsyncSession, *, tenant_id: str, suggestion_id: str
+    ) -> dict | None:
+        """按 ``(tenant, suggestion_id)`` 取应用流程需要的列（路由预检 / 执行器收尾）。
+
+        只取本表列；跨域对象（计划）一律经 ``SuggestionApplyPort``，不在这里查。
+        """
+        row = (
+            await session.execute(
+                text(
+                    "SELECT suggestion_id, workspace_id, library_id, business_node_id,"
+                    " report_id, source_report_revision, status, applied, revision,"
+                    " apply_command_id, target_plan_revision, applied_plan_id"
+                    "  FROM insight_iteration_suggestion"
+                    " WHERE tenant_id = :t AND suggestion_id = :s LIMIT 1"
+                ),
+                {"t": tenant_id, "s": suggestion_id},
+            )
+        ).mappings().first()
+        return dict(row) if row else None
+
+    async def mark_applying(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        suggestion_id: str,
+        expected_revision: int,
+        apply_command_id: str,
+        target_plan_revision: int,
+    ) -> None:
+        """把建议置为 ``applying``（**CAS：未应用 + 仍可应用 + 同 revision**）。
+
+        为什么必须 CAS：同一建议双击/并发提交只允许一个命令拿到 applying；
+        后到者 rowcount=0 → ConflictError，整 UoW 回滚（run 也不落库）。
+        ``failed`` 也允许重新进入 ``applying``（上次被拒未生效，换新键重试）。
+        """
+        if not apply_command_id.strip():
+            raise ValidationError(
+                message="apply_command_id 不能为空", reason=ReasonCode.VALIDATION_FAILED
+            )
+        if target_plan_revision < 1:
+            raise ValidationError(
+                message="target_plan_revision 必须 >= 1",
+                reason=ReasonCode.VALIDATION_FAILED,
+            )
+        spec = CasSpec(
+            table="insight_iteration_suggestion",
+            scope={"tenant_id": tenant_id, "suggestion_id": suggestion_id},
+            assignments={
+                "apply_command_id": apply_command_id,
+                "status": "applying",
+                "target_plan_revision": target_plan_revision,
+            },
+            extra_where=["applied = 0", "status IN ('draft', 'ready', 'failed')"],
+        )
+        await cas_update(
+            session,
+            spec,
+            expected_revision=expected_revision,
+            conflict_message="建议已被修改或正在应用，请刷新后重试",
+        )
+
+    async def mark_apply_failed(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        suggestion_id: str,
+        expected_revision: int,
+    ) -> None:
+        """应用失败：``status='failed'``，**``applied`` 保持 0**。
+
+        语义：``failed`` = 「本次命令被 plan 拒绝、未生效」，**不是永久终态**——
+        路由允许 ``APPLYABLE_SUGGESTION_STATUSES``（draft/ready/failed）用
+        **新的幂等键**重新发起；同旧键重放只返回原 failed run。
+        仅 ``status='applying' AND applied=0`` 时生效。观察项（H5）：26 枚举
+        含 failed/applying，而本模块既有 ``SUGGESTION_STATUS`` 未含这两值。
+        """
+        spec = CasSpec(
+            table="insight_iteration_suggestion",
+            scope={"tenant_id": tenant_id, "suggestion_id": suggestion_id},
+            assignments={"status": "failed"},
+            extra_where=["applied = 0", "status = 'applying'"],
+        )
+        await cas_update(
+            session,
+            spec,
+            expected_revision=expected_revision,
+            conflict_message="建议状态已变化，无法标记应用失败",
+        )
 
     async def create(
         self,
@@ -969,7 +1124,9 @@ class IterationSuggestionRepository:
                 "apply_command_id": apply_command_id,
                 "status": "applied",
             },
-            extra_where=["applied = 0"],
+            # 只有「路由已置 applying 且尚未应用」的建议才能落 applied；
+            # 收到 plan 回执后的重放（已是 applied=1）由执行器幂等跳过，不重复写。
+            extra_where=["applied = 0", "status = 'applying'"],
         )
         await cas_update(
             session, spec, expected_revision=expected_revision,

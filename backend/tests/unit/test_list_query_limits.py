@@ -79,6 +79,9 @@ LIMITS: dict[tuple[str, str], tuple[int, int, int]] = {
     ("sparkrise.modules.insight.api.routes.metrics", "list_import_row_errors"): LISTQUERY,
     ("sparkrise.modules.insight.api.routes.metrics", "list_metric_observations"): LISTQUERY,
     ("sparkrise.modules.account.api.routes.billing", "list_billing_records"): LISTQUERY,
+    # `AC-11` GET /points-accounts：`31:67` Page<PointsSummary> + `31` §1 通用 ListQuery；
+    # 无分页参数的旧裸数组兼容分支见 `test_ac11_pagination.py`（R5-3）。
+    ("sparkrise.modules.account.api.routes.billing", "list_points_accounts"): LISTQUERY,
     ("sparkrise.modules.account.api.routes.billing", "list_business_policies"): LISTQUERY,
     ("sparkrise.modules.plan.api.routes.contents", "list_script_revisions"): LISTQUERY,
     ("sparkrise.modules.account.api.routes.billing", "list_notifications"): LISTQUERY,

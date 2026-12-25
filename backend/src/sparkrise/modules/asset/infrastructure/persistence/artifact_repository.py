@@ -63,6 +63,7 @@ from sparkrise.common.contracts.errors import (
     ValidationError,
 )
 from sparkrise.common.db import ensure_utc, to_db_naive
+from sparkrise.common.db_cas import lock_row
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.modules.asset.infrastructure.persistence.pagination import (
     clamp_limit,
@@ -714,12 +715,28 @@ class AssetReferenceRepository:
 
         ``resource_snapshot_hash`` 是资源快照的 sha256——
         用于验证「引用时资源是什么样」。
+
+        **并发一致性（R1）**：先经 ``db_cas.lock_row`` 锁 ``asset_library``
+        库根（与清空/恢复同一锁顺序），再对 ``resource_type='asset'`` 的
+        active 引用复核素材仍存在、未软删且不在清理中；只锁库根不锁主档，
+        避免与清理路径反向等待死锁。
         """
         if status not in REFERENCE_STATUS:
             raise ValidationError(
                 message=f"非法引用状态 {status}",
                 reason=ReasonCode.VALIDATION_FAILED,
             )
+        # 锁顺序第一环：与清空回收站/恢复/彻底删除共用库根锁（asset_library
+        # -> asset_asset -> asset_object_manifest -> asset_asset_reference）。
+        # 不拿主档锁，避免与清理路径形成反向等待死锁；同事务重复加锁在
+        # MySQL 下是可重入的，调用方已持锁时不会自锁。
+        library_row = await lock_row(
+            session,
+            table="asset_library",
+            scope={"tenant_id": tenant_id, "library_id": library_id},
+        )
+        if library_row is None:
+            raise ConflictError(message="素材库不存在或不在当前租户范围，不能登记引用")
         snapshot = resource_snapshot or {}
         rhash = hashlib.sha256(_j(snapshot).encode("utf-8")).digest()
 
@@ -753,6 +770,32 @@ class AssetReferenceRepository:
                 "idempotent": True,
                 "revision": int(existing["revision"]),
             }
+
+        # 复核资源仍可被引用：已软删（在回收站）或已下清理指令的素材
+        # 不允许新建 active 引用，否则 GC 删对象后引用会指向空对象。
+        # 只做只读 SELECT 不再锁主档——本方法只持库根锁 + 写本表。
+        if status == "active" and resource_type == "asset":
+            asset_row = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT status, deleted_at
+                          FROM asset_asset
+                         WHERE tenant_id = :t AND asset_id = :aid
+                         LIMIT 1
+                        """
+                    ),
+                    {"t": tenant_id, "aid": resource_id},
+                )
+            ).mappings().first()
+            if (
+                asset_row is None
+                or asset_row.get("deleted_at") is not None
+                or str(asset_row.get("status")) in {"deleting", "deleted"}
+            ):
+                raise ConflictError(
+                    message="素材已删除或正在清理，不能新建活跃引用"
+                )
 
         ref_id = _new_id("ref")
         now = datetime.now(UTC)

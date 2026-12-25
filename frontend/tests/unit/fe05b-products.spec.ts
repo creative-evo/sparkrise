@@ -67,7 +67,7 @@ const makeTask = (overrides: Partial<GenerationTaskSummary> = {}): GenerationTas
   error_code: null,
   created_at: '2026-12-10T08:00:00Z',
   finished_at: '2026-12-10T08:10:00Z',
-  revision: 3,
+  revision: '3',
   ...overrides,
 })
 
@@ -89,7 +89,7 @@ const ARTIFACT: ArtifactView = {
   producer_attempt_id: null,
   edit_version_ref: null,
   object_id: 'ob_1',
-  revision: 3,
+  revision: '3',
   created_at: '2026-12-10T08:00:00Z',
   updated_at: '2026-12-10T08:00:00Z',
 }
@@ -313,7 +313,7 @@ describe('导出：异步，只能显示「导出中」', () => {
 describe('归档：显式确认才发写请求', () => {
   it('点「归档」不写；点「确认归档」才 PATCH，且 If-Match 用现取的 revision', async () => {
     prime({ items: [makeTask()], next_cursor: null })
-    patchMock.mockResolvedValue({ ...ARTIFACT, archived: true, revision: 4 })
+    patchMock.mockResolvedValue({ ...ARTIFACT, archived: true, revision: '4' })
     const { wrapper } = await mountPage(['content_edit', 'asset_manage', 'data_view_export'])
 
     await buttonByText(wrapper, '归档')?.trigger('click')

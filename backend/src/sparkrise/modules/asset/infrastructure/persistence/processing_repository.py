@@ -393,6 +393,45 @@ class ParseTaskRepository:
         ).scalar_one()
         return int(cur)
 
+    async def save_degrade(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        parse_id: str,
+        expected_revision: int,
+        expected_run_version: int,
+        degrade: dict,
+    ) -> None:
+        """只更新 ``degrade`` JSON（不推进 stage/status），CAS 同 revision + run_version。
+
+        W3：记录/更新 BV 受理的外部任务证据（``brandvault_task_id`` /
+        ``brandvault_asset_uid`` / ``brandvault_status``）——查单结果要能落下来，
+        下次执行凭已知 ID 只查单不重新提交。
+        """
+        now = datetime.now(UTC)
+        result = await session.execute(
+            text(
+                """
+                UPDATE asset_parse_task
+                   SET degrade = CAST(:deg AS JSON),
+                       updated_at = :now, revision = revision + 1
+                 WHERE tenant_id = :t AND parse_id = :pid
+                   AND revision = :rev AND last_run_version = :rv
+                """
+            ),
+            {
+                "t": tenant_id,
+                "pid": parse_id,
+                "rev": expected_revision,
+                "rv": expected_run_version,
+                "deg": _j(degrade or {}),
+                "now": to_db_naive(now),
+            },
+        )
+        if (result.rowcount or 0) != 1:
+            raise ConflictError(message="任务已被修改或本次运行已过期（陈旧 worker 回写被拒）")
+
     async def get(
         self, session: AsyncSession, *, tenant_id: str, parse_id: str
     ) -> dict | None:
@@ -533,24 +572,28 @@ class ChunkRepository:
         tenant_id: str,
         index_version_id: str,
         limit: int = 1000,
+        asset_version_id: str | None = None,
     ) -> list[dict]:
-        rows = (
-            await session.execute(
-                text(
-                    """
+        """按索引版本取分块。
+
+        **BUG-01**：共享索引里一个 ``index_version_id`` 下会有很多素材/版本的分块；
+        以前只按 ``(tenant, index_version_id)`` 取，``AI-05`` 详情会串出别的素材
+        或旧版本的正文。传 ``asset_version_id`` 时按版本精确过滤，不再越权返回。
+        """
+        sql = """
                     SELECT chunk_id, point_id, text, start_ts, end_ts, tags,
                            source_type, asset_version_id, source_revision,
                            embedding_model_version_id, tokenizer_version,
                            created_at
                       FROM asset_chunk
                      WHERE tenant_id = :t AND index_version_id = :ivid
-                     ORDER BY point_id
-                     LIMIT :lim
-                    """
-                ),
-                {"t": tenant_id, "ivid": index_version_id, "lim": limit},
-            )
-        ).mappings().all()
+        """
+        params: dict[str, Any] = {"t": tenant_id, "ivid": index_version_id, "lim": limit}
+        if asset_version_id is not None:
+            sql += " AND asset_version_id = :avid"
+            params["avid"] = asset_version_id
+        sql += " ORDER BY point_id LIMIT :lim"
+        rows = (await session.execute(text(sql), params)).mappings().all()
         return [
             {
                 **dict(r),

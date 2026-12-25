@@ -44,7 +44,7 @@ const brand: BrandView = {
   logo_rules: {},
   auth_channels: [],
   industry: '美妆',
-  revision: 2,
+  revision: '2',
   tree_revision: null,
   created_at: '2026-12-01T00:00:00+00:00',
   updated_at: '2026-12-02T00:00:00+00:00',
@@ -60,8 +60,8 @@ const node = (over: Partial<BusinessNodeView>): BusinessNodeView => ({
   asset_count: 0,
   attributes: {},
   sort_order: 0,
-  revision: 1,
-  tree_revision: 7,
+  revision: '1',
+  tree_revision: '7',
   ...over,
 })
 
@@ -73,7 +73,7 @@ const projectNode = node({
   parent_node_id: 'brand-1',
   node_type_code: 'project',
   display_name: '春季上新',
-  revision: 4,
+  revision: '4',
 })
 
 interface Call {
@@ -113,9 +113,9 @@ function stubApi(): void {
           parent_node_id: body?.parent_node_id ?? null,
           node_type_code: body?.node_type_code ?? 'brand',
           display_name: (body?.display_name as string | null) ?? null,
-          revision: 1,
+          revision: '1',
           // 建节点后树版本递增：档案 upsert 的 If-Match 用这个值
-          tree_revision: 8,
+          tree_revision: '8',
         })
       }
       // `parent_node_id` 为空 = 列全库节点；给了就只列直接子节点
@@ -131,7 +131,7 @@ function stubApi(): void {
         library_id: 'library-1',
         node_id: parsed.searchParams.get('node_id') ?? 'brand-1',
         path_node_ids: [],
-        tree_revision: 7,
+        tree_revision: '7',
       })
     }
     if (parsed.pathname === '/api/v1/ai/brands') {
@@ -143,7 +143,7 @@ function stubApi(): void {
           data: {},
         })
       }
-      return jsonResponse(201, { ...brand, brand_id: String(body?.brand_id ?? ''), tree_revision: 8 })
+      return jsonResponse(201, { ...brand, brand_id: String(body?.brand_id ?? ''), tree_revision: '8' })
     }
     if (parsed.pathname === '/api/v1/asset/brands') {
       return jsonResponse(200, { items: [brand], next_cursor: null })
@@ -259,7 +259,7 @@ describe('新建品牌：先建节点、再写档案', () => {
     // 父级是库根：parent 为空的节点每库只允许一个
     expect(nodeBody.parent_node_id).toBe('nod-root')
     // 后端 `ge=1` 必填，且必须等于当前库树版本（列表里带回来的 7）
-    expect(nodeBody.expected_tree_revision).toBe(7)
+    expect(nodeBody.expected_tree_revision).toBe('7')
 
     expect(calls[brandPost]!.body!.brand_id).toBe('nod-new')
     // 两段写都在同一库内进行
@@ -348,7 +348,7 @@ describe('项目：品牌节点下的子节点', () => {
       node_type_code: 'project',
       display_name: '夏季大促',
       parent_node_id: 'brand-1',
-      expected_tree_revision: 7,
+      expected_tree_revision: '7',
     })
 
     wrapper.unmount()
@@ -401,7 +401,7 @@ const library = (over: Partial<LibraryView> = {}): LibraryView => ({
   library_name: '默认素材库',
   description: null,
   status: 'enabled',
-  revision: 1,
+  revision: '1',
   created_at: '2026-12-01T00:00:00+00:00',
   updated_at: '2026-12-01T00:00:00+00:00',
   ...over,
@@ -409,7 +409,7 @@ const library = (over: Partial<LibraryView> = {}): LibraryView => ({
 
 /** 建库响应自带的根节点与树版本（`AS-04` 同事务建根，前端直接拿来建品牌节点）。 */
 const NEW_LIBRARY_ROOT_ID = 'nod-newroot'
-const NEW_LIBRARY_TREE_REVISION = 5
+const NEW_LIBRARY_TREE_REVISION = '5'
 
 /**
  * 无库场景的接口桩。`libraries` = `GET /asset/libraries` 现在能列到的可用库。
@@ -443,9 +443,9 @@ function stubNoLibraryApi(libraries: LibraryView[]): void {
         permission_version: 1,
         credential_version: 0,
         available: {
-          tenants: [{ tenant_id: 'tenant-1', name: '演示租户', status: 'active', revision: 1 }],
+          tenants: [{ tenant_id: 'tenant-1', name: '演示租户', status: 'active', revision: '1' }],
           workspaces: [
-            { workspace_id: 'ws-1', name: '默认工作空间', status: 'active', revision: 1 },
+            { workspace_id: 'ws-1', name: '默认工作空间', status: 'active', revision: '1' },
           ],
         },
       })
@@ -472,8 +472,8 @@ function stubNoLibraryApi(libraries: LibraryView[]): void {
           parent_node_id: (body?.parent_node_id as string | null) ?? null,
           node_type_code: (body?.node_type_code as string) ?? 'brand',
           display_name: (body?.display_name as string | null) ?? null,
-          revision: 1,
-          tree_revision: NEW_LIBRARY_TREE_REVISION + 1,
+          revision: '1',
+          tree_revision: '6',
         })
       }
       return jsonResponse(200, { items: [rootNode], next_cursor: null })
@@ -482,7 +482,7 @@ function stubNoLibraryApi(libraries: LibraryView[]): void {
       return jsonResponse(201, {
         ...brand,
         brand_id: String(body?.brand_id ?? ''),
-        tree_revision: NEW_LIBRARY_TREE_REVISION + 2,
+        tree_revision: '7',
       })
     }
     if (parsed.pathname === '/api/v1/asset/brands') {
@@ -576,7 +576,7 @@ describe('没有素材库时：新建品牌自动准备素材库', () => {
     // 复用库时坐标来自本页已拉到的业务树：库根 + 库级树版本
     expect(calls[nodePost]!.query.library_id).toBe('lib-a')
     expect(calls[nodePost]!.body!.parent_node_id).toBe('nod-root')
-    expect(calls[nodePost]!.body!.expected_tree_revision).toBe(7)
+    expect(calls[nodePost]!.body!.expected_tree_revision).toBe('7')
 
     const brandPost = calls.findIndex(
       (call) => call.method === 'POST' && call.path === '/api/v1/ai/brands',

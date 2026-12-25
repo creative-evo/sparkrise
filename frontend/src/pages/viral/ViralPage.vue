@@ -21,7 +21,8 @@
  * | `viralImport` 未勾选只弹 toast | 同上，两个入口都 `disabled` + 可见原因 | 只弹提示 = 用户点一下就知道能绕过 |
  * | 三条写死的导入历史 | `GET /viral-items` 真实数据（游标分页） | 假记录会让人以为导入成功 |
  * | 结构四项写死文案 | 从 `structure` JSON 的真实键推导，缺就空着 | `structure` 是异步 run 的产出，可能没跑成 |
- * | 「已拆解」写死 | 读 `status`，`imported` 就叫「待拆解」 | `viral.analyze` 端口在当前环境**未注册**（503），永远不会有拆解结果 |
+ * | 「已拆解」写死 | 读 `status`，`imported` 就叫「待拆解」 | 拆解是 `VR-01` 建出的分析 run 的异步产出，完成后才回写 `structured` |
+ * | 首响应读 `created.viral_id` | 202 严格 `RunAccepted`（无 `viral_id`），经 run 观测 + 列表定位素材 | `31:155` / §27：受理回执不夹带资源 ID |
  * | 版本卡写死三张 | `VR-07` 列表 + `VR-08` 详情 | 没有版本就该显示空态 |
  * | 「进入生产」纯 toast | `AC-12` 报价 →（草稿先 `VR-04` 确认）→ `VR-05` 交接，带稳定幂等键 | 一个 handoff 意图只能建一个生产任务 |
  *
@@ -33,7 +34,7 @@
  *   `http(s)` 格式校验，抓取交给服务端受控进行——前端去 ping 链接本身就是探测。
  * - **视频 100MB**：`checkVideoFile` 先拦，超限直接拒绝，不把大文件推给后端。
  */
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useInfiniteQuery, useQuery } from '@tanstack/vue-query'
 import { useRouter } from 'vue-router'
 
@@ -44,13 +45,17 @@ import { ApiError } from '@/shared/api/errors'
 import { CAPABILITY } from '@/shared/api/types'
 import type {
   ImportViralItemRequest,
+  MarketContent,
   PointsQuoteView,
   ViralHandoffAccepted,
   ViralItemView,
+  ViralRunAccepted,
   ViralVersionView,
 } from '@/shared/api/types'
 import { formatDateTime } from '@/shared/lib/dates'
 import { userErrorText } from '@/shared/lib/errors'
+import { displayTitle, evidenceProviderLabel } from '@/features/market'
+import MarketDiscoveryDrawer from '@/features/market/components/MarketDiscoveryDrawer.vue'
 import { sha256Hex, versionFingerprint } from '@/features/rewrite-viral/viralRewrite'
 import { listAllBusinessNodes } from '@/features/manage-business-tree'
 import {
@@ -63,6 +68,7 @@ import {
   checkSourceText,
   checkSourceUrl,
   checkVideoFile,
+  importRunStatusLabel,
   importTypeHint,
   itemStatusLabel,
   itemStatusTone,
@@ -79,6 +85,7 @@ import {
   VIRAL_HANDOFF_ACTION,
   confirmViralVersion,
   deleteViralItem,
+  getViralRun,
   getViralVersion,
   handoffViralVersion,
   importViralItem,
@@ -88,14 +95,22 @@ import {
   requestViralRewrite,
   uploadViralVideo,
 } from '@/features/viral/api'
+import {
+  VIRAL_IMPORT_MODEL_VERSION_ID,
+  viralImportQuote,
+} from '@/features/import-viral/viralImport'
 import States from '@/shared/ui/States/States.vue'
 
 const router = useRouter()
 const session = useSessionStore()
 const context = useContextStore()
 
-/** 后端 viral 路由全部 `scope.require("content_edit")`（`viral.py` 逐个核对过）。 */
+/**
+ * 后端 viral 路由的权限：读写（VR-02~VR-09）要求 `content_edit`；
+ * `VR-01` 导入（起分析 run）按 `31:155` 要求 `plan_manage`。
+ */
 const canEdit = computed(() => session.hasCapability(CAPABILITY.CONTENT_EDIT))
+const canPlanManage = computed(() => session.hasCapability(CAPABILITY.PLAN_MANAGE))
 
 function asApiError(value: unknown): ApiError | null {
   return value instanceof ApiError && value.kind !== 'abort' ? value : null
@@ -188,6 +203,9 @@ const importBlockReason = computed<string | null>(() => {
   if (!canEdit.value) {
     return '当前角色没有内容编辑能力'
   }
+  if (!canPlanManage.value) {
+    return '当前角色没有计划管理能力，不能导入爆款'
+  }
   if (session.writeCredentialsMissing) {
     return '会话写凭据已失效，请重新登录后再导入'
   }
@@ -205,8 +223,10 @@ const importBlockReason = computed<string | null>(() => {
 const importDisabled = computed(() => Boolean(importBlockReason.value) || importBusy.value)
 
 function buildImportBody(objectId: string | null): ImportViralItemRequest {
+  const importType: ImportViralItemRequest['import_type'] =
+    tab.value === 'video' ? 'file' : tab.value === 'link' ? 'url' : 'text'
   const common: ImportViralItemRequest = {
-    import_type: tab.value === 'video' ? 'object' : tab.value === 'link' ? 'url' : 'text',
+    import_type: importType,
     business_node_id: defaultNodeId.value,
     // 权利声明是 `VR-01` 的必填项：勾选合规 + 显式声明来源，缺一个后端 400
     rights_declaration: {
@@ -215,6 +235,9 @@ function buildImportBody(objectId: string | null): ImportViralItemRequest {
       declared_via: 'customer_ui',
       declared_at: new Date().toISOString(),
     },
+    // `31:155` 必填：模型/报价流程未接入前用试点最小占位（见 viralImport.ts）
+    model_version_id: VIRAL_IMPORT_MODEL_VERSION_ID,
+    quote: viralImportQuote(),
     compliance_confirmed: true,
   }
   if (tab.value === 'link') {
@@ -223,20 +246,288 @@ function buildImportBody(objectId: string | null): ImportViralItemRequest {
   if (tab.value === 'text') {
     return { ...common, source_text: sourceText.value.trim() }
   }
+  // `file`：视频先落对象存储，这里带 source_object_id
   return { ...common, source_object_id: objectId }
 }
+
+/** 导入后的分析 run 状态（`VR-01` 202 回执经 `status_url` 观测）。 */
+const importRun = ref<{
+  runId: string
+  status: string
+  terminal: boolean
+  errorCode: string | null
+} | null>(null)
+let importRunToken = 0
+
+const importRunLine = computed(() => {
+  const run = importRun.value
+  if (!run) {
+    return ''
+  }
+  return `分析任务 ${run.runId}：${importRunStatusLabel(run.status, run.terminal, run.errorCode)}`
+})
+
+/** 导入意图的稳定幂等键：同一来源（同一来源指纹）重试复用同一个键。 */
+function importIdempotencyKey(body: ImportViralItemRequest): string {
+  const source =
+    body.import_type === 'url'
+      ? (body.source_url ?? '')
+      : body.import_type === 'file'
+        ? (body.source_object_id ?? '')
+        : (body.source_text ?? '')
+  return `viral-import:${sha256Hex(`${body.import_type}:${source}`).slice(0, 40)}`
+}
+
+/**
+ * 用列表定位刚导入的素材：首响应（严格 `RunAccepted`）没有 `viral_id`，
+ * 只能按「导入前不存在的新 ID」找；重复导入同一来源不会新增行，按来源匹配。
+ */
+function locateImportedRow(
+  beforeIds: Set<string>,
+  body: ImportViralItemRequest,
+): ViralItemView | null {
+  const fresh = rows.value.find((row) => !beforeIds.has(row.viral_id))
+  if (fresh) {
+    return fresh
+  }
+  if (body.import_type === 'url' && body.source_url) {
+    return rows.value.find((row) => row.source_url === body.source_url) ?? null
+  }
+  return null
+}
+
+/** 轮询 run 观测到终态后刷新列表并选中素材（受理/拆解/失败/需补文案）。 */
+async function trackImportRun(
+  accepted: ViralRunAccepted,
+  beforeIds: Set<string>,
+  body: ImportViralItemRequest,
+): Promise<void> {
+  const token = ++importRunToken
+  importRun.value = {
+    runId: accepted.run_id,
+    status: accepted.status,
+    terminal: false,
+    errorCode: null,
+  }
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (token !== importRunToken) {
+      return
+    }
+    try {
+      const snapshot = await getViralRun(accepted.run_id, accepted.status_url)
+      if (token !== importRunToken) {
+        return
+      }
+      importRun.value = {
+        runId: snapshot.run_id,
+        status: snapshot.status,
+        terminal: snapshot.terminal,
+        errorCode: snapshot.error_code,
+      }
+      if (snapshot.terminal) {
+        break
+      }
+    } catch {
+      // 观测失败不阻塞页面：状态停在当前值，用户可手动刷新列表
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+  }
+  if (token !== importRunToken) {
+    return
+  }
+  await listQuery.refetch()
+  const located = locateImportedRow(beforeIds, body)
+  if (located) {
+    selectedViralId.value = located.viral_id
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 发现爆款（W3「发现爆款」抽屉 → 带入拆解）：复用同一 VR-01 导入流
+//
+// 带入只做三件事：记住候选、回填受控规范链接、绑定候选与链接。
+// **不**改 tab/草稿内容（替换已有链接前先二次确认）、**不**勾合规、**不**自动提交。
+// ---------------------------------------------------------------------------
+
+const DOUYIN_VIDEO_ID_RE = /^\d{6,25}$/
+const DOUYIN_CANONICAL_BASE = 'https://www.douyin.com/video/'
+const DOUYIN_HOSTS = new Set(['www.douyin.com', 'douyin.com'])
+const DOUYIN_VIDEO_PATH_RE = /^\/video\/(\d{6,25})\/?$/
+
+/**
+ * 从输入链接里提取「规范抖音作品链接」的作品 ID。
+ *
+ * 仅接受 https 协议、host 为 `douyin.com` / `www.douyin.com`、路径 `/video/<id>`
+ * 且 id 为 6~25 位纯数字；其它（http、非抖音域名、短链、分享页）一律返回 null，
+ * 调用方不得把任意 http(s) `source_url` 当成可导入链接。
+ */
+function douyinVideoIdFromUrl(raw: string): string | null {
+  let parsed: URL
+  try {
+    parsed = new URL(raw.trim())
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:') {
+    return null
+  }
+  if (!DOUYIN_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return null
+  }
+  const match = DOUYIN_VIDEO_PATH_RE.exec(parsed.pathname)
+  return match ? match[1]! : null
+}
+
+const discoveryOpen = ref(false)
+const discoveryTrigger = ref<HTMLButtonElement | null>(null)
+/** 抽屉里「带入拆解」选中的候选（只出现在候选条，不改草稿）。 */
+const pendingCandidate = ref<MarketContent | null>(null)
+/** 已由候选填入草稿的链接绑定；提交时用来校验「链接与候选一致」。 */
+const candidateBound = ref<{ content_id: string; title: string } | null>(null)
+/** 草稿已有不同链接时的替换二次确认（确认前草稿保持原样）。 */
+const pendingReplace = ref<{ content: MarketContent; url: string } | null>(null)
+
+const discoveryBlockReason = computed<string | null>(() => {
+  if (!session.authenticated) {
+    return '请先登录后再使用发现爆款'
+  }
+  if (!canEdit.value) {
+    return '当前角色没有内容编辑能力'
+  }
+  if (!canPlanManage.value) {
+    return '当前角色没有计划管理能力，不能发起市场查询'
+  }
+  return null
+})
+
+/**
+ * 候选 → 受控规范链接（`62` §3.1：只传受控规范 URL）。
+ *
+ * 仅当抖音作品 ID 为纯数字 6~25 位时可构造。后端给了 `source_url` 时，只有它本身
+ * 就是「https + 抖音 host + /video/<同一 content_id>」的规范链接才优先采用；
+ * 其它任意 http(s) 值（如第三方域名）一律忽略，回退为规范 URL
+ * `https://www.douyin.com/video/{content_id}`。
+ */
+function candidateCanonicalUrl(content: MarketContent | null): string | null {
+  if (!content || content.platform !== 'douyin' || !DOUYIN_VIDEO_ID_RE.test(content.content_id)) {
+    return null
+  }
+  const provided = content.source_url?.trim()
+  if (provided && douyinVideoIdFromUrl(provided) === content.content_id) {
+    return provided
+  }
+  return `${DOUYIN_CANONICAL_BASE}${content.content_id}`
+}
+
+const candidateUrl = computed(() => candidateCanonicalUrl(pendingCandidate.value))
+const candidateFillReason = computed(() => {
+  const content = pendingCandidate.value
+  if (!content) {
+    return null
+  }
+  if (content.platform !== 'douyin') {
+    return '仅支持抖音作品带入导入链接'
+  }
+  if (!DOUYIN_VIDEO_ID_RE.test(content.content_id)) {
+    return '该来源未提供可导入的规范链接'
+  }
+  return null
+})
+const candidateTitle = computed(() => displayTitle(pendingCandidate.value))
+const candidateProvider = computed(() => evidenceProviderLabel(pendingCandidate.value?.provider))
+
+function openDiscovery(): void {
+  if (discoveryBlockReason.value) {
+    return
+  }
+  discoveryOpen.value = true
+}
+
+/** 关闭抽屉并把焦点交回触发按钮。 */
+function closeDiscovery(): void {
+  if (!discoveryOpen.value) {
+    return
+  }
+  discoveryOpen.value = false
+  void nextTick(() => discoveryTrigger.value?.focus())
+}
+
+function onUseInAnalysis(content: MarketContent): void {
+  pendingCandidate.value = content
+  pendingReplace.value = null
+  closeDiscovery()
+}
+
+function applyCandidateLink(content: MarketContent, url: string): void {
+  pendingReplace.value = null
+  tab.value = 'link'
+  sourceUrl.value = url
+  candidateBound.value = { content_id: content.content_id, title: displayTitle(content) }
+  importError.value = null
+  importNotice.value = null
+}
+
+/** 「填入链接」：草稿为空直接填；已有不同链接先二次确认；合规勾选保持不动。 */
+function fillCandidateLink(): void {
+  const content = pendingCandidate.value
+  const url = candidateUrl.value
+  if (!content || !url) {
+    return
+  }
+  const current = sourceUrl.value.trim()
+  if (current && current !== url) {
+    pendingReplace.value = { content, url }
+    return
+  }
+  applyCandidateLink(content, url)
+}
+
+function confirmReplaceLink(): void {
+  const pending = pendingReplace.value
+  if (!pending) {
+    return
+  }
+  applyCandidateLink(pending.content, pending.url)
+}
+
+function cancelReplaceLink(): void {
+  pendingReplace.value = null
+}
+
+function cancelCandidate(): void {
+  pendingCandidate.value = null
+  pendingReplace.value = null
+}
+
+/** 同步重入锁：`disabled` 要等下一次 flush 才落到 DOM，同帧连点会进两次。 */
+let importInFlight = false
 
 /**
  * 导入（`VR-01`）。页头「开始仿写」与面板内「导入并拆解」**同一个入口**，
  * 所以合规门槛只有一处判定，不会出现「一个按钮能点、一个不能」。
  */
 async function submitImport(): Promise<void> {
-  if (importDisabled.value) {
+  if (importInFlight || importDisabled.value) {
     return
   }
+  // 候选绑定校验：链接必须是抖音规范链接且作品 ID 等于选中的候选，否则阻断（一个请求都不发）
+  let boundSourceId: string | null = null
+  if (candidateBound.value && tab.value === 'link') {
+    const linkedId = douyinVideoIdFromUrl(sourceUrl.value)
+    if (!linkedId || linkedId !== candidateBound.value.content_id) {
+      importError.value = '候选与链接不一致，已阻止导入'
+      importNotice.value = null
+      return
+    }
+    boundSourceId = candidateBound.value.content_id
+  }
+  importInFlight = true
   importBusy.value = true
   importError.value = null
   importNotice.value = null
+  importRun.value = null
+  ++importRunToken
   try {
     let objectId: string | null = null
     if (tab.value === 'video' && videoFile.value) {
@@ -244,21 +535,38 @@ async function submitImport(): Promise<void> {
       const uploaded = await uploadViralVideo(videoFile.value)
       objectId = uploaded.objectId
     }
-    const created = await importViralItem(buildImportBody(objectId))
-    selectedViralId.value = created.viral_id
+    const body = buildImportBody(objectId)
+    const beforeIds = new Set(rows.value.map((row) => row.viral_id))
+    const accepted = await importViralItem(body, importIdempotencyKey(body))
     importNoticeTone.value = 'ok'
     importNotice.value =
-      `已登记素材 ${created.viral_id}，服务端状态「${itemStatusLabel(created.status)}」。` +
-      '结构拆解依赖 viral.analyze 端口，当前环境未注册（服务端 503），因此不会有拆解结果。'
+      `已受理导入（202）：分析任务 ${accepted.run_id}，${importRunStatusLabel(accepted.status, false)}。` +
+      '素材与结构拆解结果会在后台任务完成后出现在下方。' +
+      (boundSourceId ? ` 来源：发现爆款 · 作品 ${boundSourceId}` : '')
     // 重置输入，保留合规勾选之外的状态；视频文件已用掉
     sourceUrl.value = ''
     sourceText.value = ''
     videoFile.value = null
+    if (boundSourceId) {
+      // 受理成功后解绑：候选条与绑定都不再保留
+      candidateBound.value = null
+      pendingReplace.value = null
+      if (pendingCandidate.value?.content_id === boundSourceId) {
+        pendingCandidate.value = null
+      }
+    }
+    // 首响应没有 viral_id：刷新列表后按差集/来源定位并选中
     await listQuery.refetch()
+    const created = locateImportedRow(beforeIds, body)
+    if (created) {
+      selectedViralId.value = created.viral_id
+    }
+    void trackImportRun(accepted, beforeIds, body)
   } catch (error) {
     importNoticeTone.value = 'bad'
     importError.value = describeError(error)
   } finally {
+    importInFlight = false
     importBusy.value = false
   }
 }
@@ -367,7 +675,7 @@ async function submitRewrite(): Promise<void> {
     )
     rewriteNotice.value =
       `已受理改写请求（202，request_id=${accepted.request_id}），服务端状态「${itemStatusLabel(accepted.status)}」。` +
-      '文案由 viral worker 生成；该执行依赖 viral.analyze 端口，当前环境未注册，因此不会产出真实版本。'
+      '文案由后台任务生成，完成后会在下方「仿写结果」出现新版本。'
     await listQuery.refetch()
     await versionsQuery.refetch()
   } catch (error) {
@@ -721,7 +1029,52 @@ const quoteText = computed(() => {
               <h3>导入爆款</h3>
               <div class="sub">每次导入必现合规声明</div>
             </div>
+            <button
+              ref="discoveryTrigger"
+              type="button"
+              class="btn-ghost btn-sm"
+              data-testid="viral-open-discovery"
+              :disabled="Boolean(discoveryBlockReason)"
+              :title="discoveryBlockReason ?? undefined"
+              @click="openDiscovery"
+            >
+              发现爆款
+            </button>
           </div>
+
+          <!-- 2.0 发现爆款候选条：只回填来源，不覆盖草稿、不自动提交 -->
+          <section
+            v-if="pendingCandidate"
+            class="candidate-bar"
+            data-testid="viral-candidate-bar"
+            aria-label="发现爆款候选"
+          >
+            <p class="candidate-bar__text" role="status">
+              已选候选：{{ candidateTitle }}（作品 ID {{ pendingCandidate.content_id }}，来源
+              {{ candidateProvider }}）
+            </p>
+            <div class="row">
+              <button
+                type="button"
+                class="btn-primary btn-sm"
+                data-testid="viral-candidate-fill"
+                :disabled="Boolean(candidateFillReason)"
+                :title="candidateFillReason ?? undefined"
+                @click="fillCandidateLink"
+              >
+                填入链接
+              </button>
+              <span v-if="candidateFillReason" class="small muted">{{ candidateFillReason }}</span>
+              <button
+                type="button"
+                class="btn-ghost btn-sm"
+                data-testid="viral-candidate-cancel"
+                @click="cancelCandidate"
+              >
+                取消
+              </button>
+            </div>
+          </section>
 
           <div class="import-tabs" role="tablist" aria-label="导入方式">
             <button
@@ -747,7 +1100,7 @@ const quoteText = computed(() => {
               :placeholder="'粘贴抖音 / 小红书 / 视频号链接'"
               rows="3"
             />
-            <p class="field-note">链接由服务端受控抓取（受 SSRF、大小、重定向限制）；本页不做可达性预检。</p>
+            <p class="field-note">链接只登记来源，不会访问任意地址；结构拆解需要可读文案，无法提取时请改用「粘贴文案」导入。</p>
           </div>
 
           <div v-else-if="tab === 'text'" class="field">
@@ -808,6 +1161,7 @@ const quoteText = computed(() => {
           >
             {{ importNotice }}
           </p>
+          <p v-if="importRunLine" class="hint" role="status">{{ importRunLine }}</p>
 
           <div class="divider" />
 
@@ -1029,8 +1383,7 @@ const quoteText = computed(() => {
         />
 
         <div v-else-if="versionDetails.length === 0" class="struct-empty">
-          还没有仿写版本：先按上面的设置发起仿写。版本由 viral worker 产出，
-          当前环境 viral.analyze 端口未注册，发起后不会生成真实文案。
+          还没有仿写版本：先按上面的设置发起仿写。版本由后台任务生成，完成后会出现在这里。
         </div>
 
         <template v-else>
@@ -1094,7 +1447,45 @@ const quoteText = computed(() => {
           </div>
         </template>
       </section>
+      <!-- 8. 发现爆款抽屉（页内模态，不新增路由） -->
+      <MarketDiscoveryDrawer
+        v-if="discoveryOpen"
+        @close="closeDiscovery"
+        @use-in-analysis="onUseInAnalysis"
+      />
     </template>
+
+    <!-- 替换草稿链接二次确认（确认前不改草稿） -->
+    <div
+      v-if="pendingReplace"
+      class="vd"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="viral-replace-title"
+      data-testid="viral-replace-dialog"
+    >
+      <div class="vd__card">
+        <h2 id="viral-replace-title">替换草稿中的爆款链接？</h2>
+        <p class="small muted">
+          草稿已有链接 <code>{{ sourceUrl.trim() }}</code
+          >，将替换为候选作品的受控链接 <code>{{ pendingReplace.url }}</code
+          >。取消则草稿保持原样；替换只改「爆款链接」，不会改合规勾选，也不会自动提交导入。
+        </p>
+        <div class="vd__foot">
+          <button type="button" class="btn-ghost" data-testid="viral-replace-cancel" @click="cancelReplaceLink">
+            取消
+          </button>
+          <button
+            type="button"
+            class="btn-primary"
+            data-testid="viral-replace-confirm"
+            @click="confirmReplaceLink"
+          >
+            确认替换链接
+          </button>
+        </div>
+      </div>
+    </div>
 
     <!-- 软删二次确认（`VR-09` 是软删，不是物理删） -->
     <div v-if="deleteTarget" class="vd" role="dialog" aria-modal="true" aria-labelledby="viral-del-title">
@@ -1116,3 +1507,21 @@ const quoteText = computed(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.candidate-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sr-space-2, 8px);
+  padding: var(--sr-space-2, 8px) var(--sr-space-3, 12px);
+  border: 1px solid var(--sr-color-primary, #6c4cf6);
+  border-radius: var(--sr-radius-md, 8px);
+  background: var(--sr-color-surface-weak, #f5f5fa);
+}
+
+.candidate-bar__text {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+</style>

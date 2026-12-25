@@ -78,6 +78,9 @@ CAP_CONVERSATION_TURN = "conversation.turn"
 #: 供应商模型调用（OpenAI 兼容 / 各家 SDK）
 CAP_AI_PROVIDER = "ai.provider"
 
+#: 市场数据（外部供应商，CHG-013）：按平台/能力路由到适配器；默认全关不注册
+CAP_INSIGHT_MARKET = "insight.market"
+
 #: 全部能力名（**唯一事实源**）。
 #:
 #: ## 为什么要有一个集中列表
@@ -104,6 +107,7 @@ CAPABILITIES: tuple[str, ...] = (
     CAP_VIRAL_ANALYZE,
     CAP_CONVERSATION_TURN,
     CAP_AI_PROVIDER,
+    CAP_INSIGHT_MARKET,
 )
 
 

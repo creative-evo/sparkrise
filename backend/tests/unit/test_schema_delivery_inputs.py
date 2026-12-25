@@ -22,7 +22,8 @@ def test_generator_uses_deliverable_input_and_inventory():
     historical = ROOT / "archive/process-docs/run-audits/wl096-modular-monolith/expanded_foreign_keys.json"
     if historical.exists():
         assert frozen.read_bytes() == historical.read_bytes()
-    assert len(principals.inventory(ROOT / "db")) == 185
+    # CHG-013：W0 DBT-095~098 新增 4 张 insight_market_* 表（185 + 4 = 189）。
+    assert len(principals.inventory(ROOT / "db")) == 189
 
 
 def plan():

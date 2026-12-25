@@ -40,12 +40,13 @@ def steps(tables) -> list:
 
 class TestForeignKeyGraph:
     def test_parses_all_223_fks(self, tables) -> None:
-        """与真实 DDL 精确一致（223 个物理 FK）。"""
+        """与真实 DDL 精确一致（CHG-013 后 225 个物理 FK：223 + call→query、query→budget）。"""
         total = sum(len(i.foreign_keys) for i in tables.values())
-        assert total == 223, f"解析到 {total} 个 FK"
+        assert total == 225, f"解析到 {total} 个 FK"
 
     def test_parses_185_tables(self, tables) -> None:
-        assert len(tables) == 185
+        # CHG-013 新增 4 张 insight_market_* 表：185 + 4 = 189
+        assert len(tables) == 189
 
     def test_includes_finalize_fks(self, tables) -> None:
         """跨批 FK 在 ddl-99-finalize.sql 里（动态 SQL 格式），必须解析到。"""

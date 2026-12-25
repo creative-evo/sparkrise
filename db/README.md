@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS并不证明整个批次可安全重放：批内还有
 | [db/ddl-99-finalize.sql](ddl-99-finalize.sql) | `746855dd0856482a93bb87d31d3ef975f22938af18b209432ee3aa834d5036fe` |
 | [db/schema/expanded_foreign_keys.json](schema/expanded_foreign_keys.json) | `d0238b7be7828301aa71b007620d375657d15df6dc7bf30bbd96282999095442` |
 | [db/migrations/env.py](migrations/env.py) | `010e61d313c9e74992794ad7f76ca6bcfde4d897aabb4c89c75599466bc119af` |
-| [db/migrations/versions/0001_baseline.py](migrations/versions/0001_baseline.py) | `4abad202ba05f57c1d30af46558bcc9f6c9b1313fcd82c9615656d9fea96f4e8` |
+| [db/migrations/versions/0001_baseline.py](migrations/versions/0001_baseline.py) | `6bc42107fedd7a012da257faccf101a32fe111d11861ba62b592665720461702` |
 | [db/alembic.ini](alembic.ini) | `fea0443ed0252359ab50e90ecd5ae3d35e8abd887b6c2c89d70b777368ca4264` |
 | [deploy/init/mysql/01-create-domains.sql](../deploy/init/mysql/01-create-domains.sql) | `b3f194cc6f68e8c459e84e2d74425f7237630b769951e79f6bb4e5c6b3a3a480` |
 | [deploy/Dockerfile.migrate](../deploy/Dockerfile.migrate) | `668f983aab2e429e99e25819f29fd128c9f2f6d68e1c6d7f056b7a783df5fdb1` |

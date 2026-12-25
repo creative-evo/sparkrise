@@ -42,11 +42,23 @@ from sparkrise.common.external_ports import (
     get_port,
 )
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.modules.distribution.application.publish_rules import (
+    derive_publish_view,
+)
 from sparkrise.modules.distribution.infrastructure.persistence.repositories import (
     PublishTaskRepository,
 )
 
 log = get_logger("distribution.tasks")
+
+
+def derive_view(task_row: Any) -> dict[str, Any]:
+    """任务行 → 展示派生字段（复用 :func:`publish_rules.derive_publish_view`）。
+
+    路由层（DS-04）与任务层共用同一套规则，避免两处状态口径漂移；
+    只读行数据，不查库、不修改状态。
+    """
+    return derive_publish_view(task_row)
 
 TASK_NAME_PUBLISH = "sr.distribution.publish.integration"
 
@@ -54,6 +66,15 @@ TASK_NAME_PUBLISH = "sr.distribution.publish.integration"
 _TERMINAL = frozenset({"published", "failed", "cancelled"})
 
 #: ``outcome_state`` → ``status``（单向映射，见模块注释）
+#:
+#: 63 号 D3：**DB 枚举不改**，展示层按证据派生（``publish_rules.derive_publish_view``）：
+#: - ``confirmed`` 只表示「平台已接收并返回作品 id」→ 展示 ``outbound_state=submitted``
+#:   / ``platform_state=unverified``（「平台已接收，公开状态未核验」），不等于已公开；
+#: - ``unknown`` 不写 ``published``、也不是「确定失败」→ 展示 ``outbound_state=unknown``
+#:   （「结果待核实，暂勿重复发布」），``resend_allowed`` 恒 False；
+#: - ``failed``（明确未创建）/ ``rejected``（平台明确拒绝）才允许单目标重试；
+#: - 旧 ``published`` 行若没有 ``external_publish_id`` / ``published_url`` 证据，
+#:   展示仍为 ``platform_state=unverified``，不追溯认定公开。
 _OUTCOME_TO_STATUS: dict[str, str] = {
     "confirmed": "published",
     "failed": "failed",
@@ -170,4 +191,10 @@ async def handle_publish(session: Any, envelope: Any) -> dict[str, Any]:
     }
 
 
-__all__ = ["TASK_NAME_PUBLISH", "PublishPayload", "PublishOutcome", "handle_publish"]
+__all__ = [
+    "TASK_NAME_PUBLISH",
+    "PublishPayload",
+    "PublishOutcome",
+    "derive_view",
+    "handle_publish",
+]

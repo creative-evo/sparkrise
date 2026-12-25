@@ -52,7 +52,7 @@ function makeContent(overrides: Partial<ContentItemView> = {}): ContentItemView 
     current_script_revision_id: 'scr-2',
     confirmed_script_revision_id: null,
     requires_reconfirmation: false,
-    revision: 4,
+    revision: '4',
     updated_at: '2026-12-11T02:00:00Z',
     ...overrides,
   }
@@ -91,7 +91,7 @@ function makeRevision(overrides: Partial<ScriptRevisionView> = {}): ScriptRevisi
     status: 'draft',
     confirmed_by: null,
     confirmed_at: null,
-    revision: 1,
+    revision: '1',
     created_at: '2026-12-11T01:00:00Z',
     updated_at: '2026-12-11T01:00:00Z',
     ...overrides,

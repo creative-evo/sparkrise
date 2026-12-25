@@ -17,6 +17,7 @@ import { computed, reactive, ref, watch } from 'vue'
 
 import { api, ENDPOINTS } from '@/app/providers/http'
 import { newIdempotencyKey } from '@/shared/api/idempotency'
+import { parseRevisionOrNull } from '@/shared/api/revision'
 import { ApiError, describeAdminError } from '@/shared/api/errors'
 import { REASON } from '@/shared/api/types'
 import type { OperationView } from '@/shared/api/types'
@@ -137,6 +138,15 @@ watch(
  * 校验与提交都基于**可见字段**：隐藏的字段既不校验也不发送，
  * 否则 unknown 的退款对账会被逼着填不存在的银行流水号。
  */
+/**
+ * 修订号字段（`expected_revision` / `expected_account_revision` / `expected_binding_revision` …）。
+ * 后端 `26` 对应列是 `BIGINT UNSIGNED`，`31:27` 要求正十进制字符串（`^[1-9][0-9]*$` 且 <= uint64）。
+ * 只按字段名识别，值始终按字符串提交，绝不 `Number()`。
+ */
+function isRevisionField(field: FieldSpec): boolean {
+  return /(^|_)revision$/.test(field.name)
+}
+
 function isVisible(field: FieldSpec): boolean {
   if (!field.when) {
     return true
@@ -176,6 +186,12 @@ function validate(): boolean {
     // 不让它变成一次「服务端才知道非法」的申请
     if (field.options && !field.options.includes(raw)) {
       next[field.name] = '只能从给定选项中选择'
+      continue
+    }
+    if (isRevisionField(field)) {
+      if (parseRevisionOrNull(raw) === null) {
+        next[field.name] = '必须是 ≥ 1 的十进制修订号（不超过 18446744073709551615）'
+      }
       continue
     }
     if (field.kind === 'json') {
@@ -233,6 +249,14 @@ function buildParameters(): Record<string, unknown> {
     }
     const raw = (values[field.name] ?? '').trim()
     if (raw === '') {
+      continue
+    }
+    if (isRevisionField(field)) {
+      // 原样提交十进制字符串（validate 已用 parseRevisionOrNull 校验）
+      const revision = parseRevisionOrNull(raw)
+      if (revision !== null) {
+        out[field.name] = revision
+      }
       continue
     }
     if (field.kind === 'json') {
@@ -478,7 +502,7 @@ const canSubmit = computed(
               :readonly="field.readonly"
               :maxlength="field.maxLength"
               :disabled="submitting"
-              :inputmode="field.kind === 'integer' || field.kind === 'decimal' ? 'decimal' : undefined"
+              :inputmode="isRevisionField(field) ? 'numeric' : field.kind === 'integer' || field.kind === 'decimal' ? 'decimal' : undefined"
             />
           </template>
 

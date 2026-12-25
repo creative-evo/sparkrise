@@ -43,7 +43,7 @@ import { useContextStore } from '@/app/providers/context'
 import { scopedQueryKey } from '@/app/providers/query'
 import { ApiError, UNKNOWN_ERROR_MESSAGE } from '@/shared/api/errors'
 import { CAPABILITY } from '@/shared/api/types'
-import type { BrandView, CategoryView, Page } from '@/shared/api/types'
+import type { BrandView, CategoryView, Page, Revision } from '@/shared/api/types'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import States from '@/shared/ui/States/States.vue'
 import Button from '@/shared/ui/Button/Button.vue'
@@ -163,7 +163,7 @@ function projectsOf(brandId: string): BusinessNodeView[] {
 const nodesTruncated = computed(() => allNodes.value.length >= NODE_FETCH_CEILING)
 
 /** 建节点要的库树版本（同一库所有节点共用同一个库级 `tree_revision`）。 */
-const nodesTreeRevision = computed<number | null>(() => allNodes.value[0]?.tree_revision ?? null)
+const nodesTreeRevision = computed<Revision | null>(() => allNodes.value[0]?.tree_revision ?? null)
 
 /** 库根节点：`parent_node_id IS NULL` 的节点每库只允许一个（生成列唯一键）。 */
 const libraryRoot = computed<BusinessNodeView | null>(
@@ -558,7 +558,7 @@ const productFieldsEnabled = computed(() => formProjectNodes.value.length > 0)
  * 「行不存在」只接受 `0`——传节点的 revision 会被 409 打回来。所以这个值
  * 必须来自 `GET .../profile`：有档案用档案行的 revision，没档案就是 0。
  */
-const productProfileRevision = ref(0)
+const productProfileRevision = ref<Revision>('0')
 
 /** 价格原文识别不出金额时给一行轻提示，不阻塞保存。 */
 const priceHint = computed<string | null>(() =>
@@ -606,7 +606,7 @@ async function loadProductProfile(nodeId: string): Promise<void> {
   } catch (error) {
     // 404 = 该项目还没有产品档案：首次写入，`If-Match` 必须是 0
     if (error instanceof ApiError && error.httpStatus === 404) {
-      productProfileRevision.value = 0
+      productProfileRevision.value = '0'
       if (!touched) {
         applyProductFields({})
       }
@@ -625,7 +625,7 @@ function selectProductNode(nodeId: string | null): void {
   }
   productNodeId.value = nodeId
   productLoadError.value = null
-  productProfileRevision.value = 0
+  productProfileRevision.value = '0'
   if (nodeId === null) {
     if (productFieldsNow() === productSnapshot) {
       applyProductFields({})
@@ -658,7 +658,7 @@ watch(
 
 function resetProductBinding(): void {
   productNodeId.value = null
-  productProfileRevision.value = 0
+  productProfileRevision.value = '0'
   productLoadError.value = null
   productNotice.value = null
   productSnapshot = productFieldsNow()
@@ -898,7 +898,7 @@ function validateFields(): BrandFieldErrors {
 async function createBrandNode(
   name: string,
   library: BrandLibrary,
-): Promise<{ nodeId: string; revision: number }> {
+): Promise<{ nodeId: string; revision: Revision }> {
   const node = await createBusinessNode(
     {
       node_type_code: 'brand',
@@ -1046,7 +1046,7 @@ async function save() {
   let createdLibrary: BrandLibrary | null = null
   try {
     let brandId: string
-    let ifMatch: number | null
+    let ifMatch: Revision | null
     /** 这次三段落要写到哪个库：默认是会话里的当前库。 */
     let targetLibraryId = libraryId.value
     if (target === null) {

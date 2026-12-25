@@ -2,7 +2,7 @@
 
 本文面向完整Git检出，说明当前Docker Compose制品的职责、配置输入、操作顺序与验收边界。仓库内文件引用仅指向已纳入Git的文件；不依赖本地设计目录、工作日志或历史归档。真实环境参数、证书、Secret和批准的配置快照由运维在仓库外提供。
 
-以下命令均从仓库根目录执行，仅是操作说明。本次文档更新未构建镜像、连接服务器或执行部署；当前制品不能据此认定已通过生产验收。
+除第12节明确标注的目标主机命令外，示例从仓库根目录执行。第12节记录2026-12-15 Grafana已部署及实测边界；其它系统的既有部署/验收状态不能据此推定完成，运行命令前仍须核目标与批准范围。
 
 ## 1. 架构与部署拓扑
 
@@ -179,3 +179,123 @@ bash deploy/backup/restore.sh --plan
 正式灾备需业务一致快照、完整日志连续性、对象/Key/墓碑/权限/账本/原调用水位、加密离机与同版本隔离真恢复。共享MySQL实例不能只备业务库后盲回放其他库日志；Nacos存储也须一致导出，不能热拷Derby当恢复证明。
 
 发布失败先关闭受影响新准入、保留原单和账务/删除维护，排空或按原lease恢复，再切换已验证兼容制品。已有新账本、Token、墓碑或外部费用后，不用旧库/旧Redis覆盖新事实；不执行down -v、FLUSHALL或自动清理备份。回退方案必须能找到对应镜像、schema、配置和Key版本，不能只说回到HEAD。
+
+## 12. Grafana公网运维入口
+
+**2026-12-15实际状态：Grafana13.4.0及独立HTTPS入口已部署，公网证书校验和登录/数据查询验收通过；浏览器逐页点击验收尚未完成。** 入口为 **https://47.117.60.42:8444/**，面向受权平台运维，使用独立Grafana账号；暂不限制来源IP，未接入MFA。此结果只覆盖Grafana入口，不代表全系统生产、指标覆盖、告警通知或灾备全部验收通过。
+
+### 12.1 配置、拓扑与版本
+
+使用[公网叠加](compose.grafana-public.yml)、[入口Nginx](nginx/grafana-public.nginx.conf)、[Grafana INI](observability/grafana/grafana-public.ini)和[非敏感参数模板](grafana-public.env.example)，与[基础监控编排](compose.observability.yml)配套。完整监控说明见[监控README](observability/README.md)。Docker Compose须支持`!override`（至少2.24.4）；本次服务器使用5.8.1。
+
+| 对象 | 当前部署 |
+| --- | --- |
+| Grafana | `grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2` |
+| 独立入口 | `nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce`；容器`sr-grafana-entry` |
+| 发布路径/项目 | `/opt/sparkrise/observability`；Compose项目`sparkrise-observability` |
+| 公网与源站 | 宿主8444→入口8443/TLS→Grafana3000；原始Grafana仅`127.0.0.1:3000` |
+| 网络 | 专用`sparkrise-grafana-ingress`只有入口/Grafana；Grafana另接原`sparkrise-obs-net`查询数据源 |
+| 数据 | 独立新卷`sparkrise-grafana-public-fresh-20261215`，Grafana原生SQLite初始化；不导入旧用户、会话、密文或历史ACL |
+| 现有展示 | 4个文件看板、2个数据源；Prometheus UID `sr-prometheus`，Loki UID `sr-loki` |
+
+独立Nginx不加入业务或观测核心网络、不挂Docker socket/业务Secret/CA私钥，不改客户与管理端80/443。Prometheus9090、Loki3100、Alertmanager9093和Alloy9190原始端口仍不开放公网；Docker bridge限制成员，不等于完整出网沙箱。
+
+上海实例`i-uf692vslwyc079khe72q`的公网IP为47.117.60.42，绑定安全组`sg-uf6e21he3m0j46j4ij4v`；用户已增加入站允许TCP8444/8444、来源0.0.0.0/0、优先级1。不要在其他地域/未关联组增加规则后误认为目标已生效；后续变更先核实际关联和共享影响，不开放原始监控/数据库端口。
+
+### 12.2 外部材料与运行命令
+
+服务器`grafana-public.env`只存引用和非敏感值，包括模板中要求的观测网、Prometheus材料/textfile路径、专用网络/卷和以下Secret路径，不能作为Grafana容器的`env_file`注入真实口令。
+
+- `/opt/sparkrise/secrets/grafana-public/bootstrap/{admin_user,admin_password,secret_key}`：各文件0400、UID472，只读挂载；同一随机持久Key供security和v13 Secrets Manager原生file provider使用。重启保留Key；初始化参数不会重置已建账户，不得随意重生成或覆盖。
+- `/opt/sparkrise/secrets/grafana-public/tls/{server.crt,server.key}`：服务证书与UID101可读的0400私钥，只读挂入口。`issuer/ca.key`仅宿主受控保管，不挂容器、不下载。
+- 新元数据卷与专用网络已准备。已有部署不要再次空卷初始化，也不要重跑一次性材料生成；新环境须先批准精确资源、Secret、备份和验收计划。
+
+以下在目标Linux主机执行。函数固定当前项目/目录/两文件/非敏感插值输入，不会自动上传Git文件：
+
+```bash
+SR_GRAFANA_DEPLOY_ROOT=/opt/sparkrise/observability
+grafana_compose() {
+  docker compose --project-name sparkrise-observability \
+    --project-directory "$SR_GRAFANA_DEPLOY_ROOT" \
+    --env-file "$SR_GRAFANA_DEPLOY_ROOT/grafana-public.env" \
+    -f "$SR_GRAFANA_DEPLOY_ROOT/compose.observability.yml" \
+    -f "$SR_GRAFANA_DEPLOY_ROOT/compose.grafana-public.yml" \
+    --profile grafana-public "$@"
+}
+grafana_compose config --quiet
+grafana_compose ps grafana grafana-entry
+```
+
+经批准更换配置/镜像并通过验证后，只操作这两个服务：
+
+```bash
+grafana_compose up -d --no-deps --pull never grafana grafana-entry
+```
+
+当前已运行，不需为访问页面重复执行。不要对整个监控项目执行`down`/`down -v`，不要覆盖基础编排、清数据库或卷；不要把示例.env空值当生产材料。镜像必须预先取得并核准确digest，拉取失败不静默替换版本或关闭校验。
+
+### 12.3 访问、账号与证书
+
+本机已受控交付账号文件到`D:/project/python/sparkrise/tmp/grafana-public-delivery/credentials.json`，公共CA在同目录`ca.crt`。目录ACL仅当前用户、Administrators和SYSTEM；路径是仓库外运行交付材料，不能提交Git、复制进镜像或公开README中的实际值。后续运维通过受控渠道取材料，不依赖他人的本地工作目录。
+
+- 公共CA SHA256：`b9414e6fe85c96378c34e2f9ed48106ff3479fa3b3d470b43a710cc8bd45b908`。
+- CA CurrentUser Root拇指纹：`FF0EF2E4860B4A31A95F804713127DB34FDE3DD4`；仅当前用户已安装，未安装到LocalMachine。
+- CA有效期：2026-12-15 18:46:48～2027-12-15 18:46:48（UTC+8）。服务证书IP SAN=47.117.60.42，有效期至2027-03-15 18:46:48（UTC+8）。
+- 服务证书SHA256：`2cfb9fb200c4dc0ea087041f8abae4d214ebb1501f1cd26a3f263a3af7c0e7f4`。
+
+新客户端先通过受控渠道核对CA指纹、安装所需信任，再打开公网地址。当前外部TLS用冻结CA验证成功，但既有Chrome窗口仍显示“不安全”，尚未证明该窗口已正确采纳信任。完整退出并重新打开浏览器后重新检查；仍有告警时核证书链/时钟/信任和代理，**不要忽略告警输入口令**。不关闭TLS校验，不发送私钥。到期前30/14/7天人工检查和安排受审续期，自动通知仍未验收。
+
+登录后在Dashboards→SparkRise查看系统与中间件、API/SSE、任务/worker/SQL恢复、AI/外发/备份4看板；Explore选择Prometheus查询`up`，选择Loki按`workload`筛选日志。普通查看按实际人员创建Viewer，管理员仅用于受控管理；Grafana数据源权限不是客户租户隔离，不给客户发运维账号。口令丢失走受审账户恢复，不清SQLite或随意换Key。
+
+### 12.4 安全与资源边界
+
+入口固定Host/Origin，仅Live路径允许WebSocket升级；覆盖代理头，剥离伪造身份、HTTP Basic/API Token和客户/console Cookie，只转发专用Grafana会话及必要expiry Cookie。关闭匿名、自助注册、公开分享/快照和外来代理认证。会话Secure/HttpOnly/Strict，空闲15分钟、最长4小时；注销撤销会话。
+
+入口登录限流每IP5次/分钟、突发5，普通请求30次/秒、突发100，每IP12连接/总128；Grafana另有5次失败保护，不对真管理员反复试错。入口CPU0.5/128MiB、Grafana1CPU/768MiB；查询超时30秒、响应10MiB/10000行/5000序列上限，Live20连接。这些是当前初值，未完成容量压测。
+
+Nginx访问日志仅方法/状态/耗时，不含URI、query、IP、Cookie或凭据，错误级别critical；Grafana关闭数据代理查询日志。本次敏感canary/口令/Key/session日志检查通过，只覆盖本次路径和观察窗口，不证明所有应用日志绝不泄漏。运维账号能查看平台日志，需限权和受控分享。
+
+### 12.5 已通过与未完成的验收
+
+| 范围 | 实际结果 |
+| --- | --- |
+| 目标Linux/配置 | 固定镜像运行、Nginx配置验证、只读Secret/网络成员及Grafana重启持久性通过 |
+| 服务器内真实TLS安全测试 | 23项通过：原生登录、匿名/Host/Origin/身份头/Cookie拒绝、Viewer越权403、会话撤销、Live101、默认口令拒绝、限流429、敏感日志检查和临时账号清理 |
+| 本机真实公网 | TCP8444成功、冻结CA校验TLS1.3、登录页200；原生会话登录/4看板详情/2数据源、Prometheus up查询5series、Loki实际日志1条、注销和复制旧会话401均通过 |
+| 实际浏览器 | Chrome和IAB已显示13.4登录页；Chrome证书提示与IAB自动化超时未闭合，登录后逐页点击/Explore/Live/注销尚未完成 |
+| 全链路监控 | 本包未重验全部业务指标/日志覆盖、告警接收人确认、异域失联、容量和完整灾备；已有监控阶段记录不等同本包再次验收 |
+
+看板空数据不能当健康或费用0；API可查不能冒充页面点击通过。无来源限制/无MFA、宿主root可读Secret、单机故障、自签信任/续期及第三方补丁维护均是残余风险。
+
+### 12.6 关闭入口与回退
+
+紧急只关闭公网入口，保留Grafana私网、采集和数据：
+
+```bash
+grafana_compose stop grafana-entry
+```
+
+若需撤销云入站，先核本次规则ID，仅撤目标组的8444规则，不改其他规则/绑定。发现鉴权绕过或敏感泄漏立即关闭入口；持续5xx、资源影响业务等也应停入口排查。不要全栈停止或清卷。
+
+一致备份在`/opt/sparkrise/backups/grafana-public-20261215/`，含旧元数据tar、冻结配置、旧镜像回退文件和manifest；tar SHA256为`d496514bf0f49f8661adb6f43bc843ed57a76c7ba183c22ac4f2820212195c10`。旧卷`sparkrise-observability_grafana-data`暂存、不作新实例依赖、不主动销毁。备份只证明本次Grafana本机回退准备，不是业务库恢复或离机灾备证明。
+
+Grafana版本回退必须停止新版writer，使用已冻结旧镜像及原卷/原配置恢复回环3000，绝不能让旧镜像读取新版数据库。保新卷以对账；回退会放弃新库切流后的元数据编辑，不承诺零损失。仅停入口不会回退数据库。停止使用专用CA时按准确拇指纹撤销当前用户的这一个信任，不删除其他证书。
+
+## 13. brandvault AI 服务（可选，2026-12-21）
+
+镜头级素材解析、素材检索（`AS-15`）、实拍混剪出片（`production.render`）由内网 brandvault 服务提供，代码在 `creative-evo/content-marketing-agent`，接口说明见该仓库 `docs/sparkrise-integration.md`。
+
+| 步骤 | 做法 |
+| --- | --- |
+| 构建镜像 | 在 content-marketing-agent 仓库根目录 `docker build -t brandvault:<git-sha> .`（不用 latest） |
+| 准备令牌 | 随机 32 字节以上写入宿主文件（0400），路径填 `BRANDVAULT_TOKEN_FILE`；同一值作为 D1 bootstrap 凭据 `brandvault_api_token` 发布给 web 与 worker-media |
+| 启动 | `BRANDVAULT_IMAGE=brandvault:<git-sha> docker compose -f compose.brandvault.yml up -d` |
+| 接入 | `SPARKRISE_BRANDVAULT_BASE_URL=http://sr-app-brandvault:8080`，重启 web 与 worker-media |
+| 回退 | `SPARKRISE_BRANDVAULT_BASE_URL` 置空并重启 web 与 worker-media：AS-15 恢复 503、出片恢复本机 ffmpeg、素材不再同步；brandvault 数据卷保留 |
+
+接入后的行为：
+
+- 素材解析（`asset.parse`）额外把版本交给 brandvault（异步，失败只记日志，不影响本解析）。品牌取素材所属节点最近的带品牌档案的祖先；许可取该版本最新一条 `asset_asset_license`，只有 `status=valid` 才传——无有效许可的素材能入库，但**检索不到、进不了成片**。
+- `AS-15` 必须带 `brand_id`（品牌节点），命中带 `chunk_id / kind / start_ts / end_ts / text`（秒）；以图搜图、按标签/日期过滤暂不支持，显式报错。
+- 出片：`request_id = sr-render-<task_id>`，worker 重投不会重复渲染；成片与出片凭证写入 `artifacts/{tenant}/production/render/{task}/video.mp4` 与 `manifest.json`；结算点数 = 冻结点数，`billing_command_id = render:<task_id>`。
+- 服务端写对象（`put_object`）改为按内网端点 `SPARKRISE_OBJECT_ENDPOINT` 签名（与 `head_object` 一致），不再绕公网端点。

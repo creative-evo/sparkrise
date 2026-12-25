@@ -87,12 +87,25 @@ class TestRoutesRegistered:
         assert "WL-160" in src
         assert "CG-01" in src
 
-    def test_create_returns_201(self) -> None:
+    def test_create_returns_202_run_accepted(self) -> None:
+        """D1（31:155）：VR-01 成功返回 202 严格 ``RunAccepted``，不再是 201。"""
         route = next(
             r for r in viral.router.routes
             if r.path == "/api/v1/viral/viral-items" and "POST" in r.methods
         )
-        assert route.status_code == 201
+        assert route.status_code == 202
+        assert route.response_model is viral.RunAccepted
+        # 首响应严格 RunAccepted：不得夹带 viral_id（资源 ID 经 run/VR-02/VR-06 取得）
+        assert set(viral.RunAccepted.model_fields) == {
+            "owner_service",
+            "run_id",
+            "command_id",
+            "status_url",
+            "events_url",
+            "status",
+            "revision",
+        }
+        assert "viral_id" not in viral.RunAccepted.model_fields
 
     def test_async_actions_return_202(self) -> None:
         """`VR-03` / `VR-05` 是异步受理，必须 202 不是 200。"""
@@ -145,9 +158,8 @@ class TestScopeFromAuth:
         assert "cap not in self.capabilities" in src
         assert "AUTH_SCOPE_MISSING" in src
 
-    def test_all_writes_require_content_edit(self) -> None:
+    def test_other_routes_keep_content_edit(self) -> None:
         for fn in (
-            viral.import_viral_item,
             viral.request_rewrite,
             viral.list_viral_items,
             viral.get_viral_item,
@@ -160,6 +172,12 @@ class TestScopeFromAuth:
             assert re.search(r"scope\.require\(.content_edit.\)", _code_of(fn)), (
                 fn.__name__
             )
+
+    def test_import_requires_plan_manage(self) -> None:
+        """`31:155`：VR-01 权限为 ``plan_manage``（导入即起分析 run）。"""
+        src = _code_of(viral.import_viral_item)
+        assert re.search(r"scope\.require\(.plan_manage.\)", src)
+        assert "content_edit" not in src
 
     def test_location_from_session_not_body(self) -> None:
         """库/工作空间是不可信来源不能指定的范围，只能来自会话。"""
@@ -221,6 +239,7 @@ class TestResponseWhitelist:
             viral.HandoffView,
             viral.RewriteAcceptedResponse,
             viral.HandoffAcceptedResponse,
+            viral.RunAccepted,
             viral.DeleteItemResponse,
         )
         forbidden = {
@@ -274,11 +293,35 @@ class TestRightsAndCompliance:
 
 class TestIdempotencyAndConcurrency:
     def test_import_dedupes_by_source_hash(self) -> None:
-        """素材表没有 command 列，``source_hash`` 就是「同一份来源」的指纹。"""
+        """重复导入回原受理：``find_by_source`` 命中后走 ``RunAccepted`` 而不是建第二条。"""
         src = _code_of(viral.import_viral_item)
         assert "find_by_source" in src
         assert re.search(r"if existing is not None", src)
-        assert "return _item_view(row)" in src
+        assert "return RunAccepted(" in src
+        assert re.search(r"run_refs\(.viral.", src)
+        # 同 UoW 建真实 run（run_type=viral_analyze）并绑定到素材
+        assert re.search(r"run_type=.viral_analyze.", src)
+        assert "bind_workflow_run" in src
+        # 两个返回分支（命中/新建）都回严格 RunAccepted；形状无 viral_id 由
+        # test_create_returns_202_run_accepted 与 test_viral_import_run.py 钉住
+        assert src.count("return RunAccepted(") == 2
+        assert src.count("**run_refs('viral'") == 2
+
+    def test_import_requires_idempotency_key(self) -> None:
+        src = _code_of(viral.import_viral_item)
+        assert "_require_idempotency_key(request)" in src
+        src_h = _code_of(viral._require_idempotency_key)
+        assert "http_status=422" in src_h
+        assert "VALIDATION_FAILED" in src_h
+
+    def test_import_request_contract_fields(self) -> None:
+        """`31:155`：``model_version_id`` / ``quote`` 必填，``import_type`` 为 url|file|text。"""
+        for name in ("model_version_id", "quote", "rights_declaration"):
+            assert viral.ImportItemRequest.model_fields[name].is_required(), name
+        import_type = viral.ImportItemRequest.model_fields["import_type"]
+        assert import_type.is_required()
+        # Literal 白名单：只放行 url / file / text
+        assert set(import_type.annotation.__args__) == {"url", "file", "text"}
 
     def test_confirm_is_idempotent(self) -> None:
         """已确认版本重复提交回当前状态，不重复推进 CAS。"""

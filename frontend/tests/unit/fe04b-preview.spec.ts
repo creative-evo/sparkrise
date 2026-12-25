@@ -69,7 +69,7 @@ function makeSnapshot(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
     stage: 'render',
     progress: 40,
     last_event_seq: 3,
-    revision: 2,
+    revision: '2',
     error_code: null,
     terminal: false,
     created_at: '2026-12-11T00:00:00Z',

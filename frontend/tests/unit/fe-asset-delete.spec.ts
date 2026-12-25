@@ -79,7 +79,7 @@ function makeAsset(overrides: Partial<AssetView> = {}): AssetView {
     degraded: false,
     error_code: null,
     current_version_id: null,
-    revision: 7,
+    revision: '7',
     created_at: '2026-12-10T00:00:00Z',
     updated_at: '2026-12-10T00:00:00Z',
     ...overrides,
@@ -101,7 +101,7 @@ function makeAvatar(overrides: Partial<AvatarView> = {}): AvatarView {
     status: 'active',
     rights_status: 'cleared',
     license_evidence_object_id: null,
-    revision: 5,
+    revision: '5',
     created_at: '2026-12-10T00:00:00Z',
     updated_at: '2026-12-10T00:00:00Z',
     ...overrides,
@@ -138,8 +138,8 @@ function primeApi(options: { assets: AssetView[]; recycle: AssetView[]; avatars?
           profile_kind: null,
           attributes: {},
           sort_order: index,
-          revision: 1,
-          tree_revision: 7,
+          revision: '1',
+          tree_revision: '7',
           ...node,
         })),
         next_cursor: null,
@@ -230,7 +230,7 @@ describe('移入回收站（soft）', () => {
     const [path, body] = postMock.mock.calls[0] as [string, Record<string, unknown>]
     expect(path).toBe('/api/v1/asset/assets/asset-1/deletion-requests')
     expect(body.mode).toBe('soft')
-    expect(body.expected_revision).toBe(7)
+    expect(body.expected_revision).toBe('7')
     // soft 不是危险动作：不能顺手带上 purge 的显式确认
     expect(body.confirm).toBe(false)
     expect(typeof body.command_id).toBe('string')
@@ -241,7 +241,7 @@ describe('移入回收站（soft）', () => {
 
 describe('彻底删除（purge）', () => {
   it('回收站里确认后发 mode=purge + confirm=true，且弹层写明「无法恢复」', async () => {
-    const deleted = makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })
+    const deleted = makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: '4' })
     primeApi({ assets: [], recycle: [deleted] })
     const wrapper = await mountAssetsPage()
 
@@ -270,14 +270,14 @@ describe('彻底删除（purge）', () => {
     expect(body.mode).toBe('purge')
     // purge 的前置条件：显式 confirm=true（后端 422 兜底，但不靠它兜底）
     expect(body.confirm).toBe(true)
-    expect(body.expected_revision).toBe(4)
+    expect(body.expected_revision).toBe('4')
 
     wrapper.unmount()
   })
 
   it('彻底删除后那条从回收站消失（refetch 拿到空列表 → 弹窗空态）', async () => {
     // 后端已定稿：purge 会把素材主档标成 `deleting`，AS-14 回收站查询不再列出它
-    const recycle: AssetView[] = [makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })]
+    const recycle: AssetView[] = [makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: '4' })]
     primeApi({ assets: [], recycle })
     postMock.mockImplementation(async (path: string) => {
       if (path === '/api/v1/asset/assets/asset-9/deletion-requests') {
@@ -319,7 +319,7 @@ describe('彻底删除（purge）', () => {
 
 describe('从回收站恢复（restore）', () => {
   it('确认后发 mode=restore + expected_revision，且不带 confirm（不是危险动作）', async () => {
-    const deleted = makeAsset({ asset_id: 'asset-7', status: 'deleted', revision: 5 })
+    const deleted = makeAsset({ asset_id: 'asset-7', status: 'deleted', revision: '5' })
     primeApi({ assets: [], recycle: [deleted] })
     const wrapper = await mountAssetsPage()
 
@@ -340,7 +340,7 @@ describe('从回收站恢复（restore）', () => {
     const [path, body] = postMock.mock.calls[0] as [string, Record<string, unknown>]
     expect(path).toBe('/api/v1/asset/assets/asset-7/deletion-requests')
     expect(body.mode).toBe('restore')
-    expect(body.expected_revision).toBe(5)
+    expect(body.expected_revision).toBe('5')
     // 恢复要落到一个项目节点上（后端 AS-13 必填且校验同库 project）
     expect(body.business_node_id).toBe('node-proj')
     // 恢复不是危险动作：不能顺手带上 purge 的显式确认
@@ -356,7 +356,7 @@ describe('从回收站恢复（restore）', () => {
   })
 
   it('恢复失败（409 同内容重复）原样显示服务端原因', async () => {
-    const deleted = makeAsset({ asset_id: 'asset-8', status: 'deleted', revision: 2 })
+    const deleted = makeAsset({ asset_id: 'asset-8', status: 'deleted', revision: '2' })
     primeApi({ assets: [], recycle: [deleted] })
     postMock.mockRejectedValue(
       new ApiError({
@@ -423,7 +423,7 @@ describe('删除失败：409 仍被活跃引用', () => {  it('原样显示服�
 describe('项目标签可写（AS-10 PATCH）', () => {
   it('保存时 body 带上 project_tags，且 If-Match 用的是当前 revision', async () => {
     primeApi({ assets: [makeAsset({ project_tags: ['双十一'] })], recycle: [] })
-    patchMock.mockResolvedValue(makeAsset({ project_tags: ['双十一', '新品'], revision: 8 }))
+    patchMock.mockResolvedValue(makeAsset({ project_tags: ['双十一', '新品'], revision: '8' }))
     const wrapper = await mountAssetsPage()
 
     // 选中素材 → 右侧面板出现元数据表单
@@ -464,7 +464,7 @@ describe('项目标签可写（AS-10 PATCH）', () => {
  */
 describe('回收站以弹窗形式打开（AS-14）', () => {
   it('点「回收站 (n)」之前不渲染，点了才出现弹窗', async () => {
-    const deleted = makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })
+    const deleted = makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: '4' })
     primeApi({ assets: [], recycle: [deleted] })
     const wrapper = await mountAssetsPage()
 
@@ -587,7 +587,7 @@ describe('清空回收站（POST /recycle-bin/clear-requests）', () => {
   it('非空时出现按钮：点→就地确认→发 confirm=true + command_id，结果显示 processed 且列表清空', async () => {
     // 后端已定稿：清空后 `GET /recycle-bin` 不再返回已标清理的行（AS-14 排除
     // `status='deleting'`），所以这里用可变数组模拟「清空后列表真的空了」
-    const recycle: AssetView[] = [makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })]
+    const recycle: AssetView[] = [makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: '4' })]
     primeApi({ assets: [], recycle })
     postMock.mockImplementation(async (path: string) => {
       if (path === '/api/v1/asset/recycle-bin/clear-requests') {
@@ -644,7 +644,7 @@ describe('清空回收站（POST /recycle-bin/clear-requests）', () => {
   })
 
   it('被活跃引用跳过时说明跳过数量，不只报成功', async () => {
-    const kept = makeAsset({ asset_id: 'asset-10', status: 'deleted', revision: 3 })
+    const kept = makeAsset({ asset_id: 'asset-10', status: 'deleted', revision: '3' })
     primeApi({ assets: [], recycle: [kept] })
     postMock.mockResolvedValue({
       status: 'cleared',
@@ -668,7 +668,7 @@ describe('清空回收站（POST /recycle-bin/clear-requests）', () => {
   })
 
   it('失败时显示服务端 message 与人话原因，不静默', async () => {
-    const deleted = makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: 4 })
+    const deleted = makeAsset({ asset_id: 'asset-9', status: 'deleted', revision: '4' })
     primeApi({ assets: [], recycle: [deleted] })
     postMock.mockRejectedValue(
       new ApiError({
@@ -725,7 +725,7 @@ describe('配置数字人（AS-19 PATCH /avatars）', () => {
       },
     })
     primeApi({ assets: [], recycle: [], avatars: [avatar] })
-    patchMock.mockResolvedValue({ ...avatar, revision: 6, avatar_name: '口播小美 2' })
+    patchMock.mockResolvedValue({ ...avatar, revision: '6', avatar_name: '口播小美 2' })
     const wrapper = await mountAssetsPage()
 
     // 卡片上显示音色 / 语速 / 模板（原型同款）

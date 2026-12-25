@@ -59,6 +59,9 @@ class ViralPayload(BaseModel):
 
     viral_id: str
     result: ViralResult | None = None
+    #: 可直接拆解的字幕/文案文本（`viral_analyze` 执行器从素材读出的输入）。
+    #: 链接/文件没有本地文本时留空：由端口显式失败，绝不编造结构。
+    text: str | None = None
 
 
 async def handle_viral(session: Any, envelope: Any) -> dict[str, Any]:

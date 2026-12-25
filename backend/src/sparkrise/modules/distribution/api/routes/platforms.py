@@ -30,6 +30,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.modules.distribution.infrastructure.persistence.repositories import (
     PlatformAccountRepository,
 )
@@ -70,7 +71,7 @@ class PlatformAccountView(BaseModel):
     rpa_enabled: bool
     scopes: list[str]
     credential_version: int
-    revision: int
+    revision: RevisionInt
     created_at: datetime
 
 

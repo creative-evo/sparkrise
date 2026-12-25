@@ -36,29 +36,132 @@ export interface OutcomeView {
 }
 
 /**
- * 单条子任务 → 展示语义。
+ * 单条子任务 → 展示语义（D3：按证据派生）。
+ *
+ * 优先用后端派生字段（`outbound_state` / `platform_state` / `progress_stage` /
+ * `next_action` / `resend_allowed`）；旧响应没有派生字段时回退到
+ * `outcome_state`，但 `confirmed` 也**不再称「已发布」**（平台已接收 ≠ 已公开），
+ * `unknown` 只给查单、**不给转导出**（63 §C1.4：禁止引导手工补发）。
  *
  * 未识别的 `outcome_state` 一律按 `pending` 处理：宁可让用户多点一次「查单」，
  * 也不能把没见过的值当成成功。
  */
 export function describeOutcome(task: PublishTaskView): OutcomeView {
-  switch (task.outcome_state) {
-    case 'confirmed':
+  const outbound = task.outbound_state ?? null
+  const platform = task.platform_state ?? null
+  if (outbound === 'unknown') {
+    return {
+      label: '结果待核实，暂勿重复发布',
+      tone: 'pending',
+      canReconcile: true,
+      canExport: false,
+      explanation:
+        '外发可能已发生但平台回执缺失：先按原命令查单核实，别重复发布，也不要引导手工补发。',
+    }
+  }
+  if (outbound === 'submitted') {
+    if (platform === 'public') {
       return {
-        label: '已确认发布',
+        label: '已公开',
         tone: 'confirmed',
         canReconcile: false,
         canExport: false,
-        explanation: '平台回执确认已发布。',
+        explanation: '平台已核验公开（核验时间以平台回执为准）。',
+      }
+    }
+    if (platform === 'under_review') {
+      return {
+        label: '审核中',
+        tone: 'pending',
+        canReconcile: false,
+        canExport: false,
+        explanation: '平台已接收，作品审核中；公开状态尚未核验。',
+      }
+    }
+    if (platform === 'rejected') {
+      return {
+        label: '平台拒收',
+        tone: 'rejected',
+        canReconcile: false,
+        canExport: true,
+        explanation: '平台已接收但审核未通过：按平台原因修改后仅单目标处理，不自动重试。',
+      }
+    }
+    return {
+      label: '平台已接收，公开状态未核验',
+      tone: 'confirmed',
+      canReconcile: false,
+      canExport: false,
+      explanation:
+        '平台已接收并返回回执，但不代表作品已公开可见；有审核证据才显示审核中或已公开。',
+    }
+  }
+  if (outbound === 'rejected') {
+    return {
+      label: '平台拒收',
+      tone: 'rejected',
+      canReconcile: true,
+      canExport: true,
+      explanation: '平台以规则拒收（如内容违规）；改文案后仅单目标重试或转手动导出。',
+    }
+  }
+  if (outbound === 'failed') {
+    return {
+      label: '发布失败（平台未创建）',
+      tone: 'failed',
+      canReconcile: true,
+      canExport: true,
+      explanation: '平台明确返回失败或未创建作品；可仅单目标重试，或转手动导出。',
+    }
+  }
+  if (outbound === 'not_called') {
+    const stage = task.progress_stage
+    if (stage === 'cancelled') {
+      return {
+        label: '已取消',
+        tone: 'pending',
+        canReconcile: false,
+        canExport: false,
+        explanation: '任务已取消，未向平台发送任何内容。',
+      }
+    }
+    if (stage === 'uploading' || stage === 'submitting') {
+      return {
+        label: '已受理、待排期或上传中',
+        tone: 'pending',
+        canReconcile: false,
+        canExport: false,
+        explanation: '正在上传/提交素材，尚未得到平台结论；此时不要重复提交。',
+      }
+    }
+    const manual = task.next_action === 'download_or_verify'
+    return {
+      label: '已受理、待排期或上传中',
+      tone: 'pending',
+      canReconcile: false,
+      canExport: manual,
+      explanation: manual
+        ? '该目标走导出/手机辅助：导出素材后到平台手动发布；导出不等于已发布。'
+        : '已受理，尚未调用平台接口；入队不等于已发出，稍后刷新回执。',
+    }
+  }
+  switch (task.outcome_state) {
+    case 'confirmed':
+      return {
+        label: '平台已接收，公开状态未核验',
+        tone: 'confirmed',
+        canReconcile: false,
+        canExport: false,
+        explanation:
+          '平台已接收并返回回执；公开状态尚未核验（旧「已发布」不追溯认定公开）。',
       }
     case 'unknown':
       return {
-        label: '待确认（平台回执未知）',
+        label: '结果待核实，暂勿重复发布',
         tone: 'pending',
         canReconcile: true,
-        canExport: true,
-        explanation:
-          '已提交但没拿到平台回执：可能已发出，也可能没发出。先查单确认，别直接重发。',
+        canExport: false,
+        explanation: '可能已发出，也可能没发出：先查单确认，别直接重发或引导手工补发。',
       }
     case 'failed':
       return {
@@ -78,11 +181,11 @@ export function describeOutcome(task: PublishTaskView): OutcomeView {
       }
     default:
       return {
-        label: `待确认（未识别结果 ${task.outcome_state}）`,
+        label: `结果待核实（未识别结果）`,
         tone: 'pending',
         canReconcile: true,
-        canExport: true,
-        explanation: '结果值不在已知范围内，按「待确认」处理：先查单。',
+        canExport: false,
+        explanation: '结果值不在已知范围内，按「结果待核实」处理：先查单。',
       }
   }
 }
@@ -119,7 +222,7 @@ export function summarizeOutcomes(tasks: PublishTaskView[]): OutcomeSummary {
         unknown += 1
     }
   }
-  const parts = [`${confirmed} 成功`]
+  const parts = [`${confirmed} 平台已接收`]
   if (unknown > 0) {
     parts.push(`${unknown} 待确认`)
   }

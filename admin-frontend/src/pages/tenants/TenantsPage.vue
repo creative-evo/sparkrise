@@ -17,8 +17,8 @@
  *
  * ## expected_revision 取自列表的 `revision`
  *
- * MG-05 的 TenantSummary 已返回 `revision`（行修订号，与客户侧同源），
- * 停用/恢复直接把它转成十进制字符串填入 `expected_revision`。
+ * MG-05 的 TenantSummary 已返回 `revision`（行修订号，与客户侧同源，十进制字符串），
+ * 停用/恢复原样填入 `expected_revision`（不 `Number()`，`31:8` §1）。
  * **不让操作者手填**：手填等于允许提交一个猜的版本号，既会 CAS 失败，
  * 也可能批准到错误的对象状态上。
  */
@@ -29,6 +29,7 @@ import { useAdminSessionStore } from '@/app/providers/admin-session'
 import { adminQueryKey } from '@/app/providers/query'
 import { api, ENDPOINTS } from '@/app/providers/http'
 import { ApiError, describeAdminError } from '@/shared/api/errors'
+import { parseRevisionOrNull } from '@/shared/api/revision'
 import { REASON } from '@/shared/api/types'
 import type { OperationView, Page, TenantSummary } from '@/shared/api/types'
 import Button from '@/shared/ui/Button/Button.vue'
@@ -153,6 +154,9 @@ function validate(): boolean {
     }
   } else if (!targetTenant.value) {
     issues.target = '请从列表中选择要操作的租户'
+  } else if (parseRevisionOrNull(targetTenant.value.revision) === null) {
+    // 列表 revision 是 CAS 的 expected_revision 唯一来源：非法就不提交，刷新后重试
+    issues.target = '目标租户的修订号不是合法的正十进制字符串，请刷新列表后重试'
   }
   fieldIssues.value = issues
   return Object.keys(issues).length === 0
@@ -182,7 +186,7 @@ async function submitApply() {
         }
       : {
           // 目标已存在：expected_revision 直接取列表的行修订号，不手填
-          expected_revision: String(tenant?.revision ?? ''),
+          expected_revision: tenant?.revision ?? '',
           reason_code: form.reasonCode.trim(),
         }
 

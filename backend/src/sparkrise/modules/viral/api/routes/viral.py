@@ -4,7 +4,7 @@
 
 | ID | 方法/路径 | 状态码 | 本文件 |
 | --- | --- | --- | --- |
-| VR-01 | ``POST /viral-items`` | 201 / 200（幂等命中） | ✅ |
+| VR-01 | ``POST /viral-items`` | 202（严格 ``RunAccepted``，无 ``viral_id``） | ✅ |
 | VR-02 | ``GET /viral-items/{viral_id}`` | 200 | ✅ |
 | VR-03 | ``POST /viral-items/{viral_id}/rewrite-requests`` | 202 | ✅ |
 | VR-04 | ``POST /viral-versions/{version_id}/confirmations`` | 200 | ✅ |
@@ -67,7 +67,8 @@ import hashlib
 import json
 import secrets
 from datetime import datetime
-from typing import Any
+from decimal import Decimal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -76,12 +77,15 @@ from sparkrise.common.contracts.errors import (
     ConflictError,
     DependencyUnavailableError,
     ForbiddenError,
+    IdempotencyKeyReusedError,
     NotFoundError,
     ReasonCode,
     UnauthenticatedError,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.contracts.run_refs import run_refs
+from sparkrise.common.workflow import WorkflowRunRepository
 from sparkrise.modules.production.application.ports.viral_handoff import (
     parse_handoff_quote,
 )
@@ -230,6 +234,23 @@ def _idempotency_key(request: Request) -> str | None:
     return key
 
 
+def _require_idempotency_key(request: Request) -> str:
+    """`VR-01` 的 ``Idempotency-Key`` **必填**（`31` §1：write 必须带）。
+
+    缺头按语义校验失败返回 422 ``E0001``（与 FastAPI 校验错误同码），
+    不像 ``VR-05`` 那样退回派生键——受理入口要能明确区分「重复点击」
+    与「两个不同意图」，缺键就重放不了原 run。
+    """
+    key = _idempotency_key(request)
+    if key is None:
+        raise ValidationError(
+            message="缺少 Idempotency-Key 头（VR-01 必填，16~128 字符）",
+            reason=ReasonCode.VALIDATION_FAILED,
+            http_status=422,
+        )
+    return key
+
+
 # ---------------------------------------------------------------------------
 # 响应模型（**显式白名单**）
 # ---------------------------------------------------------------------------
@@ -258,13 +279,13 @@ class ViralItemView(BaseModel):
     compliance_confirmed: bool
     infringement_risk: bool
     rights_declared: bool
-    source_revision: int
+    source_revision: RevisionInt
     source_hash: str | None
     current_version_id: str | None
     error_code: str | None
     deleted_at: datetime | None
     created_at: datetime
-    revision: int
+    revision: RevisionInt
 
 
 class ViralItemPage(BaseModel):
@@ -300,7 +321,7 @@ class ViralVersionView(BaseModel):
     knowledge_ids: list[str]
     source_snapshot: dict[str, Any]
     created_at: datetime
-    revision: int
+    revision: RevisionInt
 
 
 class ViralVersionSummaryView(BaseModel):
@@ -342,7 +363,7 @@ class HandoffView(BaseModel):
     status: str
     error_code: str | None
     created_at: datetime
-    revision: int
+    revision: RevisionInt
 
 
 class RewriteAcceptedResponse(BaseModel):
@@ -389,6 +410,28 @@ class HandoffAcceptedResponse(BaseModel):
     events_url: str
 
 
+class RunAccepted(BaseModel):
+    """`VR-01`：导入受理回执（202）。**严格 `RunAccepted`，不含 ``viral_id``**。
+
+    `31` §4/§27 冻结的七个字段（``extra="forbid"``，一个不多一个不少）：
+    ``owner_service, run_id, command_id, status_url, events_url, status, revision``。
+
+    首响应刻意不给资源 ID：受理只代表「viral + 分析 run 已落库」，
+    资源 ID 经原 run（``aggregate_id``）/``VR-02``/``VR-06`` 取得。
+    ``status_url`` / ``events_url`` 由 :func:`run_refs` 生成，前端不自己拼。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    owner_service: str
+    run_id: str
+    command_id: str
+    status_url: str
+    events_url: str
+    status: str
+    revision: RevisionInt
+
+
 class DeleteItemResponse(BaseModel):
     """`VR-09`：软删回执。**返回 ``deleted_at`` 而非 204 空响应。**"""
 
@@ -397,7 +440,7 @@ class DeleteItemResponse(BaseModel):
     viral_id: str
     status: str
     deleted_at: datetime
-    revision: int
+    revision: RevisionInt
 
 
 # ---------------------------------------------------------------------------
@@ -406,18 +449,37 @@ class DeleteItemResponse(BaseModel):
 
 
 class ImportItemRequest(BaseModel):
-    """`VR-01`：导入爆款素材。
+    """`VR-01`：导入爆款素材（`31:155` 白名单，``extra="forbid"``）。
 
-    ``rights_declaration`` **必填**——版权合规第一道门。缺了直接 400，
-    绝不能吞成 500，更不能默认放行。
+    | 字段 | 说明 |
+    | --- | --- |
+    | ``import_type`` | ``url`` / ``file`` / ``text``（``file`` 内部映射 ``object``） |
+    | 来源 | ``url`` 必填 ``source_url``；``file`` 必填 ``source_object_id``；``text`` 必填 ``source_text`` |
+    | ``rights_declaration`` | **必填**：版权合规第一道门，缺/空 → 400 |
+    | ``model_version_id`` | **必填**：当前范围可用的已封版模型（`31` §2） |
+    | ``quote`` | **必填**：本次受理的有效报价（服务器校验，不由前端定价） |
+
+    ``business_node_id`` 与 ``compliance_confirmed`` 沿用既有导入语义
+    （节点归属 + 用户显式合规确认）；``source_key`` 保留为文件来源的
+    去重辅助指纹（同一份文件重复导入回原受理）。
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    import_type: str = Field(description="url / text / object")
+    import_type: Literal["url", "file", "text"] = Field(
+        description="url / file / text（file 需要 source_object_id）"
+    )
     business_node_id: str = Field(min_length=1, max_length=150)
     rights_declaration: dict[str, Any] = Field(
         description="权利声明：自有/已授权/公开内容等，必填"
+    )
+    model_version_id: str = Field(
+        min_length=1,
+        max_length=150,
+        description="结构拆解使用的已封版模型版本（当前范围可用）",
+    )
+    quote: dict[str, Any] = Field(
+        description="本次受理的有效报价（quote_id/action/cost_points 等）"
     )
     source_url: str | None = Field(default=None, max_length=1024)
     source_key: str | None = Field(default=None, max_length=1024)
@@ -542,46 +604,91 @@ def _decode_cursor(cursor: str) -> tuple[datetime, str]:
 
 
 # ---------------------------------------------------------------------------
-# VR-01 导入素材（写，幂等 + rights_declaration 硬门槛）
+# VR-01 导入素材（写，202 严格 RunAccepted + 同 UoW 建 viral/run/Outbox）
 # ---------------------------------------------------------------------------
 
+#: 结构拆解 run 的二次预算（与 insight ``start_run`` 同口径：非点数动作给
+#: 最小正值而不是伪造大额度；外呼由 ``CAP_VIRAL_ANALYZE`` 端口承担）
+_ANALYZE_MAX_STEPS = 20
+_ANALYZE_MAX_TOKENS = 1
 
-@router.post(
-    "/viral-items", response_model=ViralItemView, status_code=201
-)
-async def import_viral_item(
-    body: ImportItemRequest,
-    request: Request,
-) -> ViralItemView:
-    """`VR-01`：登记一条爆款素材，等结构拆解 run 产出 ``structure``/``hooks``。
 
-    ## 为什么结构是占位而不是必填
+@router.post("/viral-items", response_model=RunAccepted, status_code=202)
+async def import_viral_item(body: ImportItemRequest, request: Request) -> RunAccepted:
+    """`VR-01`：受理爆款素材导入，返回 202 严格 `RunAccepted`（**无 ``viral_id``**）。
 
-    `03` §2 VR-01 的输入要点只有「受控URL/验证文件/文本及权利声明」——
-    结构拆解是**异步 run 的产出**（`VR-03` 之前的 ``structuring`` 阶段），
-    不可能在导入时由客户端给出。表上 ``structure_json`` 又是 NOT NULL，
-    所以这里落一个显式的「未就绪」占位，等 ``mark_structured`` 覆盖。
-    不填假结构、也不让客户端自报结构。
+    ## 同一 UoW 落三件事
 
-    ## 幂等
+    ```
+    viral(status=imported, structure=占位)
+    + workflow_run(run_type=viral_analyze, command_id="run:<Idempotency-Key>")
+    + Outbox(RunStateChanged → sr.run.dispatch.viral，由 WorkflowRunRepository.start 同事务写)
+    ```
 
-    素材表没有 command 列，但 ``source_hash`` 就是「同一份来源」的指纹：
-    同一租户同一库内同来源重复导入，返回**已存在的那一条**（200 语义，
-    由 ``status_code`` 声明的 201 只在真正新建时成立，见下方分支）。
+    之后由 worker 的 ``("viral", "viral_analyze")`` 执行器取文本、
+    调既有 ``handle_viral`` 回写结构（双版本守卫）。
+
+    ## 幂等与重复导入
+
+    - 同一 ``Idempotency-Key`` 重放：``find_by_source`` 命中上一次建出的
+      viral → 回原 run 的回执（不建第二条素材、不二次建 run/扣费）；
+    - 同一来源、新幂等键：同样回原 viral 的 run 回执；历史 201 老记录没有 run
+      的，用稳定 command（``run:viral-import:{viral_id}``）补建一次（幂等）；
+    - 同键但来源不同：``start`` 幂等命中别人的 run → 409 ``E0010``，不绑错。
+
+    ## 为什么结构是占位
+
+    结构拆解是异步 run 的产出，客户端不能自报结构；表上 ``structure_json``
+    是 NOT NULL，所以落显式「未就绪」占位，等 ``mark_structured`` 覆盖。
+    不填假结构。
+
+    ## 权限
+
+    `31:155`：``plan_manage``（导入即起分析 run，属付费分析入口）。
     """
     from sparkrise.common.db import session_scope
 
     scope = current_scope(request)
-    scope.require("content_edit")
+    scope.require("plan_manage")
     workspace_id, library_id = scope.location()
+    idem_key = _require_idempotency_key(request)
     if not body.rights_declaration:
         # 版权合规第一道门：明确 400，绝不吞成 500 也绝不默认放行
         raise ValidationError(
             message="缺少 rights_declaration（版权权利声明），不能导入素材",
             reason=ReasonCode.VALIDATION_FAILED,
         )
+    if not body.quote:
+        raise ValidationError(
+            message="缺少有效报价（quote），不能受理导入",
+            reason=ReasonCode.POLICY_MISSING,
+        )
+    # 合同 ``import_type=file`` 映射到内部仓储/表的 ``object`` 语义（source_object_id）
+    source_type = "object" if body.import_type == "file" else body.import_type
+    if body.import_type == "url" and not (
+        body.source_url and body.source_url.strip()
+    ):
+        raise ValidationError(
+            message="import_type=url 时 source_url 必填",
+            reason=ReasonCode.VALIDATION_FAILED,
+        )
+    if body.import_type == "text" and not (
+        body.source_text and body.source_text.strip()
+    ):
+        raise ValidationError(
+            message="import_type=text 时 source_text 必填",
+            reason=ReasonCode.VALIDATION_FAILED,
+        )
+    if body.import_type == "file" and not (
+        body.source_object_id and body.source_object_id.strip()
+    ):
+        raise ValidationError(
+            message="import_type=file 时 source_object_id 必填",
+            reason=ReasonCode.VALIDATION_FAILED,
+        )
 
     repo = ViralRepository()
+    runs = WorkflowRunRepository("viral")
     state = request.app.state.sr
 
     async with session_scope(state.engine) as db:
@@ -595,14 +702,59 @@ async def import_viral_item(
             source_object_id=body.source_object_id,
         )
         if existing is not None:
-            # 幂等命中：同一份来源已导入过，返回原记录而不是建第二条
-            row = await repo.get(
-                db, tenant_id=scope.tenant_id, viral_id=existing["viral_id"]
-            )
-            await db.commit()
+            # 重复导入：回原素材的受理回执（不新建第二条、不二次建 run）
+            viral_id = str(existing["viral_id"])
+            row = await repo.get(db, tenant_id=scope.tenant_id, viral_id=viral_id)
             if row is None:
                 raise NotFoundError(message="素材不存在")
-            return _item_view(row)
+            run_id = row.get("workflow_run_id")
+            if not run_id:
+                # 历史 201 老记录没有 run：稳定 command 补建一次（幂等），仍回 202
+                run = await runs.start(
+                    db,
+                    tenant_id=scope.tenant_id,
+                    run_type="viral_analyze",
+                    aggregate_type="viral",
+                    aggregate_id=viral_id,
+                    aggregate_revision=1,
+                    command_id=f"run:viral-import:{viral_id}",
+                    input_payload={
+                        "viral_id": viral_id,
+                        "import_type": str(row["import_type"]),
+                        "source_revision": int(row["source_revision"]),
+                        "model_version_id": body.model_version_id,
+                    },
+                    max_steps=_ANALYZE_MAX_STEPS,
+                    max_tokens=_ANALYZE_MAX_TOKENS,
+                    max_cost=Decimal("0"),
+                    workspace_id=workspace_id,
+                    library_id=library_id,
+                    business_node_id=str(row.get("business_node_id") or library_id),
+                    scope_snapshot={
+                        "tenant_id": scope.tenant_id,
+                        "workspace_id": workspace_id,
+                        "library_id": library_id,
+                    },
+                )
+                run_id = str(run["run_id"])
+                await repo.bind_workflow_run(
+                    db,
+                    tenant_id=scope.tenant_id,
+                    viral_id=viral_id,
+                    workflow_run_id=run_id,
+                )
+            run_row = await runs.get(
+                db, tenant_id=scope.tenant_id, run_id=str(run_id)
+            )
+            if run_row is None:
+                raise NotFoundError(message="分析 run 不存在")
+            await db.commit()
+            return RunAccepted(
+                command_id=str(run_row["command_id"]),
+                status=str(run_row["status"]),
+                revision=int(run_row["revision"]),
+                **run_refs("viral", str(run_row["run_id"])),
+            )
 
         created = await repo.import_source(
             db,
@@ -610,7 +762,7 @@ async def import_viral_item(
             workspace_id=workspace_id,
             library_id=library_id,
             business_node_id=body.business_node_id,
-            import_type=body.import_type,
+            import_type=source_type,
             # 结构未就绪的显式占位：status 会停在 imported 直到 run 回写
             structure={"status": "pending_analysis", "schema_version": 1},
             hooks=[],
@@ -621,14 +773,57 @@ async def import_viral_item(
             source_object_id=body.source_object_id,
             compliance_confirmed=body.compliance_confirmed,
         )
-        row = await repo.get(
-            db, tenant_id=scope.tenant_id, viral_id=created["viral_id"]
+        viral_id = str(created["viral_id"])
+        command_id = f"run:{idem_key}"
+        run = await runs.start(
+            db,
+            tenant_id=scope.tenant_id,
+            run_type="viral_analyze",
+            aggregate_type="viral",
+            aggregate_id=viral_id,
+            aggregate_revision=1,
+            command_id=command_id,
+            # 只放标识与来源类型：原文不进队列/Outbox，执行器从本域表读
+            input_payload={
+                "viral_id": viral_id,
+                "import_type": source_type,
+                "source_revision": 1,
+                "model_version_id": body.model_version_id,
+            },
+            max_steps=_ANALYZE_MAX_STEPS,
+            max_tokens=_ANALYZE_MAX_TOKENS,
+            max_cost=Decimal("0"),
+            workspace_id=workspace_id,
+            library_id=library_id,
+            business_node_id=body.business_node_id,
+            scope_snapshot={
+                "tenant_id": scope.tenant_id,
+                "workspace_id": workspace_id,
+                "library_id": library_id,
+            },
+        )
+        if not run["created"]:
+            # 同幂等键但来源指纹未命中：旧 run 属于别的导入意图，不能绑错，
+            # 也不能把新素材留在库里 → E0010 并随 UoW 回滚
+            raise IdempotencyKeyReusedError(
+                message="Idempotency-Key 已用于其他导入请求",
+                reason=ReasonCode.IDEMPOTENCY_KEY_HASH_MISMATCH,
+            )
+        run_id = str(run["run_id"])
+        await repo.bind_workflow_run(
+            db,
+            tenant_id=scope.tenant_id,
+            viral_id=viral_id,
+            workflow_run_id=run_id,
         )
         await db.commit()
 
-    if row is None:
-        raise NotFoundError(message="素材不存在")
-    return _item_view(row)
+    return RunAccepted(
+        command_id=command_id,
+        status=str(run["status"]),
+        revision=int(run["revision"]),
+        **run_refs("viral", run_id),
+    )
 
 
 # ---------------------------------------------------------------------------

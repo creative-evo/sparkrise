@@ -33,7 +33,8 @@ class TestRegistryTable:
     def test_has_the_21_registered_metrics(self) -> None:
         names = [s.name for s in metrics.METRIC_SPECS]
         # 59 §3.6 M-01~M-21 + 用户批准新增的连接池 4 条（M-22~M-25）
-        assert len(names) == 25
+        # + 66 §14.1 监控信号 6 条（2026-12-25 用户批准）
+        assert len(names) == 31
         for probe in (
             "sr_http_requests_total",
             "sr_metrics_payload_bytes",

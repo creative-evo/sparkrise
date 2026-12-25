@@ -8,7 +8,7 @@
 --   - 43 §4.2：按实际 inventory 下发
 --
 -- **不授**：CREATE/ALTER/DROP（属 sr_migrate）、GRANT OPTION、FILE、SUPER
--- 表数：111 / 185
+-- 表数：115 / 189
 
 SET NAMES utf8mb4;
 USE `sparkrise`;
@@ -83,6 +83,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_idempotency_record`
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_import_row_error` TO 'sr_w_bc'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_inbox_receipt` TO 'sr_w_bc'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_iteration_suggestion` TO 'sr_w_bc'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_market_budget` TO 'sr_w_bc'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_market_call` TO 'sr_w_bc'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_market_evidence` TO 'sr_w_bc'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_market_query` TO 'sr_w_bc'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_metric_observation` TO 'sr_w_bc'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_outbox_event` TO 'sr_w_bc'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`insight_report` TO 'sr_w_bc'@'%';

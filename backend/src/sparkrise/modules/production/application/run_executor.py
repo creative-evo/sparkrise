@@ -171,6 +171,110 @@ async def execute_render_run(
     )
 
 
+async def _task_id_for_edit(
+    session: Any, *, tenant_id: str, edit_id: str
+) -> str:
+    """按 ``edit_id`` 取该编辑版本的 ``task_id``（PR-06 run 的 aggregate_id 是 edit_id）。"""
+    from sqlalchemy import text
+
+    row = (
+        await session.execute(
+            text(
+                "SELECT task_id FROM production_edit_version"
+                " WHERE tenant_id = :t AND edit_id = :eid LIMIT 1"
+            ),
+            {"t": tenant_id, "eid": edit_id},
+        )
+    ).mappings().first()
+    if row is None or not row.get("task_id"):
+        raise NotFoundError(message=f"编辑版本 {edit_id} 不存在或缺少 task_id")
+    return str(row["task_id"])
+
+
+async def execute_render_confirm_run(
+    session: Any,
+    run: dict[str, Any],
+    envelope: Any,
+    ctx: Any = None,
+    *,
+    lease: dict[str, Any],
+) -> dict[str, Any]:
+    """``production.render_confirm``：W4 唯一交接——确认渲染 → 实际渲染（``handle_render``）。
+
+    PR-06 建 run 时 aggregate_id 写的是 ``edit_id``（见 edits.py ``confirm_edit_version``）。
+    这里按 ``edit_id`` 查编辑版本拿到 ``task_id``，走既有的 ``production.render``
+    处理器（``handle_render`` → ``CAP_PRODUCTION_RENDER`` 端口：配了 brandvault 时
+    就是 ``BrandvaultRenderAdapter``），把「确认」推进到真实出片与结算。
+
+    重复投递/重启：``handle_render`` 幂等（任务已终态直接 ``unchanged``），
+    这里照常收尾 run。
+    """
+    tenant_id = str(run["tenant_id"])
+    run_id = str(run["run_id"])
+    edit_id = str(run.get("aggregate_id") or "")
+    task_id = await _task_id_for_edit(session, tenant_id=tenant_id, edit_id=edit_id)
+    result = await handle_render(
+        session, _InnerEnvelope(scope=envelope.scope, payload={"task_id": task_id}), ctx
+    )
+    # W4 采纳：渲染完成（task ready）后把编辑版本置 ready 并登记 output_key
+    # （66 §13.1「确认渲染 → 实际渲染的唯一交接 + 登记正式版本」）。
+    if str(result.get("status") or "") == "ready":
+        await _adopt_render(session, tenant_id=tenant_id, edit_id=edit_id, task_id=task_id)
+    return await _finish_if_done(
+        session, tenant_id=tenant_id, run_id=run_id, lease=lease, result=result
+    )
+
+
+async def _adopt_render(
+    session: Any, *, tenant_id: str, edit_id: str, task_id: str
+) -> None:
+    """把渲染完成的产物登记到编辑版本（``status=ready``，``output_key`` 落库）。
+
+    幂等：编辑版本已是 ready 则不再改（CAS ``status IN ('editing','rendering')``）。
+    """
+    from sqlalchemy import text as _sql_text
+
+    task_row = (
+        await session.execute(
+            _sql_text(
+                "SELECT output_key, artifact_id FROM production_generate_task"
+                " WHERE tenant_id = :t AND task_id = :tid LIMIT 1"
+            ),
+            {"t": tenant_id, "tid": task_id},
+        )
+    ).mappings().first()
+    output_key = str((task_row or {}).get("output_key") or "")
+    if not output_key:
+        return
+    edit_row = (
+        await session.execute(
+            _sql_text(
+                "SELECT revision, last_run_version FROM production_edit_version"
+                " WHERE tenant_id = :t AND edit_id = :eid LIMIT 1"
+            ),
+            {"t": tenant_id, "eid": edit_id},
+        )
+    ).mappings().first()
+    if edit_row is None:
+        return
+    from sparkrise.modules.production.infrastructure.persistence.repositories import (
+        EditVersionRepository,
+    )
+
+    try:
+        await EditVersionRepository().mark_ready(
+            session,
+            tenant_id=tenant_id,
+            edit_id=edit_id,
+            expected_revision=int(edit_row["revision"]),
+            expected_run_version=int(edit_row.get("last_run_version") or 0),
+            output_key=output_key,
+            artifact_id=(task_row or {}).get("artifact_id") or None,
+        )
+    except Exception:  # noqa: BLE001 - 已 ready/过期（重复投递）不算失败
+        pass
+
+
 async def execute_viral_handoff_run(
     session: Any,
     run: dict[str, Any],
@@ -200,5 +304,6 @@ async def execute_viral_handoff_run(
 __all__ = [
     "execute_generation_run",
     "execute_render_run",
+    "execute_render_confirm_run",
     "execute_viral_handoff_run",
 ]

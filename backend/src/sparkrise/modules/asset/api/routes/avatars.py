@@ -35,6 +35,7 @@ from sparkrise.common.contracts.errors import (
     RevisionMismatchError,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.common.jsoncol import json_dict, json_list
 from sparkrise.modules.asset.api.routes.shared import (
@@ -86,7 +87,7 @@ class AvatarView(BaseModel):
     status: str
     rights_status: str
     license_evidence_object_id: str | None
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     updated_at: datetime
 

@@ -115,9 +115,9 @@ const REVIEWED: Record<string, { value: number; why: string }> = {
     value: 200,
     why: '业务节点列表 GET /asset/business-nodes → hierarchy.py:402 list_business_nodes（`limit: int = Query(default=50, ge=1, le=200)`）le=200；首页取品牌节点 display_name',
   },
-  'frontend/src/pages/insight/InsightPage.vue:126': {
+  'frontend/src/pages/insight/InsightPage.vue:128': {
     value: 200,
-    why: 'IN-04 metric-observations → metrics.py:465（`limit: int = Query(default=50, ge=1, le=200)`）le=200；去掉「空态演示」分支后调用点移动到 :126',
+    why: 'IN-04 metric-observations → metrics.py:465（`limit: int = Query(default=50, ge=1, le=200)`）le=200；W4 行业对标区新增 import 后调用点移动到 :128',
   },
   // 分发页重做后取业务节点改成**手写翻页、命中即停**（`features/publish#getRootNodeId`，
   // limit 用常量 `PAGE_LIMIT`），不再有 `limit: 200` 字面量，所以不需要登记条目。
@@ -130,13 +130,13 @@ const REVIEWED: Record<string, { value: number; why: string }> = {
     value: 100,
     why: 'asset business-nodes 列表 → le=200；100 在界内',
   },
-  'frontend/src/pages/avatars/AvatarsPage.vue:110': {
+  'frontend/src/pages/avatars/AvatarsPage.vue:115': {
     value: 100,
-    why: 'AS business-nodes 列表 → le=200；100 在界内（`toLocalDateTimeValue` 移入 avatarRules 复用以供素材页配置弹窗共用，行号 +1）',
+    why: 'AS business-nodes 列表 → le=200；100 在界内（`toLocalDateTimeValue` 移入 avatarRules 复用以供素材页配置弹窗共用，行号 +1；C11 引入 Revision 类型导入再 +1）',
   },
-  'frontend/src/pages/knowledge/KnowledgePage.vue:85': {
+  'frontend/src/pages/knowledge/KnowledgePage.vue:90': {
     value: 100,
-    why: 'asset knowledge 列表 → knowledge.py:163 le=200；100 在界内',
+    why: 'asset knowledge 列表 → knowledge.py:163 le=200；100 在界内（C11 引入 Revision 类型导入，行号 +1）',
   },
   // 爆款页重做后不再自带 `limit: 100` 字面量：业务节点改走
   // `features/manage-business-tree#listAllBusinessNodes`（PAGE_LIMIT=200），

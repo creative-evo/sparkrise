@@ -36,6 +36,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.contracts.run_refs import run_refs
 from sparkrise.modules.insight.infrastructure.persistence.repositories import (
     DataImportRepository,
@@ -88,7 +89,7 @@ class ImportView(BaseModel):
 
     import_id: str
     status: str
-    revision: int
+    revision: RevisionInt
     deduplicated: bool
     note: str
     owner_service: str | None = None
@@ -139,7 +140,7 @@ class SyncView(BaseModel):
 
     sync_id: str
     status: str
-    revision: int
+    revision: RevisionInt
     owner_service: str | None = None
     run_id: str | None = None
     status_url: str | None = None

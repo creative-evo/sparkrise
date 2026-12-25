@@ -568,6 +568,127 @@ CREATE TABLE IF NOT EXISTS `viral_viral_video` (
   UNIQUE KEY `uk_viral_video_905c237` (`tenant_id`, `handoff_command_id`),
   KEY `idx_viral_video_922354d` (`tenant_id`, `library_id`, `business_node_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+-- ============================================================
+-- CHG-013 市场数据（W0 DBT-095~098，定义已写入 26；DDL 待评审批准后执行）
+-- 设计：仅 insight 模块私有表；跨模块只逻辑引用（无跨模块物理 FK）。
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS `insight_market_query` (
+  `tenant_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属租户，来自可信服务上下文，不能用客户端自报值绕过授权',
+  `workspace_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属工作空间；跨域逻辑引用sparkrise.account_workspace',
+  `library_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属素材库/界面项目；跨域逻辑引用sparkrise.asset_library',
+  `business_node_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '本记录资源归属/查询范围的稳定业务节点ID',
+  `query_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '市场查询主键；由应用生成稳定不透明ID',
+  `command_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '幂等业务命令标识（入口Idempotency-Key绑定）',
+  `actor_account_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '发起查询的本人账号',
+  `purpose` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '查询用途：discovery, benchmark, assistant',
+  `platform` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '外部内容平台编码；首期仅douyin',
+  `provider` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '市场数据供应商编码；由服务端路由选定',
+  `capability` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '市场能力编码',
+  `kind` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'content_search' COMMENT '查询种类：content_search, content_detail, benchmark_cohort',
+  `request_hash` BINARY(32) NOT NULL COMMENT '规范化请求参数SHA256',
+  `params_snapshot` JSON NOT NULL COMMENT '规范化请求参数快照（不含密钥/URL）',
+  `provider_version` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '' COMMENT '路由选定的供应商适配器版本',
+  `session_ref` VARCHAR(255) NULL DEFAULT NULL COMMENT '供应商会话的受控加密或哈希引用，不存session_id原值',
+  `cursor_ref` VARCHAR(1024) NULL DEFAULT NULL COMMENT '下一页游标的受控引用',
+  `status` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'accepted' COMMENT 'accepted, running, succeeded, partial, failed, unknown, awaiting_confirmation, expired',
+  `attempt` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '已派发出站尝试序号',
+  `quote_ref` JSON NOT NULL COMMENT '报价与确认快照（quote版本、预估积分、bill_to、confirmed）',
+  `budget_ref` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '预占的硬预算行标识（同模块引用insight_market_budget.budget_id）',
+  `result_items` JSON NULL DEFAULT NULL COMMENT '市场内容安全投影（MarketContent 列表）',
+  `result_warnings` JSON NULL DEFAULT NULL COMMENT '安全警告（WarningCode 枚举）',
+  `session_summary` JSON NULL DEFAULT NULL COMMENT '供应商 session 提醒摘要（不含 session_id）',
+  `cost_summary` JSON NULL DEFAULT NULL COMMENT '成本摘要（estimated/settled/unknown/frozen）',
+  `as_of` DATETIME(6) NULL DEFAULT NULL COMMENT '结果数据截至时间',
+  `expires_at` DATETIME(6) NULL DEFAULT NULL COMMENT '结果/游标可读截止，UTC',
+  `created_at` DATETIME(6) NOT NULL COMMENT '创建时间，UTC精确到微秒；原时区另列保存',
+  `updated_at` DATETIME(6) NOT NULL COMMENT '最近修改时间，UTC；不可变记录保持创建时值',
+  `revision` BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '行修订号；条件更新时比较旧值并递增',
+  PRIMARY KEY (`query_id`),
+  UNIQUE KEY `uk_market_query` (`tenant_id`, `query_id`),
+  UNIQUE KEY `uk_market_query_command` (`tenant_id`, `command_id`),
+  KEY `idx_market_query_budget` (`tenant_id`, `budget_ref`),
+  KEY `idx_market_query_fingerprint` (`tenant_id`, `actor_account_id`, `purpose`, `platform`, `request_hash`),
+  KEY `idx_market_query_scope` (`tenant_id`, `library_id`, `created_at`, `query_id`),
+  KEY `idx_market_query_node` (`tenant_id`, `library_id`, `business_node_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `insight_market_call` (
+  `tenant_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属租户',
+  `workspace_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属工作空间',
+  `library_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属素材库/界面项目',
+  `business_node_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '业务节点ID',
+  `call_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '市场供应商出站调用主键',
+  `query_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属市场查询（同模块引用 insight_market_query）',
+  `attempt` BIGINT UNSIGNED NOT NULL COMMENT '出站尝试序号',
+  `endpoint` VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '供应商端点/能力名',
+  `request_digest` BINARY(32) NOT NULL COMMENT '请求参数规范摘要 SHA256',
+  `sent_at` DATETIME(6) NULL DEFAULT NULL COMMENT '发出时间，UTC',
+  `receipt_digest` BINARY(32) NULL DEFAULT NULL COMMENT '脱敏回执摘要 SHA256',
+  `response_sha256` BINARY(32) NULL DEFAULT NULL COMMENT '响应体 SHA256（不存原响应）',
+  `classification` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'unknown' COMMENT 'ok/no_result_confirmed/param_error/permission/timeout/rate_limit/credits_exhausted/malformed/unknown',
+  `cost_credits` DECIMAL(18,6) NULL DEFAULT NULL COMMENT '本次调用供应商积分（十进制）',
+  `cost_status` VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'unknown' COMMENT 'estimated/settled/unknown/frozen/released',
+  `reconcile_state` VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'pending' COMMENT 'planned/sent/pending/done',
+  `created_at` DATETIME(6) NOT NULL COMMENT '创建时间，UTC',
+  `updated_at` DATETIME(6) NOT NULL COMMENT '最近修改时间，UTC',
+  `revision` BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '行修订号',
+  PRIMARY KEY (`call_id`),
+  UNIQUE KEY `uk_market_call` (`tenant_id`, `call_id`),
+  UNIQUE KEY `uk_market_call_query_attempt` (`tenant_id`, `query_id`, `attempt`),
+  KEY `idx_market_call_query` (`tenant_id`, `query_id`),
+  CONSTRAINT `fk_insight_market_call_rel444` FOREIGN KEY (`tenant_id`, `query_id`) REFERENCES `insight_market_query` (`tenant_id`, `query_id`) ON DELETE RESTRICT ON UPDATE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `insight_market_evidence` (
+  `tenant_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属租户',
+  `workspace_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属工作空间',
+  `library_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属素材库/界面项目',
+  `business_node_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '业务节点ID',
+  `evidence_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '市场证据主键',
+  `query_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属市场查询',
+  `call_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '来源调用',
+  `platform` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '平台编码',
+  `provider` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '供应商编码',
+  `content_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '平台稳定作品 ID（字符串）',
+  `content_type` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'video' COMMENT '内容类型',
+  `metrics` JSON NOT NULL COMMENT 'MarketMetrics 白名单投影',
+  `observed_at` DATETIME(6) NOT NULL COMMENT '观测时间，UTC',
+  `window_start` DATETIME(6) NOT NULL COMMENT '统计窗口起点，UTC',
+  `window_end` DATETIME(6) NOT NULL COMMENT '统计窗口终点，UTC',
+  `caliber_version` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '指标口径版本',
+  `provider_version` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '' COMMENT '供应商适配器版本',
+  `license_version` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '' COMMENT '许可版本',
+  `expires_at` DATETIME(6) NULL DEFAULT NULL COMMENT '证据有效期截止，UTC',
+  `created_at` DATETIME(6) NOT NULL COMMENT '创建时间，UTC',
+  `updated_at` DATETIME(6) NOT NULL COMMENT '最近修改时间，UTC',
+  `revision` BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '行修订号',
+  PRIMARY KEY (`evidence_id`),
+  UNIQUE KEY `uk_market_evidence` (`tenant_id`, `evidence_id`),
+  UNIQUE KEY `uk_market_evidence_dedup` (`tenant_id`, `platform`, `provider`, `content_id`, `window_start`, `window_end`, `caliber_version`, `observed_at`),
+  KEY `idx_market_evidence_query` (`tenant_id`, `query_id`),
+  KEY `idx_market_evidence_scope` (`tenant_id`, `library_id`, `created_at`, `evidence_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `insight_market_budget` (
+  `tenant_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属租户',
+  `budget_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '市场硬预算行主键',
+  `purpose` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '查询用途',
+  `window_date` DATE NOT NULL COMMENT '预算窗口日（UTC 自然日）',
+  `limit_credits` DECIMAL(18,6) NOT NULL DEFAULT 0 COMMENT '当日硬预算（供应商积分）',
+  `reserved_credits` DECIMAL(18,6) NOT NULL DEFAULT 0 COMMENT '已预占未结算',
+  `used_credits` DECIMAL(18,6) NOT NULL DEFAULT 0 COMMENT '已结算已用',
+  `created_at` DATETIME(6) NOT NULL COMMENT '创建时间，UTC',
+  `updated_at` DATETIME(6) NOT NULL COMMENT '最近修改时间，UTC',
+  `revision` BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '行修订号',
+  PRIMARY KEY (`budget_id`),
+  UNIQUE KEY `uk_market_budget` (`tenant_id`, `purpose`, `window_date`),
+  UNIQUE KEY `uk_market_budget_tenant_id` (`tenant_id`, `budget_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+ALTER TABLE `insight_market_query` ADD CONSTRAINT `fk_insight_market_query_rel439` FOREIGN KEY (`tenant_id`, `budget_ref`) REFERENCES `insight_market_budget` (`tenant_id`, `budget_id`) ON DELETE RESTRICT ON UPDATE RESTRICT;
+
 -- ============================================================
 -- 后置外键（打破循环依赖）
 --

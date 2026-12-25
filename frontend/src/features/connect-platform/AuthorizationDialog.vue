@@ -42,8 +42,10 @@ const props = withDefaults(
     canManage?: boolean
     /** 从「未授权 → 去授权」进来时预选平台 */
     preselectPlatform?: string
+    /** 精确到某个账号（同平台多账号时，直接进该平台的账号明细） */
+    preselectPaId?: string
   }>(),
-  { loading: false, error: null, canManage: false, preselectPlatform: '' },
+  { loading: false, error: null, canManage: false, preselectPlatform: '', preselectPaId: '' },
 )
 
 const emit = defineEmits<{
@@ -119,13 +121,19 @@ function resetForm(platform: string): void {
 }
 
 watch(
-  () => [props.open, props.preselectPlatform] as const,
-  ([open, preselect]) => {
+  () => [props.open, props.preselectPlatform, props.preselectPaId] as const,
+  ([open, preselect, preselectPaId]) => {
     if (!open) {
       return
     }
     notice.value = null
     actionError.value = null
+    // 精确到某个账号（同平台第二个账号）：直接进该平台的账号明细，不替用户选首个
+    if (preselect && preselectPaId) {
+      mode.value = 'accounts'
+      activePlatform.value = preselect
+      return
+    }
     // 预选平台说明用户点的是「去授权」，直接进绑定表单
     activePlatform.value = ''
     if (preselect) {
@@ -149,22 +157,28 @@ function startBind(platform = ''): void {
   actionError.value = null
 }
 
-/** 一个平台的「授权管理」卡片数据（原型 `reauth` 入口前的那张卡）。 */
+/**
+ * 一个平台的「授权管理」卡片数据（原型 `reauth` 入口前的那张卡）。
+ *
+ * 同平台可能有多个账号：卡片汇总取「首个可用账号，否则首个账号」，
+ * 明细里列出**全部**账号（不再只取首个）。账号操作一律按 `pa_id`。
+ */
 function platformCard(platform: string) {
-  // 取该平台最新一条账号（后端裸列表按创建倒序，多条时取第一条即最近登记的那条）
-  const account = props.accounts.find((item) => item.platform === platform) ?? null
+  const list = props.accounts.filter((item) => item.platform === platform)
+  const account = list.find((item) => accountSelectability(item).selectable) ?? list[0] ?? null
   const state = account ? accountSelectability(account) : null
   return {
     platform,
     label: platformLabel(platform),
     account,
+    accountCount: list.length,
     statusText: account ? authStatusLabel(account.auth_status) : '未授权',
     expireText: account?.auth_expire
       ? `有效期 ${formatExpire(account.auth_expire)}`
       : '有效期 —',
     selectable: state?.selectable ?? false,
     reason: state?.reason ?? '还没有登记该平台的授权账号',
-    accounts: props.accounts.filter((item) => item.platform === platform),
+    accounts: list,
   }
 }
 
@@ -293,6 +307,9 @@ function asMessage(error: unknown): string {
           <div class="small muted">
             授权状态：{{ card.statusText }} · {{ card.expireText }}
           </div>
+          <div v-if="card.accountCount > 1" class="small muted">
+            已登记 {{ card.accountCount }} 个账号（按账号分别管理）
+          </div>
           <div class="auth__card-actions">
             <button
               type="button"
@@ -326,7 +343,13 @@ function asMessage(error: unknown): string {
         还没有绑定该平台的授权账号。点下方「绑定账号」登记一条授权，校验通过后才可用于外发。
       </p>
       <ul v-else class="auth__list">
-        <li v-for="account in activeAccounts" :key="account.pa_id" class="auth__item">
+        <li
+          v-for="account in activeAccounts"
+          :key="account.pa_id"
+          class="auth__item"
+          :class="{ 'auth__item--focus': props.preselectPaId === account.pa_id }"
+          :data-pa-id="account.pa_id"
+        >
           <div>
             <strong>{{ platformLabel(account.platform) }}</strong>
             <span class="sr-muted"> · {{ account.external_account_id }}</span>
@@ -518,6 +541,11 @@ function asMessage(error: unknown): string {
   padding: var(--sr-space-2);
   border: 1px solid var(--sr-color-border);
   border-radius: var(--sr-radius-sm);
+}
+
+.auth__item--focus {
+  border-color: var(--sr-color-primary);
+  background: var(--sr-color-primary-weak);
 }
 
 .auth__meta,

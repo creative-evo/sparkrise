@@ -2,10 +2,10 @@
 
 | ID | 方法/路径 | 本文件 |
 | --- | --- | --- |
-| DS-03 | ``POST /publish-tasks`` | ✅ 202 逐平台建任务 |
-| DS-04 | ``GET /publish-tasks`` | ✅ 聚合部分成功 |
+| DS-03 | ``POST /publish-tasks`` | ✅ 202 逐目标建任务，返回 ``RunAcceptedSet`` |
+| DS-04 | ``GET /publish-tasks`` | ✅ 聚合部分成功 + 按证据派生展示状态（只读 ``publish``） |
 | DS-05 | ``POST /publish-tasks/{id}/reconciliation-requests`` | ✅ 202 只对账不重发 |
-| DS-06 | ``POST /publish-tasks/{id}/manual-export-requests`` | ✅ 202 转导出 |
+| DS-06 | ``POST /publish-tasks/{id}/manual-export-requests`` | ✅ 202 转导出 + 短期只读手机会话 |
 | DS-08 | ``POST /caption-generation-requests`` | ✅ 202 只读候选文案 |
 
 ## 发布是有外部副作用的动作，四条硬约束
@@ -13,18 +13,38 @@
 1. **必须显式确认**：``confirmed=false`` 一律 422，不靠「前端已经弹过窗」推断。
 2. **202 不是 200**：入队只代表受理。``outcome_state`` 初始就是 ``unknown``，
    真实结果由平台回执驱动——路由层绝不写 ``published``。
-3. **逐平台独立命令**：``command_id`` 派生为 ``{batch}:{index}``，
-   一个平台失败不能牵连其它平台，也不能靠删批次整体重发。
+3. **逐目标独立命令**：``publish_command_id`` 派生为 ``{command}:{index}``
+   （显式 ``target_key`` 时按命令键拼接），一个目标失败不能牵连其它目标，
+   也不能靠删批次整体重发。响应是 ``RunAcceptedSet``（每个目标一个
+   ``RunAccepted`` run）——**不能假冒一个整批成功 run**。
 4. **unknown 不许重发**：先走 DS-05 对账，确认失败后才允许重试。
+
+## 63 号 P-W1 变更（W0 裁决 D1~D5）
+
+- **DS-03**：请求兼容 31 形状（``targets[1..20]`` + ``artifact_ref`` +
+  ``caption`` + ``approval_input_hash``）与旧平铺形状（过渡期读端）；
+  重复账号/同版本组合 422、批准摘要不一致 422；响应统一为
+  ``RunAcceptedSet{batch_id, tasks:[{target_key, platform_account_id,
+  artifact_ref, run: RunAccepted}]}``。
+- **DS-04**：只需 ``publish``（查看与导数据分开，不再强制
+  ``data_view_export``）；返回按证据派生的 ``progress_stage`` /
+  ``outbound_state`` / ``platform_state`` / ``next_action`` /
+  ``resend_allowed`` / ``target_key``（规则见 ``application/publish_rules.py``）。
+- **DS-06**：请求兼容旧 ``{artifact_revision, format}`` 与 31
+  ``{source_revision, formats}``；响应附 ``session``（短期只读手机会话，
+  token 只返回一次、不落库不进日志）；导出仍不记 ``published``。
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import hashlib
+import re
+import secrets
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sparkrise.common.contracts.errors import (
     ConflictError,
@@ -32,61 +52,265 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
+from sparkrise.common.contracts.run_refs import run_links
+from sparkrise.modules.distribution.application.publish_rules import (
+    PublishTargetV2,
+    derive_publish_view,
+    parse_artifact_ref,
+    target_key_for,
+    validate_batch_hash,
+    validate_no_duplicate_targets,
+)
 from sparkrise.modules.distribution.infrastructure.persistence.repositories import (
     PLATFORMS,
     PlatformAccountRepository,
     PublishTaskRepository,
 )
 
-from .deps import current_scope, start_run
+from .deps import current_scope, start_run_record
 
 router = APIRouter(prefix="/api/v1/distribution", tags=["distribution"])
 
+#: 单次 DS-03 最多目标数（31 DS-03：targets 1..20）
+MAX_TARGETS_PER_BATCH = 20
+
+#: 手机会话默认时效：15 分钟（W0 §3 默认值，token 只返回一次）
+MANUAL_EXPORT_SESSION_TTL_SECONDS = 15 * 60
+
 
 # ---------------------------------------------------------------------------
-# 模型
+# 请求/目标形状（31 形状 + 旧平铺形状兼容）
 # ---------------------------------------------------------------------------
 
 
-class PublishTarget(BaseModel):
-    """单平台发布目标：账号 + 冻结的产物版本 + 文案 + 排期。"""
+_TOP_LEVEL_KEYS = frozenset(
+    {"content_id", "batch_id", "batch_input_hash", "confirmed", "targets", "command_id"}
+)
 
-    model_config = ConfigDict(extra="forbid")
+#: target 允许的字段并集：31 形状 + 旧平铺字段（过渡期兼容读）
+_TARGET_KEYS = frozenset(
+    {
+        # 31 形状
+        "target_key",
+        "platform_account_id",
+        "artifact_ref",
+        "caption",
+        "cover_ref",
+        "ratio",
+        "schedule_time",
+        "schedule_tz",
+        "approval_input_hash",
+        # 旧平铺形状（兼容读）
+        "artifact_id",
+        "artifact_revision",
+        "title",
+        "description",
+        "tags",
+        "cover_key",
+        "approved_hash",
+    }
+)
 
-    platform_account_id: str = Field(min_length=1, max_length=150)
-    artifact_id: str = Field(min_length=1, max_length=150)
-    artifact_revision: int = Field(ge=1)
-    title: str | None = Field(default=None, max_length=255)
-    description: str | None = None
-    tags: list[str] = Field(default_factory=list)
-    cover_key: str | None = Field(default=None, max_length=1024)
-    ratio: str | None = Field(default=None, max_length=32)
-    schedule_time: datetime | None = None
-    schedule_tz: str = Field(default="Asia/Shanghai", max_length=512)
-    approved_hash: str = Field(
-        min_length=1,
-        max_length=64,
-        description="批准时的输入指纹，用于证明外发内容与批准内容一致",
-    )
+_CAPTION_KEYS = frozenset({"title", "description", "tags"})
+
+
+def _old_revision(value: Any) -> int:
+    """旧平铺形状的 ``artifact_revision``（int 或十进制字符串）。"""
+    if isinstance(value, bool):
+        raise ValueError("artifact_revision 不能是布尔值")
+    if isinstance(value, int):
+        rev = value
+    elif isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value):
+        rev = int(value)
+    else:
+        raise ValueError("artifact_revision 必须是 >= 1 的整数")
+    if rev < 1:
+        raise ValueError("artifact_revision 必须 >= 1")
+    return rev
+
+
+def _normalize_target(item: Any, index: int) -> dict[str, Any]:
+    """把单个目标（31 形状或旧平铺形状）统一成内部 31 形状 dict。"""
+    if not isinstance(item, dict):
+        raise ValueError(f"targets[{index}] 必须是对象")
+    unknown = set(item) - _TARGET_KEYS
+    if unknown:
+        raise ValueError(f"targets[{index}] 含不支持字段: {sorted(unknown)}")
+
+    is_v31 = any(k in item for k in ("artifact_ref", "caption", "approval_input_hash"))
+    if is_v31:
+        artifact_ref = item.get("artifact_ref")
+        approval = item.get("approval_input_hash") or item.get("approved_hash")
+        caption_raw = item.get("caption")
+        if caption_raw is None:
+            caption = {
+                "title": item.get("title"),
+                "description": item.get("description"),
+                "tags": list(item.get("tags") or []),
+            }
+        elif isinstance(caption_raw, dict):
+            unknown_cap = set(caption_raw) - _CAPTION_KEYS
+            if unknown_cap:
+                raise ValueError(
+                    f"targets[{index}].caption 含不支持字段: {sorted(unknown_cap)}"
+                )
+            caption = {
+                "title": caption_raw.get("title"),
+                "description": caption_raw.get("description"),
+                "tags": list(caption_raw.get("tags") or []),
+            }
+        else:
+            raise ValueError(f"targets[{index}].caption 必须是对象")
+        cover_ref = item.get("cover_ref") if "cover_ref" in item else item.get("cover_key")
+    else:
+        artifact_id = item.get("artifact_id")
+        if not artifact_id or item.get("artifact_revision") is None:
+            raise ValueError(
+                f"targets[{index}] 缺少 artifact_ref（或旧形状 artifact_id+artifact_revision）"
+            )
+        rev = _old_revision(item.get("artifact_revision"))
+        artifact_ref = f"{artifact_id}:{rev}"
+        approval = item.get("approved_hash") or item.get("approval_input_hash")
+        caption = {
+            "title": item.get("title"),
+            "description": item.get("description"),
+            "tags": list(item.get("tags") or []),
+        }
+        cover_ref = item.get("cover_key") if "cover_key" in item else item.get("cover_ref")
+
+    return {
+        "target_key": item.get("target_key"),
+        "platform_account_id": item.get("platform_account_id"),
+        "artifact_ref": artifact_ref,
+        "caption": caption,
+        "cover_ref": cover_ref,
+        "ratio": item.get("ratio"),
+        "schedule_time": item.get("schedule_time"),
+        "schedule_tz": item.get("schedule_tz") or "Asia/Shanghai",
+        "approval_input_hash": approval,
+    }
 
 
 class PublishBatchRequest(BaseModel):
-    """DS-03：一次外发意图（可含多平台）。"""
+    """DS-03：一次外发意图（targets 1..20，31 形状 + 旧平铺兼容）。
+
+    31 形状（推荐）::
+
+        {
+          "targets": [{
+            "target_key": "tk-1",                # 可选；缺省 {command_id}:{index}
+            "platform_account_id": "pa_1",
+            "artifact_ref": "art_1:3",          # artifact_id:revision
+            "caption": {"title": "...", "description": "...", "tags": ["..."]},
+            "cover_ref": "covers/1.png",        # 可选
+            "schedule_time": "2026-12-23T01:00:00Z",  # 可选；UTC 规范存储
+            "schedule_tz": "Asia/Shanghai",
+            "approval_input_hash": "sha256:..."  # 1..64
+          }],
+          "batch_input_hash": "64hex",          # 给了就必须与复算一致
+          "confirmed": true,
+          "command_id": "cmd_1"
+        }
+
+    旧平铺形状（过渡期兼容读）：顶层 ``content_id`` / ``batch_id``，
+    target 用 ``artifact_id`` / ``artifact_revision`` / ``title`` /
+    ``description`` / ``tags`` / ``cover_key`` / ``approved_hash``。
+    ``content_id`` / ``batch_id`` 在新形状可缺省（分别由首个 artifact
+    推导 / 服务端生成 ``pb_...``）。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    content_id: str = Field(min_length=1, max_length=150)
-    batch_id: str = Field(min_length=1, max_length=150)
-    batch_input_hash: str = Field(min_length=1, max_length=64)
+    content_id: str | None = Field(default=None, min_length=1, max_length=150)
+    batch_id: str | None = Field(default=None, min_length=1, max_length=150)
+    batch_input_hash: str | None = Field(default=None, min_length=1, max_length=64)
     confirmed: bool
-    targets: list[PublishTarget] = Field(min_length=1, max_length=16)
+    targets: list[PublishTargetV2] = Field(
+        min_length=1, max_length=MAX_TARGETS_PER_BATCH
+    )
     command_id: str | None = Field(default=None, min_length=1, max_length=150)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_dual_shape(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        unknown = set(data) - _TOP_LEVEL_KEYS
+        if unknown:
+            raise ValueError(f"不支持的字段: {sorted(unknown)}")
+        out = dict(data)
+        targets = data.get("targets")
+        if isinstance(targets, list):
+            out["targets"] = [
+                _normalize_target(item, index) for index, item in enumerate(targets)
+            ]
+        return out
+
+
+# ---------------------------------------------------------------------------
+# 响应模型
+# ---------------------------------------------------------------------------
+
+
+class RunAccepted(BaseModel):
+    """单目标已受理 run（31 §4 精确结构）。
+
+    只表示**受理**，不代表已发布。``status_url`` / ``events_url`` 由服务端给，
+    前端不得自行拼接。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    owner_service: str
+    run_id: str
+    command_id: str
+    status_url: str
+    events_url: str
+    status: str
+    revision: RevisionInt
+
+
+class RunAcceptedSet(BaseModel):
+    """DS-03 响应：整批受理回执 = 逐目标 ``RunAccepted``（31 §4）。
+
+    **不能假冒一个整批成功 run**：每个 task 有独立平台/目标键/命令/run。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_id: str
+    tasks: list["RunAcceptedTask"]
+
+
+class RunAcceptedTask(BaseModel):
+    """``RunAcceptedSet.tasks`` 单项。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_key: str
+    platform_account_id: str
+    artifact_ref: str
+    run: RunAccepted
 
 
 class PublishTaskView(BaseModel):
-    """单平台子任务。
+    """单平台子任务（DS-04）。
 
     ``outcome_state=unknown`` 是**初始真实值**：已入队，平台结果未知。
+
+    ## 派生展示字段（63 §B3 D3 / §B4；规则在 ``application/publish_rules.py``）
+
+    数据库枚举**不变**；展示层按证据派生：
+
+    | 字段 | 取值 | 说明 |
+    | --- | --- | --- |
+    | ``progress_stage`` | pending_approval/accepted/scheduled/uploading/submitting/finished/stopped/cancelled | 流程走到哪一步 |
+    | ``outbound_state`` | not_called/submitted/rejected/unknown/failed | 外发结果（failed=明确未创建） |
+    | ``platform_state`` | unverified/under_review/rejected/public | 只有确认且带作品 id 才可能公开；默认 unverified |
+    | ``next_action`` | wait/reconcile/retry_single_or_export/check_receipt/download_or_verify/none | 下一步动作 |
+    | ``resend_allowed`` | bool | 仅 failed/rejected 且任务 stopped；unknown 恒 False |
+    | ``target_key`` | str 或 None | 31 目标键（旧行可为 None） |
 
     ## 为什么把 ``workflow_run_id`` / ``error_code`` / ``created_at`` 也放进来
 
@@ -113,22 +337,19 @@ class PublishTaskView(BaseModel):
     status: str
     outcome_state: str
     artifact_id: str
-    artifact_revision: int
-    revision: int | None
+    artifact_revision: RevisionInt
+    revision: RevisionInt | None
     published_url: str | None
     error_code: str | None = None
     workflow_run_id: str
     created_at: datetime | None = None
-
-
-class PublishBatchResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    batch_id: str
-    batch_input_hash: str
-    tasks: list[PublishTaskView]
-    accepted: bool
-    note: str
+    # ---- 按证据派生的可选展示字段（旧行/旧客户端缺省 None/False）----
+    target_key: str | None = None
+    progress_stage: str | None = None
+    outbound_state: str | None = None
+    platform_state: str | None = None
+    next_action: str | None = None
+    resend_allowed: bool = False
 
 
 class PublishTaskListResponse(BaseModel):
@@ -155,15 +376,65 @@ class ReconciliationView(BaseModel):
     status: str
     accepted: bool
     note: str
+    next_action: str | None = None
+
+
+_EXPORT_FORMATS = ("mp4", "zip", "pdf")
 
 
 class ManualExportRequest(BaseModel):
-    """DS-06：无 API/授权时的明确降级路径。"""
+    """DS-06：无 API/授权时的明确降级路径。
+
+    兼容两种形状：
+
+    - 旧：``{artifact_revision, format}``
+    - 31：``{source_revision, formats}``（``source_revision`` 映射
+      ``artifact_revision``；``formats`` 取首个作为本次登记格式）
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    artifact_revision: int = Field(ge=1)
+    artifact_revision: RevisionInt | None = None
     format: Literal["mp4", "zip", "pdf"] = "mp4"
+    source_revision: RevisionInt | None = None
+    formats: list[Literal["mp4", "zip", "pdf"]] | None = Field(
+        default=None, min_length=1, max_length=8
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_dual_shape(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        if out.get("artifact_revision") is None and out.get("source_revision") is not None:
+            out["artifact_revision"] = out["source_revision"]
+        if isinstance(out.get("formats"), list) and out["formats"]:
+            out["format"] = out["formats"][0]
+        return out
+
+    @model_validator(mode="after")
+    def _require_revision(self) -> "ManualExportRequest":
+        if self.artifact_revision is None:
+            raise ValueError("缺少 source_revision（或 artifact_revision）")
+        if int(self.artifact_revision) < 1:
+            raise ValueError("source_revision 必须 >= 1")
+        return self
+
+
+class ManualExportSession(BaseModel):
+    """短期只读手机会话（默认 15 分钟，W0 §3）。
+
+    ``token`` **只在本次响应返回一次**：不落库、不写日志、不放进 URL；
+    到期后只能重新获取。本期只下发会话句柄，素材清单/下载由 asset 导出
+    端口承接（P-W1 不伪造文件生成成功）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    expires_at: datetime
+    ttl_seconds: int
 
 
 class ManualExportView(BaseModel):
@@ -174,6 +445,8 @@ class ManualExportView(BaseModel):
     status: str
     accepted: bool
     note: str
+    format: str | None = None
+    session: ManualExportSession | None = None
 
 
 class CaptionRequest(BaseModel):
@@ -182,7 +455,7 @@ class CaptionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     artifact_id: str = Field(min_length=1, max_length=150)
-    artifact_revision: int = Field(ge=1)
+    artifact_revision: RevisionInt = Field(ge=1)
     platforms: list[str] = Field(min_length=1, max_length=7)
     style: str = Field(min_length=1, max_length=64)
     model_version_id: str = Field(min_length=1, max_length=150)
@@ -196,6 +469,10 @@ class CaptionView(BaseModel):
     status: str
     candidates: list[Any]
     note: str
+
+
+# 解决 RunAcceptedSet 内字符串前向引用（保持类定义顺序可读）
+RunAcceptedSet.model_rebuild()
 
 
 def _command_id(body_command: str | None, idem_key: str | None) -> str:
@@ -232,19 +509,67 @@ def _ensure_schedulable(row: dict[str, Any]) -> None:
         )
 
 
+def _view_kwargs(r: Any) -> dict[str, Any]:
+    """把 ``distribution_publish_task`` 行投影为 ``PublishTaskView`` 字段。
+
+    派生字段由 ``application/publish_rules.py`` 的纯函数按证据计算
+    （不改 DB 枚举，也不在 SQL 里猜状态）。
+    """
+    derived = derive_publish_view(
+        {
+            "status": r["status"],
+            "outcome_state": r["outcome_state"],
+            "published_url": r["published_url"],
+            "external_publish_id": (
+                r["external_publish_id"] if "external_publish_id" in r.keys() else None
+            ),
+            "error_code": r["error_code"],
+            "source_snapshot": (
+                r["source_snapshot"] if "source_snapshot" in r.keys() else None
+            ),
+            "schedule_time": r["schedule_time"] if "schedule_time" in r.keys() else None,
+            "platform": r["platform"],
+        }
+    )
+    return {
+        "publish_id": str(r["publish_id"]),
+        "platform": str(r["platform"]),
+        "platform_account_id": str(r["platform_account_id"]),
+        "content_id": str(r["content_id"]),
+        "batch_id": str(r["batch_id"]),
+        "title": r["title"] or None,
+        "publish_command_id": str(r["publish_command_id"]),
+        "status": str(r["status"]),
+        "outcome_state": str(r["outcome_state"]),
+        "artifact_id": str(r["artifact_id"]),
+        "artifact_revision": int(r["artifact_revision"]),
+        "revision": int(r["revision"]) if r["revision"] is not None else None,
+        "published_url": r["published_url"] or None,
+        "error_code": r["error_code"] or None,
+        "workflow_run_id": str(r["workflow_run_id"]),
+        "created_at": r["created_at"],
+        "target_key": derived["target_key"],
+        "progress_stage": derived["progress_stage"],
+        "outbound_state": derived["outbound_state"],
+        "platform_state": derived["platform_state"],
+        "next_action": derived["next_action"],
+        "resend_allowed": derived["resend_allowed"],
+    }
+
+
 # ---------------------------------------------------------------------------
 # DS-03 创建发布任务
 # ---------------------------------------------------------------------------
 
 
-@router.post("/publish-tasks", response_model=PublishBatchResponse, status_code=202)
+@router.post("/publish-tasks", response_model=RunAcceptedSet, status_code=202)
 async def create_publish_tasks(
     body: PublishBatchRequest,
     request: Request,
     response: Response,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-) -> PublishBatchResponse:
-    """DS-03：按目标逐平台建发布任务（202）。
+) -> RunAcceptedSet:
+    """DS-03：按目标逐平台建发布任务（202，``RunAcceptedSet``）。
 
     ## 为什么逐目标建 run
 
@@ -253,8 +578,14 @@ async def create_publish_tasks(
 
     ## 不假装成功
 
-    返回的 ``outcome_state`` 一律是 ``unknown``。有没有发出去，
-    只能等平台回执或对账，这里不猜。
+    响应只给受理回执（每个目标一个 ``RunAccepted``），不返回任何
+    「已发布」结论。有没有发出去，只能等平台回执或对账，这里不猜。
+
+    ## 重复与摘要
+
+    - 同一平台账号在一次发布中出现两次（含同版本组合）→ 422；
+    - 请求给了 ``batch_input_hash`` 但与复算不一致 → 422；
+    - 全部目标幂等命中（重放）→ 200 + 原批次/原 run 集合。
     """
     from sparkrise.common.db import session_scope
 
@@ -267,27 +598,89 @@ async def create_publish_tasks(
         raise ValidationError(
             message="外发需要用户明确确认（confirmed=true）",
             reason=ReasonCode.VALIDATION_FAILED,
+            http_status=422,
         )
+
+    # 1) 目标键稳定化：缺省 {command_id}:{index}（与既有 pair_command 一致）
+    resolved_targets: list[PublishTargetV2] = []
+    for index, target in enumerate(body.targets):
+        key = target_key_for(target, index, command_id)
+        if len(key) > 150:
+            raise ValidationError(
+                message=f"第 {index} 项 target_key 超过 150 字符",
+                reason=ReasonCode.VALIDATION_FAILED,
+                http_status=422,
+            )
+        if target.target_key != key:
+            resolved_targets.append(target.model_copy(update={"target_key": key}))
+        else:
+            resolved_targets.append(target)
+
+    # 2) 重复账号 / 同（账号,产物版本）组合 / 重复 target_key → 422
+    validate_no_duplicate_targets(resolved_targets)
+
+    # 3) 整批批准摘要：请求给了必须与复算一致；旧客户端未给时按复算值落快照
+    computed_hash = validate_batch_hash(body, targets=resolved_targets)
+
+    # 4) content_id 列 NOT NULL：31 形状未给时由首个 target 的 artifact 推导；
+    #    batch_id 未给时服务端生成（重放时以已持久化行为准）
+    first_artifact_id, _, _ = parse_artifact_ref(resolved_targets[0].artifact_ref)
+    content_id = body.content_id or first_artifact_id
+    generated_batch_id = body.batch_id or f"pb_{secrets.token_hex(12)}"
+    batch_id_for_create = body.batch_id or generated_batch_id
+    resolved_batch_id = batch_id_for_create
 
     account_repo = PlatformAccountRepository()
     task_repo = PublishTaskRepository()
     state = request.app.state.sr
 
-    tasks: list[PublishTaskView] = []
+    accepted: list[RunAcceptedTask] = []
     all_idempotent = True
 
     async with session_scope(state.engine) as db:
-        for index, target in enumerate(body.targets):
+        for index, target in enumerate(resolved_targets):
+            artifact_id, artifact_revision, rev_defaulted = parse_artifact_ref(
+                target.artifact_ref
+            )
             acct = await account_repo.get(
                 db, tenant_id=scope.tenant_id, pa_id=target.platform_account_id
             )
             if acct is None:
                 raise NotFoundError(message=f"平台账号 {target.platform_account_id} 不存在")
+            # 账号必须属于当前 scope 的 workspace/library；跨范围按不存在处理
+            if (
+                str(acct.get("workspace_id") or "") != str(scope.workspace_id or "")
+                or str(acct.get("library_id") or "") != str(library_id)
+            ):
+                raise NotFoundError(message=f"平台账号 {target.platform_account_id} 不存在")
             _ensure_schedulable(acct)
 
             # 每平台独立命令键：uk (tenant, publish_command_id)
             pair_command = f"{command_id}:{index}"
-            run_id = await start_run(
+            if target.target_key and target.target_key != pair_command:
+                pair_command = f"{command_id}:{target.target_key}"
+            if len(pair_command) > 150:
+                raise ValidationError(
+                    message="发布命令键超过 150 字符（请缩短 command_id 或 target_key）",
+                    reason=ReasonCode.VALIDATION_FAILED,
+                    http_status=422,
+                )
+
+            source_snapshot = {
+                "batch_input_hash": computed_hash,
+                "target_key": target.target_key,
+                "artifact_ref": target.artifact_ref,
+                "artifact_revision": artifact_revision,
+                "artifact_revision_defaulted": rev_defaulted,
+                "approved_hash": target.approval_input_hash,
+                "approval_input_hash": target.approval_input_hash,
+                "caption": target.caption.model_dump(),
+                "cover_ref": target.cover_ref,
+                "ratio": target.ratio,
+                "schedule_tz": target.schedule_tz,
+            }
+
+            run = await start_run_record(
                 db,
                 scope,
                 run_type="publish",
@@ -295,10 +688,12 @@ async def create_publish_tasks(
                 aggregate_id=pair_command,
                 command_id=pair_command,
                 payload={
-                    "batch_id": body.batch_id,
-                    "batch_input_hash": body.batch_input_hash,
+                    "batch_id": batch_id_for_create,
+                    "batch_input_hash": computed_hash,
                     "platform": acct["platform"],
-                    "artifact_id": target.artifact_id,
+                    "artifact_id": artifact_id,
+                    "target_key": target.target_key,
+                    "outcome_state": "unknown",
                 },
             )
             created = await task_repo.create(
@@ -307,58 +702,54 @@ async def create_publish_tasks(
                 workspace_id=scope.require_workspace(),
                 library_id=library_id,
                 business_node_id=scope.node_id,
-                content_id=body.content_id,
-                batch_id=body.batch_id,
+                content_id=content_id,
+                batch_id=batch_id_for_create,
                 platform=str(acct["platform"]),
                 external_account_id=str(acct["external_account_id"]),
                 platform_account_id=target.platform_account_id,
-                workflow_run_id=run_id,
-                artifact_id=target.artifact_id,
-                artifact_revision=target.artifact_revision,
+                workflow_run_id=run["run_id"],
+                artifact_id=artifact_id,
+                artifact_revision=artifact_revision,
                 publish_command_id=pair_command,
-                title=target.title,
-                tags=target.tags,
-                description=target.description,
-                cover_key=target.cover_key,
+                title=target.caption.title,
+                tags=target.caption.tags,
+                description=target.caption.description,
+                cover_key=target.cover_ref,
                 ratio=target.ratio,
                 schedule_time=target.schedule_time,
                 schedule_tz=target.schedule_tz,
                 script_revision_ref=None,
-                source_snapshot={
-                    "batch_input_hash": body.batch_input_hash,
-                    "approved_hash": target.approved_hash,
-                    "artifact_revision": target.artifact_revision,
-                },
+                source_snapshot=source_snapshot,
                 scope_snapshot={
                     "tenant_id": scope.tenant_id,
                     "library_id": library_id,
                     "node_id": scope.node_id,
                 },
+                approval_input_hash=hashlib.sha256(
+                    target.approval_input_hash.encode("utf-8")
+                ).digest(),
             )
             all_idempotent = all_idempotent and bool(created["idempotent"])
-            row = await task_repo.get(
-                db, tenant_id=scope.tenant_id, publish_id=str(created["publish_id"])
-            )
-            if row is None:
-                raise NotFoundError(message="发布任务创建后读取失败")
-            tasks.append(
-                PublishTaskView(
-                    publish_id=str(row["publish_id"]),
-                    platform=str(row["platform"]),
-                    platform_account_id=str(row["platform_account_id"]),
-                    content_id=str(row["content_id"]),
-                    batch_id=str(row["batch_id"]),
-                    title=row["title"] or None,
-                    publish_command_id=str(row["publish_command_id"]),
-                    status=str(row["status"]),
-                    outcome_state=str(row["outcome_state"]),
-                    artifact_id=str(row["artifact_id"]),
-                    artifact_revision=int(row["artifact_revision"]),
-                    revision=int(row["revision"]),
-                    published_url=row["published_url"] or None,
-                    error_code=row["error_code"] or None,
-                    workflow_run_id=str(row["workflow_run_id"]),
-                    created_at=row["created_at"],
+            if index == 0 and not body.batch_id:
+                # 重放时服务端未收到 batch_id：以已持久化的原批次号为准
+                row = await task_repo.get(
+                    db, tenant_id=scope.tenant_id, publish_id=str(created["publish_id"])
+                )
+                if row is None:
+                    raise NotFoundError(message="发布任务创建后读取失败")
+                resolved_batch_id = str(row["batch_id"])
+            accepted.append(
+                RunAcceptedTask(
+                    target_key=str(target.target_key),
+                    platform_account_id=target.platform_account_id,
+                    artifact_ref=target.artifact_ref,
+                    run=RunAccepted(
+                        run_id=str(run["run_id"]),
+                        command_id=pair_command,
+                        status=str(run["status"]),
+                        revision=int(run["revision"]),
+                        **run_links("distribution", str(run["run_id"])),
+                    ),
                 )
             )
         await db.commit()
@@ -367,13 +758,7 @@ async def create_publish_tasks(
         # 整批都是重放：没有新建任何东西，200
         response.status_code = 200
 
-    return PublishBatchResponse(
-        batch_id=body.batch_id,
-        batch_input_hash=body.batch_input_hash,
-        tasks=tasks,
-        accepted=True,
-        note="已入队；真实发布结果以平台回执或对账为准，勿整批重发",
-    )
+    return RunAcceptedSet(batch_id=resolved_batch_id, tasks=accepted)
 
 
 # ---------------------------------------------------------------------------
@@ -391,15 +776,21 @@ async def list_publish_tasks(
 ) -> PublishTaskListResponse:
     """DS-04：按批次/平台/游标查子任务，并聚合「部分成功」。
 
-    部分成功必须显式暴露：整批里已 ``published`` 的子任务
-    不允许再发一次（平台侧删不掉）。
+    权限只需 ``publish``（D2：查看本人获授权任务与导出数据分开，
+    不再强制 ``data_view_export``；导出数据仍走 ``data_view_export``）。
+
+    展示状态按**证据派生**（``progress_stage`` / ``outbound_state`` /
+    ``platform_state`` / ``next_action`` / ``resend_allowed``）：不改 DB
+    枚举；``confirmed`` 仅显示「平台已接收，公开状态未核验」；``unknown``
+    显示「结果待核实，暂勿重复发布」且禁重发；旧 ``published`` 不追溯公开。
+    部分成功必须显式暴露：整批里已确认的子任务不允许再发一次（平台侧删不掉）。
     """
     from sqlalchemy import text
 
     from sparkrise.common.db import session_scope
 
     scope = current_scope(request)
-    scope.require("data_view_export")
+    scope.require("publish")
 
     wheres = ["tenant_id = :t"]
     params: dict[str, Any] = {"t": scope.tenant_id, "lim": limit}
@@ -423,7 +814,8 @@ async def list_publish_tasks(
                 text(
                     "SELECT publish_id, platform, platform_account_id, status,"
                     " outcome_state, artifact_id, artifact_revision, revision,"
-                    " published_url, content_id, batch_id, title,"
+                    " published_url, external_publish_id, source_snapshot,"
+                    " schedule_time, content_id, batch_id, title,"
                     " publish_command_id, error_code, workflow_run_id, created_at"
                     "  FROM distribution_publish_task"
                     f" WHERE {' AND '.join(wheres)}"
@@ -434,27 +826,7 @@ async def list_publish_tasks(
         ).mappings().all()
         await db.commit()
 
-    items = [
-        PublishTaskView(
-            publish_id=str(r["publish_id"]),
-            platform=str(r["platform"]),
-            platform_account_id=str(r["platform_account_id"]),
-            content_id=str(r["content_id"]),
-            batch_id=str(r["batch_id"]),
-            title=r["title"] or None,
-            publish_command_id=str(r["publish_command_id"]),
-            status=str(r["status"]),
-            outcome_state=str(r["outcome_state"]),
-            artifact_id=str(r["artifact_id"]),
-            artifact_revision=int(r["artifact_revision"]),
-            revision=int(r["revision"]),
-            published_url=r["published_url"] or None,
-            error_code=r["error_code"] or None,
-            workflow_run_id=str(r["workflow_run_id"]),
-            created_at=r["created_at"],
-        )
-        for r in rows
-    ]
+    items = [PublishTaskView(**_view_kwargs(r)) for r in rows]
     by_status: dict[str, int] = {}
     by_outcome: dict[str, int] = {}
     for item in items:
@@ -467,6 +839,7 @@ async def list_publish_tasks(
         # 部分成功 = 至少一个已发布，且至少一个未确认/失败
         "partial_success": bool(by_outcome.get("confirmed"))
         and (by_outcome.get("unknown", 0) + by_outcome.get("failed", 0) > 0),
+        # 整批重发永不允许：只有全部目标都未确认 submitted 时才可能逐目标重试
         "resend_allowed": not by_outcome.get("confirmed"),
     }
     next_cursor = items[-1].publish_id if len(items) >= limit else None
@@ -523,6 +896,7 @@ async def request_reconciliation(
             f"已受理（原命令 {body.original_command_id}，原因 {body.reason_code}）："
             "将查询平台结果，不会重新发布"
         ),
+        next_action="reconcile",
     )
 
 
@@ -545,6 +919,9 @@ async def request_manual_export(
 
     导出文件由 asset 模块生成；本接口只登记「这批内容走导出而不是发布」，
     不伪造 ``published``——导出成功也不代表平台上有作品。
+
+    响应附 ``session``：默认 15 分钟的短期只读手机会话句柄；``token`` 只在
+    本次响应返回一次（不落库、不进日志），到期后只能重新获取。
     """
     from sparkrise.common.db import session_scope
 
@@ -560,20 +937,30 @@ async def request_manual_export(
 
     if row is None:
         raise NotFoundError(message="发布任务不存在")
-    if int(row["artifact_revision"]) != body.artifact_revision:
+    requested_revision = int(body.artifact_revision or 0)
+    if int(row["artifact_revision"]) != requested_revision:
         raise ConflictError(
             message=(
                 "导出必须使用任务冻结的产物版本"
-                f"（任务为 rev {row['artifact_revision']}，请求为 rev {body.artifact_revision}）"
+                f"（任务为 rev {row['artifact_revision']}，请求为 rev {requested_revision}）"
             )
         )
 
+    ttl_seconds = MANUAL_EXPORT_SESSION_TTL_SECONDS
+    expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
+    session_token = secrets.token_urlsafe(24)
     return ManualExportView(
         publish_id=publish_id,
         mode="manual_export",
         status="queued",
         accepted=True,
         note=f"已转导出（{body.format}），文件由 asset 模块生成；导出不等于平台已发布",
+        format=body.format,
+        session=ManualExportSession(
+            token=session_token,
+            expires_at=expires_at,
+            ttl_seconds=ttl_seconds,
+        ),
     )
 
 

@@ -16,7 +16,7 @@ if not isinstance(result, dict) or not result.get("conclusion"):   # 任务侧
 | --- | --- |
 | ``conclusion`` | 非空字符串（写进 ``insight_report.conclusion``） |
 | ``evidence`` | ``list`` 或 ``None``（落 JSON 列，必须可序列化） |
-| ``evidence_status`` | ``{"sufficient","insufficient","partial"}`` 之一 |
+| ``evidence_status`` | ``{"sufficient","insufficient","invalid","partial"}`` 之一 |
 
 ## 为什么 evidence_status 要按白名单校验
 
@@ -54,10 +54,13 @@ if TYPE_CHECKING:
 TASK_NAME = "sr.insight.report.batch"
 
 #: 与 ``insight/.../repositories.py:EVIDENCE_STATUS`` 一致（测试断言）
-EVIDENCE_STATUS: frozenset[str] = frozenset({"sufficient", "insufficient", "partial"})
+EVIDENCE_STATUS: frozenset[str] = frozenset(
+    {"sufficient", "insufficient", "invalid", "partial"}
+)
 
-#: 模型没给 evidence_status 时的默认值（与 ``ReportRepository.complete`` 一致）
-DEFAULT_EVIDENCE_STATUS = "sufficient"
+#: 模型没给 evidence_status 时的默认值（与 ``ReportRepository.complete`` 一致）：
+#: **不得默认 sufficient**（缺省/非法一律 insufficient）。
+DEFAULT_EVIDENCE_STATUS = "insufficient"
 
 SYSTEM_PROMPT = (
     "你是短视频运营数据分析师。给定报表的数据快照，写一条有依据的结论。\n"
@@ -66,6 +69,14 @@ SYSTEM_PROMPT = (
     '"comparison": "…"}], "evidence_status": "sufficient|partial|insufficient"}\n'
     "conclusion 必须能被 evidence 里的数字支撑；数据不足时把 evidence_status "
     "标为 insufficient 并在 conclusion 里说明缺什么，不许编造指标。"
+)
+
+#: 仅用于 ``industry_benchmark`` 的附加指令（旧类型 prompt 前缀不变）。
+#: 数字白名单复算在 worker 里做（不通过就判 invalid），这里先约束措辞与来源。
+BENCHMARK_PROMPT_SUFFIX = (
+    "\n本报告为行业对标快照：你只能解释快照里已给出的数字：不得出现快照之外的新数字；"
+    "不得使用“行业排名/行业分位/领先同行 X%”等表述；"
+    "样本标注为热门样本时只能称“热门样本参考”。"
 )
 
 
@@ -98,9 +109,12 @@ class InsightReportAdapter:
         **_: Any,
     ) -> dict[str, Any]:
         context = render_json_context(data_snapshot)
+        prompt = SYSTEM_PROMPT
+        if report_type == "industry_benchmark":
+            prompt = SYSTEM_PROMPT + BENCHMARK_PROMPT_SUFFIX
         response = await self._client.chat(
             [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": prompt},
                 {
                     "role": "user",
                     "content": (
@@ -142,6 +156,7 @@ def map_report_output(content: str) -> dict[str, Any]:
 
 
 __all__ = [
+    "BENCHMARK_PROMPT_SUFFIX",
     "DEFAULT_EVIDENCE_STATUS",
     "EVIDENCE_STATUS",
     "InsightReportAdapter",

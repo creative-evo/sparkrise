@@ -89,13 +89,15 @@ class TestVersionImmutability:
     def test_no_update_of_version_payload(self) -> None:
         """版本仓储**不应有**更新载荷的方法。"""
         src = inspect.getsource(AssetVersionRepository)
-        # 只允许 next_version_no / create / 两个只读列表（`AS-39` 游标分页）
+        # 只允许 next_version_no / create / 三个只读查询（AS-39 游标分页 + BUG-05 按 file_key 定位版本）
         methods = re.findall(r"async def (\w+)\(", src)
         assert set(methods) == {
             "next_version_no",
             "create",
             "list_for_asset",
             "list_for_asset_page",
+            "find_by_file_key",
+            "get_by_id",
         }, f"版本仓储不应有额外方法: {methods}"
 
     def test_version_no_is_max_plus_one(self) -> None:

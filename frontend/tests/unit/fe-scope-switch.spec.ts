@@ -50,14 +50,14 @@ const tenant = (id: string, name: string): TenantSummary => ({
   tenant_id: id,
   name,
   status: 'active',
-  revision: 1,
+  revision: '1',
 })
 
 const workspace = (id: string, name: string): WorkspaceBrief => ({
   workspace_id: id,
   name,
   status: 'active',
-  revision: 1,
+  revision: '1',
 })
 
 const library = (id: string, name: string): LibraryView => ({
@@ -65,7 +65,7 @@ const library = (id: string, name: string): LibraryView => ({
   library_name: name,
   description: null,
   status: 'enabled',
-  revision: 1,
+  revision: '1',
   created_at: '2026-12-01T00:00:00+00:00',
   updated_at: '2026-12-01T00:00:00+00:00',
 })

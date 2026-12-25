@@ -2060,7 +2060,7 @@ class AssetRepository:
                       FROM asset_asset
                      WHERE tenant_id = :t AND library_id = :lid
                        AND business_node_id = :node AND sha256 = :sha
-                       {"AND deleted_at IS NULL" if not include_deleted else ""}
+                       {"" if include_deleted else "AND deleted_at IS NULL"}
                      LIMIT 1
                     """
                 ),

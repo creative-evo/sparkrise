@@ -81,7 +81,7 @@ function makeReport(overrides: Partial<InsightReportView> = {}): InsightReportVi
     model_version_id: null,
     prompt_version_id: null,
     result_schema_version: 'v1',
-    revision: 2,
+    revision: '2',
     created_at: '2026-12-11T00:00:00Z',
     ...overrides,
   }

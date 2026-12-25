@@ -73,7 +73,7 @@ function makeAsset(assetId: string, fileName: string): AssetView {
     degraded: false,
     error_code: null,
     current_version_id: null,
-    revision: 1,
+    revision: '1',
     created_at: '2026-12-01T00:00:00+08:00',
     updated_at: '2026-12-01T00:00:00+08:00',
   }
@@ -295,7 +295,7 @@ describe('提示词卡片读库（不写死示例模板）', () => {
     brand_constraints: null,
     custom_fields: {},
     workflow_run_id: null,
-    revision: 1,
+    revision: '1',
     confirmed_at: null,
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
@@ -340,7 +340,7 @@ describe('提示词卡片读库（不写死示例模板）', () => {
         current_script_revision_id: null,
         confirmed_script_revision_id: null,
         requires_reconfirmation: false,
-        revision: 1,
+        revision: '1',
         updated_at: '2026-12-01T00:00:00Z',
       },
     ])

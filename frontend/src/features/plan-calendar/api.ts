@@ -21,6 +21,7 @@ import type {
   PlanView,
   ReversionAccepted,
   ReversionRequest,
+  Revision,
   RevisionCreated,
   RevisionSummary,
   RunSnapshot,
@@ -83,12 +84,12 @@ export interface PlanGenerationRequest {
 export interface PlanExportRequest {
   export_format: 'docx' | 'xlsx'
   include?: string[]
-  plan_revision?: number
+  plan_revision?: Revision
 }
 
-/** `If-Match: <revision>`（后端接受裸数字或 ETag 引号写法）。 */
-function ifMatch(revision: number): Record<string, string> {
-  return { 'If-Match': String(revision) }
+/** `If-Match: <revision>`（后端接受裸数字或 ETag 引号写法；字符串原样透传不转 number）。 */
+function ifMatch(revision: Revision): Record<string, string> {
+  return { 'If-Match': revision }
 }
 
 /**
@@ -148,7 +149,7 @@ export function createPlan(body: CreatePlanRequest): Promise<PlanView> {
   return api.post<PlanView>(`${BASE}/plans`, body, { idempotencyKey: true })
 }
 
-export function updatePlan(body: UpdatePlanRequest, revision: number): Promise<PlanView> {
+export function updatePlan(body: UpdatePlanRequest, revision: Revision): Promise<PlanView> {
   return api.patch<PlanView>(`${BASE}/plans`, body, { headers: ifMatch(revision) })
 }
 
@@ -185,7 +186,7 @@ export function getContentItem(contentId: string, signal?: AbortSignal): Promise
 export function updateContentItem(
   contentId: string,
   body: UpdateContentItemRequest,
-  revision: number,
+  revision: Revision,
 ): Promise<ContentItemView> {
   return api.patch<ContentItemView>(`${BASE}/content-items/${contentId}`, body, {
     headers: ifMatch(revision),
@@ -220,7 +221,7 @@ export function listScriptRevisions(
 export function createScriptRevision(
   contentId: string,
   body: CreateRevisionRequest,
-  revision: number,
+  revision: Revision,
 ): Promise<RevisionCreated> {
   return api.post<RevisionCreated>(`${BASE}/content-items/${contentId}/script-revisions`, body, {
     headers: ifMatch(revision),
@@ -239,7 +240,7 @@ export function getScriptRevision(
 export function confirmScript(
   contentId: string,
   body: ConfirmationRequest,
-  revision: number,
+  revision: Revision,
 ): Promise<ConfirmationResult> {
   return api.post<ConfirmationResult>(`${BASE}/content-items/${contentId}/confirmations`, body, {
     headers: ifMatch(revision),
@@ -253,7 +254,7 @@ export function confirmScript(
 export function requestReversion(
   contentId: string,
   body: ReversionRequest,
-  revision: number,
+  revision: Revision,
 ): Promise<ReversionAccepted> {
   return api.post<ReversionAccepted>(
     `${BASE}/content-items/${contentId}/reversion-requests`,
@@ -335,7 +336,7 @@ export interface PlanExportView {
   object_key: string | null
   download_url: string | null
   download_expires_at: string | null
-  revision: number
+  revision: Revision
   updated_at: string | null
 }
 

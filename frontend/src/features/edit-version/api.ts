@@ -29,6 +29,7 @@ import type {
   EditVersionSummary,
   EditVersionView,
   PointsQuoteView,
+  Revision,
   RunSnapshot,
   ShotRegenerationRequest,
   UpdateEditVersionRequest,
@@ -57,9 +58,9 @@ const PAGE_LIMIT = 200
 /** 翻页硬上限：撞上说明游标不收敛，报错比静默少数据好。 */
 const MAX_PAGES = 20
 
-/** `If-Match: <revision>`（后端接受裸数字或 ETag 引号写法）。 */
-function ifMatch(revision: number): Record<string, string> {
-  return { 'If-Match': String(revision) }
+/** `If-Match: <revision>`（后端接受裸数字或 ETag 引号写法；字符串原样透传不转 number）。 */
+function ifMatch(revision: Revision): Record<string, string> {
+  return { 'If-Match': revision }
 }
 
 // ---------------------------------------------------------------------------
@@ -120,7 +121,7 @@ export function getEditVersion(editId: string, signal?: AbortSignal): Promise<Ed
 export function patchEditVersion(
   editId: string,
   body: UpdateEditVersionRequest,
-  revision: number,
+  revision: Revision,
 ): Promise<EditVersionView> {
   return api.patch<EditVersionView>(`${EDITS_PATH}/${editId}`, body, {
     headers: ifMatch(revision),
@@ -151,7 +152,7 @@ export function createEditVersion(
 export function requestEditConfirmation(
   editId: string,
   body: EditConfirmationRequest,
-  revision: number,
+  revision: Revision,
   idempotencyKey: string,
 ): Promise<EditRunAccepted> {
   return api.post<EditRunAccepted>(

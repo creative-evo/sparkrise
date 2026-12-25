@@ -38,14 +38,29 @@
    若不拦，B 用与 A 相同的企业名注册，就会落进 **A 的租户** 并以 ``admin``
    角色成为成员——等于任何人填对名字就能接管别人的租户。所以自助注册
    撞到已有租户名直接 409，并提示「加入已有团队请让管理员发邀请」。
+   并发撞车同样由租户主键/唯一键兜底转 409，**不会产生第二个租户**。
+
+## 限流与失败语义（R2 fail-closed）
+
+- **原子占位**：``RegistrationRateLimiter.reserve`` 在事务开始前用单个 Redis
+  Lua 脚本完成「判断 + 计数 +1」，并发突发不会出现「全部先 check 通过再各自
+  提交」而超发；开户事务失败（冲突/参数非法/内部异常）在 ``except`` 里
+  ``release`` 归还一次配额再重抛。提交成功后计数已经生效，不再依赖后置 ``record``。
+- **依赖缺失 fail-closed**：无 cache/settings（``_registration_limiter`` 返回
+  ``None``）或限流器自身异常时**不跳过限流**，写一条
+  ``account.registration.limiter_unavailable`` 审计（独立 UoW/commit）后抛
+  ``DependencyUnavailableError``（503 ``E0007``），**一行业务表不写**。
+- **审计脱敏**：限流拒绝写 ``account.registration.rate_limited``（保留）；
+  注册失败写 ``account.registration.failed``；开户成功写 ``account.registered``
+  （metadata 带 ``library_status``）；开户提交后建库失败另写
+  ``account.registration.library_failed``。metadata 只放安全字段（账号名 hash、
+  错误码/异常类型名、HTTP 状态、库状态），**不含口令原文、账号名原文、邮箱、堆栈**。
+- **建库失败不回滚、不重开**：资产侧失败只影响 ``library_id`` 与 ``notes``；
+  客户端用同账号重试仍 409，不会新建第二租户或重复开户。
 
 ## 已知未做（如实记录，不要以为做了）
 
-- **IP 维度限流**：已接入 ``RegistrationRateLimiter``（cache 空间
-  ``KeyKind.RATE_LIMIT``，15 分钟窗口内同一客户端 IP 最多成功注册 5 个；
-  只统计成功建户，命中时 429 ``E0008`` 且**一行不写**，并写一条
-  ``account.registration.rate_limited`` 审计）。Redis 不可用 fail-closed。
-  不做账号维度：注册时还没有账号，账号名本身就是输入。
+- **不做账号维度限流**：注册时还没有账号，账号名本身就是输入。
 - **不建幂等表**。``command_id``（``Idempotency-Key`` 头优先）只用来把审计
   关联到同一次提交的重试；注册的天然唯一键是登录名与租户名，重复提交必然 409，
   不需要第二张幂等表。
@@ -64,8 +79,10 @@ from sqlalchemy.exc import IntegrityError
 from sparkrise.common.contracts.errors import (
     ConflictError,
     DependencyUnavailableError,
+    ErrorCode,
     RateLimitedError,
     ReasonCode,
+    ValidationError,
 )
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.modules.account.application.password_service import hash_password
@@ -107,6 +124,8 @@ router = APIRouter(prefix="/api/v1/account", tags=["account"])
 #: ``tenant_name`` 上限 255，再拼后缀会撞 ``workspace_name`` 的 255 上限，
 #: 于是「租户名很长」这种完全合法的输入会以 422 失败。
 DEFAULT_WORKSPACE_NAME = "默认工作空间"
+
+_ENDPOINT = "/api/v1/account/registrations"
 
 
 # ---------------------------------------------------------------------------
@@ -195,9 +214,10 @@ async def register_account(
 
     失败语义：
     - 同一 IP 注册过于频繁 → 429 ``E0008``（限流，不写任何行）
+    - 限流依赖缺失/故障 → 503 ``E0007``（fail-closed，不写任何行，写审计）
     - 登录名已被注册 → 409 ``UNIQUE_CONFLICT``
     - 租户名已被使用 → 409 ``UNIQUE_CONFLICT``（安全边界，见模块注释）
-    - 口令不合格 → 422（``hash_password`` 抛，此时一行都还没写）
+    - 口令不合格 → 参数错误（``hash_password`` 抛，此时一行都还没写）
     - 依赖未就绪（无 engine）→ 503
     """
     from sparkrise.common.db import session_scope
@@ -208,120 +228,165 @@ async def register_account(
             message="认证服务未就绪",
             reason=ReasonCode.DEPENDENCY_TIMEOUT,
         )
+    engine = state.engine
 
     client_ip = _client_ip(request)
     limiter = _registration_limiter(request)
-    if limiter is not None:
-        limit = await limiter.check(client_ip)
-        if not limit.allowed:
-            # 被限流也留痕：与登录的 ``account.login.rate_limited`` 同口径。
-            # 这条记录**独立 commit**（被拒不回滚）：否则只抛 429 的话审计形同没写。
-            async with session_scope(state.engine) as audit_db:
-                await AuditRepository().record_safely(
-                    audit_db,
-                    action=AuditAction.REGISTRATION_RATE_LIMITED,
-                    decision=Decision.DENY,
-                    reason_code=AuditReason.RATE_LIMITED,
-                    trace_id=_trace_of(request),
-                    actor_type=ActorType.ANONYMOUS,
-                    actor_id="anonymous",
-                    metadata={
-                        "realm": "customer",
-                        "client_ip": client_ip,
-                        "attempt_count": 0,
-                        "window_seconds": limit.retry_after,
-                        "endpoint": "/api/v1/account/registrations",
-                        "method": "POST",
-                        "http_status": 429,
-                    },
-                )
-                await audit_db.commit()
-            raise RateLimitedError(
-                message=f"注册过于频繁，请 {limit.retry_after} 秒后重试",
-                reason=ReasonCode.RATE_LIMIT_EXCEEDED,
-                retry_after_seconds=limit.retry_after,
-            )
+    if limiter is None:
+        # fail-closed：装配缺失（无 cache/settings）不得跳过限流直接开户。
+        await _audit_limiter_unavailable(engine, request, client_ip)
+        raise DependencyUnavailableError(
+            message="注册限流服务未就绪，请稍后重试",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+
+    # 检查与占位是一个原子操作（事务前完成），并发突发不会超发。
+    try:
+        limit = await limiter.reserve(client_ip)
+    except Exception:  # noqa: BLE001 — 限流器自身异常同样按不可用处理（fail-closed）
+        await _audit_limiter_unavailable(engine, request, client_ip)
+        raise DependencyUnavailableError(
+            message="注册限流服务未就绪，请稍后重试",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        ) from None
+
+    if not limit.allowed:
+        await _audit_rate_limited(engine, request, client_ip, limit.retry_after)
+        raise RateLimitedError(
+            message=f"注册过于频繁，请 {limit.retry_after} 秒后重试",
+            reason=ReasonCode.RATE_LIMIT_EXCEEDED,
+            retry_after_seconds=limit.retry_after,
+        )
 
     workspace_name = (body.workspace_name or "").strip() or DEFAULT_WORKSPACE_NAME
     accounts = AccountRepository()
     invitations = InvitationRepository()
     provisioner = TenantProvisioner(library_port=_library_port(request))
+    command_id = _command_id(request, body.command_id)
 
-    async with session_scope(state.engine) as db:
-        # 1. 登录名唯一（先查一次：让绝大多数冲突拿到明确提示，而不是靠异常兜）
-        if await accounts.get_account_by_name(db, body.account_name) is not None:
-            raise ConflictError(
-                message="账号名已被注册，请换一个",
-                reason=ReasonCode.UNIQUE_CONFLICT,
-            )
+    try:
+        async with session_scope(engine) as db:
+            # 1. 登录名唯一（先查一次：让绝大多数冲突拿到明确提示，而不是靠异常兜）
+            if await accounts.get_account_by_name(db, body.account_name) is not None:
+                raise ConflictError(
+                    message="账号名已被注册，请换一个",
+                    reason=ReasonCode.UNIQUE_CONFLICT,
+                )
 
-        # 2. 租户名唯一 = 安全边界：tenant_id 由归一名称确定性派生，
-        #    不拦的话同名的第二个注册者会以 admin 落进别人的租户。
-        if (
-            await TenantRepository().get(db, tenant_id=tenant_id_for(body.tenant_name))
-            is not None
-        ):
-            raise ConflictError(
-                message="该团队/企业名称已被使用，请换一个名称；"
-                "要加入已有团队，请让管理员发邀请链接",
-                reason=ReasonCode.UNIQUE_CONFLICT,
-            )
+            # 2. 租户名唯一 = 安全边界：tenant_id 由归一名称确定性派生，
+            #    不拦的话同名的第二个注册者会以 admin 落进别人的租户。
+            if (
+                await TenantRepository().get(
+                    db, tenant_id=tenant_id_for(body.tenant_name)
+                )
+                is not None
+            ):
+                raise ConflictError(
+                    message="该团队/企业名称已被使用，请换一个名称；"
+                    "要加入已有团队，请让管理员发邀请链接",
+                    reason=ReasonCode.UNIQUE_CONFLICT,
+                )
 
-        # 3. 口令强度（不合格直接抛，此时还没写任何行）
-        password_hash = hash_password(body.password)
+            # 3. 口令强度（不合格直接抛，此时还没写任何行）
+            password_hash = hash_password(body.password)
 
-        try:
-            provisioned = await provisioner.provision_account(
+            try:
+                provisioned = await provisioner.provision_account(
+                    db,
+                    TenantProvisionRequest(
+                        tenant_name=body.tenant_name,
+                        workspace_name=workspace_name,
+                        # 不发首管理员邀请：账号由用户自己建，再直挂成员关系
+                        admin_login_name=None,
+                        admin_role_code=DEFAULT_ADMIN_ROLE,
+                        library_name=None,
+                    ),
+                )
+                account_id = await accounts.create_account(
+                    db,
+                    account_name=body.account_name,
+                    password_hash=password_hash,
+                    display_name=body.display_name,
+                )
+            except IntegrityError as exc:
+                # 并发兜底：两个请求同时注册同一登录名/租户名时，先查后插之间有空窗，
+                # 唯一键在这里拦住第二个（抛错即整事务回滚，不留孤儿租户）。
+                raise ConflictError(
+                    message="账号名或团队名称已被占用，请更换后重试",
+                    reason=ReasonCode.UNIQUE_CONFLICT,
+                ) from exc
+
+            await invitations.create_membership(
                 db,
-                TenantProvisionRequest(
-                    tenant_name=body.tenant_name,
-                    workspace_name=workspace_name,
-                    # 不发首管理员邀请：账号由用户自己建，再直挂成员关系
-                    admin_login_name=None,
-                    admin_role_code=DEFAULT_ADMIN_ROLE,
-                    library_name=None,
-                ),
+                tenant_id=provisioned.tenant_id,
+                account_id=account_id,
+                role_code=DEFAULT_ADMIN_ROLE,
             )
-            account_id = await accounts.create_account(
-                db,
-                account_name=body.account_name,
-                password_hash=password_hash,
-                display_name=body.display_name,
-            )
-        except IntegrityError as exc:
-            # 并发兜底：两个请求同时注册同一登录名/租户名时，先查后插之间有空窗，
-            # 唯一键在这里拦住第二个（抛错即整事务回滚，不留孤儿租户）。
-            raise ConflictError(
-                message="账号名或团队名称已被占用，请更换后重试",
-                reason=ReasonCode.UNIQUE_CONFLICT,
-            ) from exc
-
-        await invitations.create_membership(
-            db,
-            tenant_id=provisioned.tenant_id,
-            account_id=account_id,
-            role_code=DEFAULT_ADMIN_ROLE,
+            await db.commit()
+    except ConflictError as exc:
+        # 冲突/失败不消耗配额：先归还占位再留痕，避免正常用户改个名字被锁在注册外
+        await _release_quota(limiter, client_ip)
+        await _audit_failed(
+            engine,
+            request,
+            body=body,
+            command_id=command_id,
+            reason=AuditReason.UNIQUE_CONFLICT,
+            error_code=exc.code.value,
+            http_status=exc.http_status,
         )
+        raise
+    except ValidationError as exc:
+        await _release_quota(limiter, client_ip)
+        await _audit_failed(
+            engine,
+            request,
+            body=body,
+            command_id=command_id,
+            reason=AuditReason.VALIDATION_FAILED,
+            error_code=exc.code.value,
+            http_status=exc.http_status,
+        )
+        raise
+    except Exception:
+        await _release_quota(limiter, client_ip)
+        await _audit_failed(
+            engine,
+            request,
+            body=body,
+            command_id=command_id,
+            reason=AuditReason.INTERNAL_ERROR,
+            error_code=ErrorCode.INTERNAL.value,
+            http_status=500,
+        )
+        raise
 
-        await _audit_registered(
-            db,
+    # asset 侧：独立 UoW（`25` §20.2 I6），account 事务已提交。
+    # 建库失败不回滚账号，只写 notes——让前端看见真实状态而不是以为有库。
+    # 失败也不会重开账户（provision_library 只碰 asset 侧）。
+    provisioned = await provisioner.provision_library(
+        provisioned, library_name=workspace_name
+    )
+    library_status = provisioned.library_status
+
+    await _audit_registered(
+        engine,
+        request,
+        tenant_id=provisioned.tenant_id,
+        account_id=account_id,
+        account_name=body.account_name,
+        command_id=command_id,
+        library_status=library_status,
+    )
+    if library_status == "failed":
+        await _audit_library_failed(
+            engine,
             request,
             tenant_id=provisioned.tenant_id,
             account_id=account_id,
             account_name=body.account_name,
-            command_id=_command_id(request, body.command_id),
+            error_type=provisioned.library_error_type,
         )
-        await db.commit()
-
-    # 建户成功才计一次（失败/冲突/参数错不计数，避免正常笔误被锁在注册外）
-    if limiter is not None:
-        await limiter.record(client_ip)
-
-    # asset 侧：独立 UoW（`25` §20.2 I6），account 事务已提交。
-    # 建库失败不回滚账号，只写 notes——让前端看见真实状态而不是以为有库。
-    provisioned = await provisioner.provision_library(
-        provisioned, library_name=workspace_name
-    )
 
     log.info(
         "自助注册已开户",
@@ -393,7 +458,8 @@ def _registration_limiter(request: Request) -> RegistrationRateLimiter | None:
     优先直接用 ``state.limiter``（登录那套）的 cache/settings 另建一个
     ``RegistrationRateLimiter``——两者共享 cache 实例但 key 空间独立
     （``rl:register:ip``），不会与登录的 ``rl:login:ip`` 互相计数。
-    没有 cache/settings 时返回 ``None``（不拦），只在装配缺失的测试环境出现。
+    没有 cache/settings 时返回 ``None``，由路由按 **fail-closed** 处理
+    （写限流不可用审计后 503），**不得**据此跳过限流。
     """
     state = getattr(request.app.state, "sr", None)
     cache = getattr(state, "cache", None)
@@ -415,25 +481,150 @@ def _command_id(request: Request, body_command_id: str | None) -> str | None:
     return raw.strip()[:150]
 
 
+async def _release_quota(limiter: Any, client_ip: str) -> None:
+    """归还一次占位；释放失败只记日志，不得掩盖原始业务异常。"""
+    try:
+        await limiter.release(client_ip)
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "注册配额释放失败（不放宽限流）",
+            extra=log_extra(
+                event_name="account.registration.release_failed",
+                error_type=type(exc).__name__,
+                error_site="account.registration",
+            ),
+        )
+
+
+async def _record_audit(engine: Any, request: Request, **kwargs: Any) -> None:
+    """独立 UoW 写一条注册审计并提交（失败只记日志，不阻断/不掩盖主流程）。"""
+    from sparkrise.common.db import session_scope
+
+    try:
+        async with session_scope(engine) as audit_db:
+            await AuditRepository().record_safely(audit_db, **kwargs)
+            await audit_db.commit()
+    except Exception as exc:  # noqa: BLE001
+        log.error(
+            "注册审计写入失败（主流程继续）",
+            extra=log_extra(
+                event_name="account.registration.audit_failed",
+                error_type=type(exc).__name__,
+                error_site="account.registration",
+            ),
+        )
+
+
+async def _audit_limiter_unavailable(
+    engine: Any, request: Request, client_ip: str
+) -> None:
+    """限流依赖缺失/故障留痕（独立 commit：503 抛出后仍可查）。"""
+    await _record_audit(
+        engine,
+        request,
+        action=AuditAction.REGISTRATION_LIMITER_UNAVAILABLE,
+        decision=Decision.DENY,
+        reason_code=AuditReason.DEPENDENCY_UNAVAILABLE,
+        trace_id=_trace_of(request),
+        actor_type=ActorType.ANONYMOUS,
+        actor_id="anonymous",
+        target_type="account",
+        metadata={
+            "realm": "customer",
+            "client_ip": client_ip,
+            "error_code": ErrorCode.DEPENDENCY_UNAVAILABLE.value,
+            "endpoint": _ENDPOINT,
+            "method": "POST",
+            "http_status": 503,
+        },
+    )
+
+
+async def _audit_rate_limited(
+    engine: Any, request: Request, client_ip: str, retry_after: int
+) -> None:
+    """被限流也留痕：与登录的 ``account.login.rate_limited`` 同口径。
+
+    这条记录**独立 commit**（被拒不回滚）：否则只抛 429 的话审计形同没写。
+    """
+    await _record_audit(
+        engine,
+        request,
+        action=AuditAction.REGISTRATION_RATE_LIMITED,
+        decision=Decision.DENY,
+        reason_code=AuditReason.RATE_LIMITED,
+        trace_id=_trace_of(request),
+        actor_type=ActorType.ANONYMOUS,
+        actor_id="anonymous",
+        target_type="account",
+        metadata={
+            "realm": "customer",
+            "client_ip": client_ip,
+            "attempt_count": 0,
+            "window_seconds": retry_after,
+            "endpoint": _ENDPOINT,
+            "method": "POST",
+            "http_status": 429,
+        },
+    )
+
+
+async def _audit_failed(
+    engine: Any,
+    request: Request,
+    *,
+    body: RegistrationRequest,
+    command_id: str | None,
+    reason: AuditReason,
+    error_code: str,
+    http_status: int,
+) -> None:
+    """注册失败审计：只落账号名 hash 与安全错误码，不含口令/原文/邮箱。"""
+    await _record_audit(
+        engine,
+        request,
+        action=AuditAction.REGISTRATION_FAILED,
+        decision=Decision.DENY,
+        reason_code=reason,
+        trace_id=_trace_of(request),
+        actor_type=ActorType.ANONYMOUS,
+        actor_id="anonymous",
+        target_type="account",
+        metadata={
+            "realm": "customer",
+            "account_name_hash": hash_identifier(body.account_name),
+            "error_code": error_code,
+            "endpoint": _ENDPOINT,
+            "method": "POST",
+            "http_status": http_status,
+        },
+        command_id=command_id,
+    )
+
+
 async def _audit_registered(
-    db: Any,
+    engine: Any,
     request: Request,
     *,
     tenant_id: str,
     account_id: str,
     account_name: str,
     command_id: str | None,
+    library_status: str,
 ) -> None:
-    """写一条注册审计（**失败不阻断**：审计写不进不该让用户注册不了）。
+    """写一条注册成功审计（**失败不阻断**：审计写不进不该让用户注册不了）。
 
     ``actor_type=customer`` + ``actor_id=新账号``：这条动作的主体就是这个刚
     建出来的账号自己（与 ``AC-17`` 领取邀请同口径），而不是匿名请求者——
     事后要能回答「这个租户是被谁注册出来的」。
 
     账号名只落 hash（审计表比业务表更容易被整体拿走）。
+    ``library_status`` 记录建库阶段结果（``created``/``not_configured``/``failed``），
+    供 ``registration_health`` 聚合「开户成功但未建库数量与最早年龄」。
     """
-    await AuditRepository().record_safely(
-        db,
+    await _record_audit(
+        engine,
+        request,
         action=AuditAction.ACCOUNT_REGISTERED,
         decision=Decision.ALLOW,
         reason_code=AuditReason.OK,
@@ -446,6 +637,39 @@ async def _audit_registered(
             "realm": "customer",
             "account_name_hash": hash_identifier(account_name),
             "role_code": DEFAULT_ADMIN_ROLE,
+            "library_status": library_status,
         },
         command_id=command_id,
+    )
+
+
+async def _audit_library_failed(
+    engine: Any,
+    request: Request,
+    *,
+    tenant_id: str,
+    account_id: str,
+    account_name: str,
+    error_type: str | None,
+) -> None:
+    """开户提交后建库失败留痕（独立 UoW；只记异常类型名，不写堆栈/消息）。"""
+    await _record_audit(
+        engine,
+        request,
+        action=AuditAction.REGISTRATION_LIBRARY_FAILED,
+        decision=Decision.DENY,
+        reason_code=AuditReason.INTERNAL_ERROR,
+        trace_id=_trace_of(request),
+        tenant_id=tenant_id,
+        actor_type=ActorType.CUSTOMER,
+        actor_id=account_id,
+        target_id=account_id,
+        metadata={
+            "realm": "customer",
+            "account_name_hash": hash_identifier(account_name),
+            "error_type": error_type or "UNKNOWN",
+            "library_status": "failed",
+            "endpoint": _ENDPOINT,
+            "method": "POST",
+        },
     )

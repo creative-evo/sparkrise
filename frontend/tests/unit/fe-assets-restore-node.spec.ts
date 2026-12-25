@@ -48,8 +48,8 @@ function nodeFixture(): BusinessNodeView[] {
     profile_kind: null,
     attributes: {},
     sort_order: index,
-    revision: 1,
-    tree_revision: 7,
+    revision: '1',
+    tree_revision: '7',
     ...node,
   })) as BusinessNodeView[]
 }
@@ -82,7 +82,7 @@ function assetView(overrides: Partial<AssetView> = {}): AssetView {
     degraded: false,
     error_code: null,
     current_version_id: null,
-    revision: 4,
+    revision: '4',
     created_at: '2026-12-13T00:00:00Z',
     updated_at: '2026-12-13T00:00:00Z',
     ...overrides,
@@ -117,7 +117,7 @@ function primeApi(options: { deletionError?: ApiError } = {}): void {
       throw options.deletionError
     }
     if (path.endsWith('/deletion-requests')) {
-      return { asset_id: 'ast_deleted', mode: 'restore', note: '已恢复', revision: 5 }
+      return { asset_id: 'ast_deleted', mode: 'restore', note: '已恢复', revision: '5' }
     }
     throw new Error(`unexpected path ${path}`)
   })
@@ -232,7 +232,7 @@ describe('恢复素材必须选归属项目（AS-13）', () => {
       mode: 'restore',
       confirm: false,
       business_node_id: PROJECT_A,
-      expected_revision: 4,
+      expected_revision: '4',
     })
     expect(typeof body.command_id).toBe('string')
 

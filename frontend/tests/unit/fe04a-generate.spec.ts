@@ -62,7 +62,7 @@ const PLAN: PlanView = {
   brand_constraints: null,
   custom_fields: {},
   workflow_run_id: null,
-  revision: 1,
+  revision: '1',
   confirmed_at: null,
   created_at: '2026-12-01T00:00:00Z',
   updated_at: '2026-12-01T00:00:00Z',
@@ -78,7 +78,7 @@ const CONTENT: ContentItemView = {
   current_script_revision_id: 'scr-2',
   confirmed_script_revision_id: 'scr-2',
   requires_reconfirmation: false,
-  revision: 3,
+  revision: '3',
   updated_at: '2026-12-10T00:00:00Z',
 }
 
@@ -99,7 +99,7 @@ const ACCEPTED = {
   status: 'generating',
   cost_points: 12,
   points_reservation_id: 'resv_task-9',
-  revision: 1,
+  revision: '1',
   accepted: true,
   note: '已受理',
   owner_service: 'production',
@@ -117,7 +117,7 @@ const SNAPSHOT = {
   stage: 'render',
   progress: 30,
   last_event_seq: 4,
-  revision: 1,
+  revision: '1',
   error_code: null,
   terminal: false,
   created_at: null,
@@ -150,7 +150,7 @@ function assetFixture(assetId: string, assetType: string) {
     degraded: false,
     error_code: null,
     current_version_id: null,
-    revision: 1,
+    revision: '1',
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-01T00:00:00Z',
   }
@@ -341,7 +341,7 @@ describe('输入指纹与超时查单', () => {
       error_code: null,
       created_at: createdAt,
       finished_at: null,
-      revision: 1,
+      revision: '1',
     })
     const tasks = [
       make('old', '2026-12-11T09:00:00Z'),
@@ -635,7 +635,7 @@ describe('报价 → 确认 → 幂等提交', () => {
               error_code: 'E3001',
               created_at: '2026-12-13T01:20:00',
               finished_at: '2026-12-13T01:21:00',
-              revision: 1,
+              revision: '1',
             },
           ],
           next_cursor: null,
@@ -667,7 +667,7 @@ describe('报价 → 确认 → 幂等提交', () => {
           model_version_id: null,
           script_snapshot: {},
           source_snapshot: {},
-          revision: 1,
+          revision: '1',
           created_at: '2026-12-13T01:20:00',
           finished_at: '2026-12-13T01:21:00',
         }

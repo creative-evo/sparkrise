@@ -115,7 +115,7 @@ def current_scope(request: Request) -> Scope:
 _NO_TOKEN = 1
 
 
-async def start_run(
+async def start_run_with_created(
     db: Any,
     scope: Scope,
     *,
@@ -124,11 +124,12 @@ async def start_run(
     aggregate_id: str,
     command_id: str,
     payload: dict,
-) -> str:
-    """为一次异步意图建本域工作流 run，返回 ``run_id``。
+) -> dict[str, Any]:
+    """为一次异步意图建本域工作流 run，返回 ``{"run_id", "created"}``。
 
-    `insight_data_import.workflow_run_id` 是非空外键——没有 run
-    就写不进批次。**run 与业务记录同一事务**，失败一起回滚。
+    ``created=False`` 表示同一 ``command_id`` 已有 run（幂等命中，复用旧 run）。
+    路由据此判断是否已有绑定报告行，避免重放再建重复报告。
+    **run 与业务记录同一事务**，失败一起回滚。
     """
     repo = WorkflowRunRepository("insight")
     run = await repo.start(
@@ -151,5 +152,32 @@ async def start_run(
             "workspace_id": scope.workspace_id,
             "library_id": scope.library_id,
         },
+    )
+    return {"run_id": str(run["run_id"]), "created": bool(run.get("created", False))}
+
+
+async def start_run(
+    db: Any,
+    scope: Scope,
+    *,
+    run_type: str,
+    aggregate_type: str,
+    aggregate_id: str,
+    command_id: str,
+    payload: dict,
+) -> str:
+    """为一次异步意图建本域工作流 run，返回 ``run_id``（兼容旧调用方）。
+
+    `insight_data_import.workflow_run_id` 是非空外键——没有 run
+    就写不进批次。**run 与业务记录同一事务**，失败一起回滚。
+    """
+    run = await start_run_with_created(
+        db,
+        scope,
+        run_type=run_type,
+        aggregate_type=aggregate_type,
+        aggregate_id=aggregate_id,
+        command_id=command_id,
+        payload=payload,
     )
     return str(run["run_id"])

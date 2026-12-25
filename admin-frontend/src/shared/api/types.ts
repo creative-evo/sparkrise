@@ -13,6 +13,20 @@
  */
 
 // ---------------------------------------------------------------------------
+// 行修订号 / 序号（`31:8` §1、`31:27`、`26`）
+// ---------------------------------------------------------------------------
+
+/**
+ * `revision` / `*_revision` 的线格式：十进制字符串（`BIGINT UNSIGNED`）。
+ *
+ * `26` 各表修订号是 BIGINT（上限 2^64-1），`31:8` §1 禁止前端 `Number()`
+ * 丢精度：超过 2^53-1 的相邻修订号经 IEEE-754 会塌成同一个值，CAS 的
+ * `If-Match` / `expected_revision` 就无法区分。前端只原样透传字符串，
+ * 确需比较时用 `shared/api/revision.ts` 的 BigInt helper。
+ */
+export type Revision = string
+
+// ---------------------------------------------------------------------------
 // 统一错误信封（03 §19）
 // ---------------------------------------------------------------------------
 
@@ -124,7 +138,7 @@ export interface TenantSummary {
    * `expected_revision` **直接取这个值**，不由客户端手填（与客户侧
    * `TenantSummaryView` 同源同义）。
    */
-  revision: number
+  revision: Revision
   settings_version: string
   created_at: string
   updated_at: string
@@ -148,7 +162,7 @@ export interface OperatorSummary {
    * 直接取它。**不是** `permission_version`：后者是「岗位/停用变更版本」
    * （后台会话复核用），拿它当 CAS 版本等于猜。
    */
-  revision: string
+  revision: Revision
   last_login_at: string | null
   created_at: string
 }
@@ -189,7 +203,7 @@ export interface PolicyAdminSummary {
   activated_at: string | null
   created_at: string
   /** 乐观锁版本号（`policy.activate` 的 `expected_revision` 取它）。 */
-  revision: string
+  revision: Revision
 }
 
 /** MG-15 配置/策略实体视图（`document` 仅当前生效版本、且按岗位投影）。 */
@@ -199,7 +213,7 @@ export interface ConfigurationView {
   object_kind: string
   scope_kind: string
   scope_key: string
-  binding_revision: string | null
+  binding_revision: Revision | null
   active_version_id: string | null
   active_version_no: number | null
   version_id: string | null
@@ -226,7 +240,7 @@ export interface ConfigurationVersionSummary {
   created_by_actor_id: string | null
   source_operation_id: string | null
   created_at: string
-  revision: string
+  revision: Revision
 }
 
 // ---------------------------------------------------------------------------
@@ -326,7 +340,7 @@ export interface PointsSummary {
   total_points: number
   reserved_points: number
   available_points: number
-  revision: string
+  revision: Revision
 }
 
 export interface RechargeOrderView {
@@ -343,7 +357,7 @@ export interface RechargeOrderView {
   refund_status: string
   expires_at: string
   paid_at: string | null
-  revision: string
+  revision: Revision
   created_at: string
 }
 
@@ -397,7 +411,7 @@ export interface PreviewField {
 export interface RequestPreview {
   schema_version: string
   request_hash: string
-  target_revision: string | null
+  target_revision: Revision | null
   fields: PreviewField[]
 }
 
@@ -435,7 +449,7 @@ export interface OperationView {
   expires_at: string
   approved_at: string | null
   executed_at: string | null
-  revision: string
+  revision: Revision
   error_code: string | null
   result_summary: Record<string, unknown> | null
   created_at: string

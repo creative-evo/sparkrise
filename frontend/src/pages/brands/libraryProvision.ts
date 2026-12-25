@@ -33,7 +33,7 @@
  */
 
 import { ApiError } from '@/shared/api/errors'
-import type { LibraryView } from '@/shared/api/types'
+import type { LibraryView, Revision } from '@/shared/api/types'
 import { listAllBusinessNodes } from '@/features/manage-business-tree'
 import { createLibrary, listLibraries } from '@/pages/libraries/api'
 
@@ -61,7 +61,7 @@ export interface BrandLibrary {
   /** 库根节点：品牌节点必须挂它下面（`parent` 为空的节点每库只允许一个）。 */
   rootNodeId: string
   /** 建节点必填的库级树版本（`expected_tree_revision`，后端 `ge=1`）。 */
-  treeRevision: number
+  treeRevision: Revision
   /** `true` = 本次调用新建了库，会话里的「当前库」还需要切过去。 */
   created: boolean
 }
@@ -70,7 +70,7 @@ export interface BrandLibrary {
 export interface ExistingLibrary {
   libraryId: string | null
   rootNodeId: string | null
-  treeRevision: number | null
+  treeRevision: Revision | null
 }
 
 function enabledOnly(libraries: readonly LibraryView[]): LibraryView[] {
@@ -102,7 +102,7 @@ export async function listEnabledLibraries(): Promise<LibraryView[]> {
 /** 某个库的「根节点 + 树版本」（复用一个已有库时用；新建库直接拿返回值，不走这里）。 */
 async function rootAndRevision(
   libraryId: string,
-): Promise<{ rootNodeId: string; treeRevision: number }> {
+): Promise<{ rootNodeId: string; treeRevision: Revision }> {
   const nodes = await listAllBusinessNodes(libraryId)
   const root = nodes.find((node) => node.parent_node_id === null) ?? null
   const treeRevision = nodes[0]?.tree_revision ?? null
@@ -118,7 +118,7 @@ function tooManyLibraries(count: number): BrandLibraryError {
   )
 }
 
-function reused(library: LibraryView, rootNodeId: string, treeRevision: number): BrandLibrary {
+function reused(library: LibraryView, rootNodeId: string, treeRevision: Revision): BrandLibrary {
   return {
     libraryId: library.library_id,
     libraryName: library.library_name,

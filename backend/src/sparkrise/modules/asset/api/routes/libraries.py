@@ -36,6 +36,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.modules.asset.api.routes.shared import (
     Page,
@@ -79,7 +80,7 @@ class LibraryView(BaseModel):
     library_name: str
     description: str | None
     status: str
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     updated_at: datetime
 
@@ -88,7 +89,7 @@ class LibraryCreatedView(LibraryView):
     """`AS-04` POST 的返回：额外带上同事务建出的根节点与树版本。"""
 
     root_node_id: str
-    tree_revision: int
+    tree_revision: RevisionInt
 
 
 class LibraryCreateRequest(BaseModel):

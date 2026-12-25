@@ -33,6 +33,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.modules.account.api.routes.billing import current_scope
 from sparkrise.modules.account.api.routes.pagination import (
     Page,
@@ -61,7 +62,7 @@ class WorkspaceView(BaseModel):
     name: str
     description: str | None = None
     status: str
-    revision: int
+    revision: RevisionInt
 
 
 class WorkspaceCreateRequest(BaseModel):

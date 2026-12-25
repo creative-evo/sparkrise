@@ -12,7 +12,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import typing
 from pathlib import Path
 
 import pytest
@@ -46,13 +48,17 @@ class TestDdlArtifacts:
         assert len(ddl_files) == 5
 
     def test_table_count_is_185(self, ddl_files: dict[str, str]) -> None:
-        """`26` §3.2 展开后 186 个位置，减去 1 张预留表 = 185。"""
+        """`26` §3.2 展开后 186 个位置，减去 1 张预留表 = 185。
+
+        CHG-013（W0 DBT-095~098）新增 4 张 insight_market_* 表，计入 DDL
+        总数：185 + 4 = 189（26 定义数 98 = 94 + 4）。
+        """
         total = 0
         for n in ("DB-01", "DB-02", "DB-03", "DB-04"):
             total += len(
                 re.findall(r"^CREATE TABLE IF NOT EXISTS", ddl_files[n], re.M)
             )
-        assert total == 185, f"实际 {total}"
+        assert total == 189, f"实际 {total}"
 
     def test_fk_constraint_naming(self, ddl_files: dict[str, str]) -> None:
         """`26` §5781：``fk_{owner}_{table}_{rel_id}``，全库唯一。"""
@@ -61,7 +67,8 @@ class TestDdlArtifacts:
         for n in ("DB-01", "DB-02", "DB-03", "DB-04", "99-finalize"):
             names.extend(pat.findall(ddl_files[n]))
 
-        assert len(names) == 223, f"FK 总数 {len(names)}，应为 223"
+        # CHG-013：新增 insight_market_call→query(REL-444) 与 insight_market_query→budget(REL-439) 两条同模块 FK（223 + 2）。
+        assert len(names) == 225, f"FK 总数 {len(names)}，应为 225"
         assert len(set(names)) == len(names), "存在重复约束名"
 
         bad = [
@@ -186,3 +193,38 @@ class TestAlembic:
         code = "\n".join(code_lines)
         assert "op.drop_table" not in code
         assert 'op.execute("DROP' not in code
+
+    def test_baseline_module_metadata_and_downgrade(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """真实加载基线模块：元数据带类型注解，downgrade 抛 NotImplementedError 且无 DDL 副作用。
+
+        回归：旧实现缺注解且抛 RuntimeError（非 NotImplementedError），
+        导致 alembic 调用方无法区分「拒绝回退」与普通运行时错误。
+        """
+        p = DB / "migrations" / "versions" / "0001_baseline.py"
+        spec = importlib.util.spec_from_file_location(
+            "sparkrise_baseline_contract_under_test", p
+        )
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        assert module.revision == "0001_baseline"
+        assert module.down_revision is None
+        hints = typing.get_type_hints(module)
+        assert hints.get("revision") is str
+        assert hints.get("down_revision") == (str | None)
+
+        with pytest.raises(NotImplementedError):
+            module.downgrade()
+
+        class _BombOp:
+            """任何 op 访问都视为发生了 DDL 副作用。"""
+
+            def __getattr__(self, name: str):
+                raise AssertionError(f"downgrade 不应触碰 op.{name}")
+
+        monkeypatch.setattr(module, "op", _BombOp())
+        with pytest.raises(NotImplementedError):
+            module.downgrade()

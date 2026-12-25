@@ -57,8 +57,8 @@ function nodesWithCounts(counts: Record<string, number> = {}): BusinessNodeView[
     profile_kind: null,
     attributes: {},
     sort_order: index,
-    revision: 1,
-    tree_revision: 7,
+    revision: '1',
+    tree_revision: '7',
     ...node,
     ...(counts[node.node_id] === undefined ? {} : { asset_count: counts[node.node_id] }),
   })) as BusinessNodeView[]
@@ -92,7 +92,7 @@ function assetView(index: number, businessNodeId: string): AssetView {
     degraded: false,
     error_code: null,
     current_version_id: null,
-    revision: 1,
+    revision: '1',
     created_at: '2026-12-13T00:00:00Z',
     updated_at: '2026-12-13T00:00:00Z',
   }

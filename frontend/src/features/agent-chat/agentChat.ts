@@ -12,6 +12,7 @@
  * 不能按「到达顺序」：重连重放、两路并行（快照 + 事件）都会打乱到达顺序。
  */
 
+import { compareRevision } from '@/shared/api/revision'
 import type { ConversationMessageView } from '@/shared/api/types'
 
 /**
@@ -29,7 +30,13 @@ export function mergeMessages(
   }
   for (const item of incoming) {
     const previous = byId.get(item.message_id)
-    if (!previous || BigInt(item.message_revision ?? item.revision ?? 0) >= BigInt(previous.message_revision ?? previous.revision ?? 0)) {
+    if (
+      !previous ||
+      compareRevision(
+        item.message_revision ?? item.revision ?? '0',
+        previous.message_revision ?? previous.revision ?? '0',
+      ) >= 0
+    ) {
       byId.set(item.message_id, item)
     }
   }

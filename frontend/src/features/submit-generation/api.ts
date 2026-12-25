@@ -5,11 +5,13 @@
  */
 
 import { api } from '@/app/providers/http'
+import { ApiError } from '@/shared/api/errors'
 import type {
   CreateGenerationTaskRequest,
   GenerationTaskAccepted,
   GenerationTaskListResponse,
   ModelOptionsView,
+  Page,
   PointsAccountView,
   PointsQuoteRequest,
   PointsQuoteView,
@@ -105,7 +107,56 @@ export function fetchRunSnapshot(statusUrl: string, signal?: AbortSignal): Promi
   return api.get<RunSnapshot>(statusUrl, { signal })
 }
 
+/** 单页条数：C4 起后端见到 `limit` 就按 `Page` 返回（数据源最多 2 行，仍保持通用翻页）。 */
+export const POINTS_ACCOUNT_PAGE_LIMIT = 50
+/** 翻页硬上限：撞上说明游标不收敛，报错比静默截断好。 */
+export const POINTS_ACCOUNT_MAX_PAGES = 10
+
+/**
+ * `AC-11` 响应双形状：新后端（带分页参数）回 `Page`；滚动部署期/旧后端回裸数组。
+ * 兼容窗口结束后可删数组分支（`47`/handoff 后续项）。
+ */
+export type PointsAccountsResponse = Page<PointsAccountView> | PointsAccountView[]
+
+/**
+ * 把两种响应统一成 `Page`：数组 → 包成单页；对象 → 原样取 `Page`。
+ *
+ * 形状不合法时抛错而不是返回空列表：空列表会被页面渲染成「没有积分账户」，
+ * 把协议异常伪装成正常业务空态。
+ */
+export function normalizePointsAccountsPage(resp: PointsAccountsResponse): Page<PointsAccountView> {
+  if (Array.isArray(resp)) {
+    return { items: resp, next_cursor: null }
+  }
+  if (resp && typeof resp === 'object' && Array.isArray((resp as Page<PointsAccountView>).items)) {
+    const page = resp as Page<PointsAccountView>
+    return { items: page.items, next_cursor: page.next_cursor ?? null }
+  }
+  throw new ApiError({ kind: 'parse', message: '积分账户响应格式异常' })
+}
+
 /** `AC-11` 积分账户：只在有 `data_view_export` 时调用（后端要求该能力）。 */
-export function listPointsAccounts(signal?: AbortSignal): Promise<PointsAccountView[]> {
-  return api.get<PointsAccountView[]>(POINTS_ACCOUNTS_PATH, { signal })
+export async function listPointsAccounts(signal?: AbortSignal): Promise<Page<PointsAccountView>> {
+  const items: PointsAccountView[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < POINTS_ACCOUNT_MAX_PAGES; page += 1) {
+    // 逐页发请求前先看 signal：中止后不再请求下一页（传输层的 abort 未必覆盖各页间隙）
+    if (signal?.aborted) {
+      throw new ApiError({ kind: 'abort', message: '请求已取消' })
+    }
+    const resp = await api.get<PointsAccountsResponse>(POINTS_ACCOUNTS_PATH, {
+      query: { limit: POINTS_ACCOUNT_PAGE_LIMIT, cursor: cursor ?? undefined },
+      signal,
+    })
+    const result = normalizePointsAccountsPage(resp)
+    items.push(...result.items)
+    cursor = result.next_cursor
+    if (cursor === null) {
+      return { items, next_cursor: null }
+    }
+  }
+  throw new ApiError({
+    kind: 'parse',
+    message: `积分账户列表超过 ${POINTS_ACCOUNT_MAX_PAGES} 页仍未取完，已中止（避免静默少数据）`,
+  })
 }

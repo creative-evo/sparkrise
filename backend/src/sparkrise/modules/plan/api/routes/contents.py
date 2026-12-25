@@ -42,6 +42,7 @@ from sparkrise.common.contracts.errors import (
     RevisionMismatchError,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.contracts.run_refs import run_refs
 from sparkrise.common.db import session_scope, to_db_naive
 from sparkrise.modules.plan.api.routes.shared import (
@@ -100,7 +101,7 @@ class ContentItemView(BaseModel):
     current_script_revision_id: str | None
     confirmed_script_revision_id: str | None
     requires_reconfirmation: bool
-    revision: int
+    revision: RevisionInt
     updated_at: datetime
 
 
@@ -252,7 +253,7 @@ class BatchOperation(BaseModel):
 
     op: str = Field(pattern="^(create|reschedule|delete)$")
     content_id: str | None = Field(default=None, max_length=150)
-    revision: int | None = Field(default=None, ge=1)
+    revision: RevisionInt | None = Field(default=None, ge=1)
     schedule_date: date | None = None
     content_type: str | None = Field(default=None, max_length=32)
     title: str | None = Field(default=None, max_length=255)
@@ -264,7 +265,7 @@ class ContentItemBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     plan_id: str = Field(min_length=1, max_length=150)
-    expected_revision: int = Field(ge=1)
+    expected_revision: RevisionInt = Field(ge=1)
     operations: list[BatchOperation] = Field(min_length=1, max_length=BATCH_LIMIT)
     command_id: str | None = Field(default=None, max_length=150)
 

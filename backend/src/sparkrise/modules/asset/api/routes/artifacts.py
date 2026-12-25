@@ -45,6 +45,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.common.storage import assert_owns_key
 from sparkrise.modules.asset.api.routes.shared import (
@@ -99,7 +100,7 @@ class TransferRequest(BaseModel):
     source_library_id: str = Field(min_length=1, max_length=150)
     target_library_id: str = Field(min_length=1, max_length=150)
     action: str = Field(default="move", pattern="^(copy|move)$")
-    source_revision: int = Field(default=1, ge=1)
+    source_revision: RevisionInt = Field(default=1, ge=1)
     command_id: str | None = Field(default=None, max_length=150)
 
 
@@ -143,7 +144,7 @@ class ArtifactView(BaseModel):
     producer_attempt_id: str
     edit_version_ref: str | None
     object_id: str | None
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     updated_at: datetime
 
@@ -193,7 +194,7 @@ class ExportRequest(BaseModel):
     source_service: str = Field(min_length=1, max_length=64)
     artifact_id: str | None = Field(default=None, max_length=150)
     content_id: str | None = Field(default=None, max_length=150)
-    source_revision: int = Field(default=1, ge=1)
+    source_revision: RevisionInt = Field(default=1, ge=1)
     formats: list[str] = Field(default_factory=lambda: ["pdf"])
     command_id: str | None = Field(default=None, max_length=150)
 

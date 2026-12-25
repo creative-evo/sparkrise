@@ -48,15 +48,12 @@ from sparkrise.app.main import app as _app
 
 #: 合同**确实不是** ``Page`` 的裸数组端点：``(模块, 函数) -> 依据``。
 EXEMPT: dict[tuple[str, str], str] = {
-    # `31:66`（= `31-接口DTO与内部事件实施合同.md` 第 66 行）原文：
-    #   | AC-11_get | account GET /points-accounts | Path父ID+ListQuery/… |
-    #   | Page<PointsSummary> / 200 |
-    # 也就是**合同确实要 Page**。但实现只返回 tenant + workspace 两份快照
-    # （`billing.py:298-303` 的循环只有两个固定元素，上限 2 行、由代码结构决定），
-    # 合同与实现不一致。**口径由合同 owner 裁决**（台账 UE-env-01），
-    # 裁决前不动实现，也不让它挡住这条护栏。
-    ("sparkrise.modules.account.api.routes.billing", "list_points_accounts"):
-        "31:66 合同写 Page<PointsSummary>，实现固定 2 行；待合同 owner 裁决",
+    # 已迁移（R5-3 / C4）：`list_points_accounts`（`31:67` ``Page<PointsSummary>``）
+    # 的 ``response_model`` 已是 ``Page[PointsAccountView]``，原豁免条目已删除。
+    # 兼容期旧客户端（**未带** ``limit`` 且**未带** ``cursor``）仍拿到裸数组，
+    # 但那是路由内显式 ``JSONResponse`` 绕过 ``response_model`` 的分支，
+    # 不改变本扫描看到的模型；兼容窗口与「仅无分页参数触发」的断言见
+    # `test_ac11_pagination.py` 与下方 ``test_points_accounts_*``。
     # `31:102`/`31:403` 的 `AS-21 GET /model-options` 响应是**固定对象**
     # `ModelOptions{stage,items,default_model_version_id,revision}`，
     # 不是集合包裹——`items` 是其中一段，外面不能再套 Page。
@@ -208,3 +205,51 @@ def test_fixed_endpoints_are_gone_from_bare_list() -> None:
     }
     bare = {(m, n) for m, n, _ in _get_bare_list_routes()}
     assert not (fixed & bare), f"这三条又变回裸数组了：{fixed & bare}"
+
+
+def test_points_accounts_response_model_is_page() -> None:
+    """R5-3：`list_points_accounts` 的 `response_model` 必须是 ``Page``（`31:67`）。
+
+    ``EXEMPT`` 里的旧豁免已删除——若有人把它改回 ``response_model=list[...]``，
+    参数化扫描和本条会同时红。
+    """
+    from sparkrise.modules.account.api.routes import billing as _billing
+    from sparkrise.modules.account.api.routes.pagination import Page as _Page
+
+    route = next(
+        r for r in _app.routes
+        if isinstance(r, APIRoute)
+        and r.endpoint is _billing.list_points_accounts
+    )
+    rm = route.response_model
+    # FastAPI 会把泛型 ``Page[X]`` 落成具体子类：origin 在 pydantic 的泛型元数据里
+    origin = typing.get_origin(rm) or (
+        getattr(rm, "__pydantic_generic_metadata__", {}) or {}
+    ).get("origin")
+    assert origin is _Page, (
+        f"response_model 应为 Page[PointsAccountView]，实际 {rm!r}"
+    )
+    assert "items" in route.response_model.model_fields
+    assert "next_cursor" in route.response_model.model_fields
+    assert "total" not in route.response_model.model_fields, "31:11 不给 total"
+
+
+def test_points_accounts_legacy_branch_only_without_pagination_params() -> None:
+    """兼容期裸数组分支只在「未带 limit 且未带 cursor」时触发（R5-3）。
+
+    完整 HTTP 形状（旧路径仍为数组、新路径为 Page）见
+    `test_ac11_pagination.py`；这里锁判定函数本身，防止兼容分支吞掉新契约。
+    """
+    from types import SimpleNamespace
+
+    from sparkrise.modules.account.api.routes import billing as _billing
+
+    def req(query):
+        return SimpleNamespace(query_params=query)
+
+    pred = _billing._is_legacy_points_request
+    assert pred(req({})) is True, "无分页参数 → 旧裸数组"
+    assert pred(req({"limit": "50"})) is False, "带 limit → Page"
+    assert pred(req({"cursor": "x"})) is False, "带 cursor → Page"
+    assert pred(req({"limit": "50", "cursor": "x"})) is False
+    assert pred(SimpleNamespace()) is False, "直接函数调用（无 HTTP query）按新契约走 Page"

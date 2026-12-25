@@ -16,17 +16,17 @@ worker 认领、而 outbox 却被打成 ``sent``——「事件没人消费」�
 
 ## 为什么扫源码而不是只测一处
 
-一个模块写对不代表别的模块写对。本仓历史上至少有两处仍然写成模块名
-（见 :data:`KNOWN_UNROUTABLE`，都是「动作归别的域、那个域还没有消费者」的
-跨域事件）。这条测试把它们**逐个钉死**：
+一个模块写对不代表别的模块写对。本仓历史上至少有两处写成模块名
+（见 :data:`KNOWN_UNROUTABLE`；C6 已修掉 IN-07 的 ``destination="plan"``，
+现只剩 asset 层级广播一处）。这条测试把它们**逐个钉死**：
 
 - 新增一处不可路由的 destination → 红（必须当场改对或登记理由）
 - 修好一处（不再出现在源码里）→ 也红（必须从名单里删掉，名单不许陈旧）
 
 ## 为什么名单而不是直接改对
 
-那两处事件的**消费方根本不存**（asset 的层级变更通知、insight → plan 的
-应用建议命令）。把它们改成一个「已注册但没人实现业务」的任务名，只是把
+那处事件的**消费方根本不存**（asset 的层级变更通知）。把它改成一个
+「已注册但没人实现业务」的任务名，只是把
 「投递失败、转 dead、运维 grep 得到」换成「投递成功、无人处理、谁也看不见」——
 比现在更糟。所以留 ``dead`` 这个**响亮的**失败，并在名单里写明缺口。
 """
@@ -62,18 +62,9 @@ SRC = BACKEND / "src" / "sparkrise"
 #: 只是把 **dead（投递失败、运维 grep 得到）** 换成 **sent（投递成功、无人处理）**——
 #: 从「响亮的失败」变成「无声的漏」，比现状更糟。
 KNOWN_UNROUTABLE: dict[tuple[str, str], str] = {
-    # ---- 严重度 P1：功能缺失（用户看到成功，业务没发生）----
-    ("modules/insight/api/routes/reports.py", "plan"): (
-        "【P1 功能缺失，非「待接线」】IN-07 应用建议：insight 已建 "
-        "run(insight.suggestion.apply) + 返回 202，但真正改 plan 的那一步在 plan 域"
-        "**没有任何消费者**（plan 模块 grep `suggestion` 只命中 bgm_suggestion / "
-        "cover_suggestion 两个脚本字段名）。destination=\"plan\" 不是任务名 → "
-        "CeleryTransport 抛 UnroutableDestination → 事件直转 dead，而 "
-        "RUN_EXECUTOR_DEFERRED 也没给这个 run 登记执行器 → run 被领后停在 running。"
-        "**后果：用户看到「已应用」，目标计划一个字都没变**（两条独立失败同时发生）。"
-        "改 destination 治不了这个病，要补 plan 侧的应用处理器。见 08 台账。"
-    ),
     # ---- 严重度 P3：传播缺口（业务动作本身已完成）----
+    # 注：C6 已删除 IN-07 的 destination="plan"（模块名→必转 dead），
+    # 改为 run 执行器经 SuggestionApplyPort.apply_suggestion 调 plan，故此处移除该条。
     ("modules/asset/api/routes/hierarchy.py", "asset.hierarchy"): (
         "【P3 传播缺口】资产树变更广播（event_type=asset.hierarchy.<op>）：改树的"
         "**动作本身已在同一事务里完成**，这条事件只用于把变更传播给下游（索引重建/"
@@ -89,7 +80,6 @@ KNOWN_UNROUTABLE: dict[tuple[str, str], str] = {
 #: 一次手滑改不出新的后门。变异：往 ``KNOWN_UNROUTABLE`` 加一条而不动这里 → 红。
 FROZEN_KNOWN_UNROUTABLE: frozenset[tuple[str, str]] = frozenset(
     {
-        ("modules/insight/api/routes/reports.py", "plan"),
         ("modules/asset/api/routes/hierarchy.py", "asset.hierarchy"),
     }
 )
@@ -158,7 +148,9 @@ class TestEveryDestinationIsRoutable:
     def test_site_scan_is_not_empty(self) -> None:
         """扫描器本身不能失效（否则后面的断言全是空转）。"""
         sites = destination_sites()
-        assert len(sites) >= 3, f"只扫到 {len(sites)} 处 destination，扫描器坏了"
+        # C6 删除了 reports.py 的 destination="plan"（不可路由），剩 2 处
+        # （asset.hierarchy 已知违规 + sr.plan.export 合法）。扫描器至少要看到它们。
+        assert len(sites) >= 2, f"只扫到 {len(sites)} 处 destination，扫描器坏了"
         # 关键点必须在场：`PL-08` 的导出命令
         pairs = {(f, d) for f, d, _ in sites}
         assert ("modules/plan/api/routes/plans.py", "sr.plan.export") in pairs

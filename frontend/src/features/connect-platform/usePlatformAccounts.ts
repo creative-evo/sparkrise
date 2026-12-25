@@ -17,6 +17,7 @@ import { ApiError } from '@/shared/api/errors'
 import type { PlatformAccountView } from '@/shared/api/types'
 
 import { listPlatformAccounts } from './api'
+import { accountsByPlatform } from './rules'
 
 export function usePlatformAccounts() {
   const session = useSessionStore()
@@ -29,11 +30,13 @@ export function usePlatformAccounts() {
   })
 
   const accounts = computed<PlatformAccountView[]>(() => query.data.value?.items ?? [])
+  /** 按平台分组的**全部**账号（同平台多账号都保留，按 `pa_id` 定位）。 */
+  const byPlatform = computed(() => accountsByPlatform(accounts.value))
 
   const error = computed(() => {
     const value = query.error.value
     return value instanceof ApiError && value.kind !== 'abort' ? value : null
   })
 
-  return { query, accounts, error }
+  return { query, accounts, byPlatform, error }
 }

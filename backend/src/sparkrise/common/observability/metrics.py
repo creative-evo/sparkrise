@@ -127,6 +127,27 @@ METRIC_SPECS: Final[tuple[MetricSpec, ...]] = (
     MetricSpec("sr_db_pool_overflow", MetricType.GAUGE, "个",
                ("environment", "workload"), "可负（未饱和）", "B",
                "db.pool_stats（已有快照）"),
+    # ---- 66 §14.1 监控信号（用户 2026-12-25 批准）----
+    # 外呼计数：operation 为 B00~B12 的动作名（含 B06/B07/B08/B09/B10）；
+    # outcome 为 ok / error / unknown（值域有限枚举，不含租户/ID）。
+    MetricSpec("sr_brandvault_requests_total", MetricType.COUNTER, "次",
+               ("environment", "workload", "operation", "outcome"),
+               "单调", "A", "BrandvaultClient._request"),
+    # 采纳结果：adopted / permission_rejected / no_executor 等有限枚举
+    MetricSpec("sr_brandvault_adoption_total", MetricType.COUNTER, "次",
+               ("environment", "workload", "outcome"), "单调", "A", "asset.parse degrade"),
+    # 未核对象积压（degrade 里 brandvault_status 非 done/failed 或未确认）
+    MetricSpec("sr_brandvault_unknown_pending", MetricType.GAUGE, "个",
+               ("environment", "workload"), "≥0", "B", "asset.parse degrade 汇总"),
+    # 无执行器（66 §14.1「无执行器」）——run 被领取却没有执行器
+    MetricSpec("sr_run_no_executor_total", MetricType.COUNTER, "次",
+               ("environment", "workload"), "单调", "A", "run_dispatch"),
+    # 跨范围/越权拒绝（66 §14.1「跨范围返回」）reason 为有限枚举
+    MetricSpec("sr_scope_reject_total", MetricType.COUNTER, "次",
+               ("environment", "workload", "reason"), "单调", "A", "asset 路由守卫"),
+    # 未核验对象激活拦截（66 §14.1「未核验对象激活」）reason 有限枚举
+    MetricSpec("sr_upload_unverified_total", MetricType.COUNTER, "次",
+               ("environment", "workload", "reason"), "单调", "A", "AS-09 completion"),
 )
 
 SPEC_BY_NAME: Final[dict[str, MetricSpec]] = {s.name: s for s in METRIC_SPECS}

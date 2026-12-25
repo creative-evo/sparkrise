@@ -1,5 +1,11 @@
 /** `features/insight` 的公开入口：页面只从这里拿东西。 */
 export {
+  BENCHMARK_QUOTE_ACTION,
+  BENCHMARK_RUN_KEY,
+  INSIGHT_BENCHMARK_MODEL_VERSION_ID,
+  benchmarkIdempotencyKey,
+  benchmarkQuote,
+  buildIndustryBenchmarkRequest,
   createMetricSyncRequest,
   createReportRequest,
   getInsightRun,
@@ -7,6 +13,7 @@ export {
   listMetricObservations,
 } from './api'
 export type {
+  IndustryBenchmarkInput,
   InsightRunRefs,
   MetricImportAccepted,
   MetricSyncAccepted,
@@ -15,7 +22,11 @@ export type {
 } from './api'
 export {
   EMPTY_TEXT,
+  OBSERVATION_AGE_VALUES,
   REPORT_SECTIONS,
+  benchmarkExclusionsText,
+  benchmarkLimitations,
+  benchmarkMetricLabel,
   buildBars,
   buildContentRows,
   buildDailySeries,
@@ -24,13 +35,17 @@ export {
   countTrend,
   engagementRate,
   extractReportSections,
+  formatBenchmarkDiff,
   formatCompact,
   formatInteger,
   formatMultiple,
   formatPercent,
+  formatSampleSummary,
   lastDays,
   latestRange,
   metricValue,
+  observationAgeLabel,
+  parseBenchmarkRows,
   previousRange,
   rateTrend,
   ratio,
@@ -44,10 +59,13 @@ export {
 } from './metrics'
 export type {
   BarPoint,
+  BenchmarkDiff,
+  BenchmarkRow,
   ContentRow,
   DailyPoint,
   DateRange,
   KpiCard,
+  ObservationAge,
   ReportSectionKey,
   Trend,
   WindowTotals,

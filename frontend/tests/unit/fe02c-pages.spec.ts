@@ -183,7 +183,7 @@ describe('数字人页：过期授权在列表上显眼提示', () => {
             status: 'active',
             rights_status: 'cleared',
             license_evidence_object_id: 'obj-1',
-            revision: 1,
+            revision: '1',
             created_at: '2020-01-01T00:00:00Z',
             updated_at: '2020-01-01T00:00:00Z',
           },

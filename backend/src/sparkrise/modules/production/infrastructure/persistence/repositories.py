@@ -458,11 +458,6 @@ class GenerateTaskRepository:
         **不清 ``billing_command_id``**：若已结算过再失败，
         需要保留结算凭据供对账（不应静默丢失）。
         """
-        assignments: dict[str, Any] = {
-            "status": "failed",
-            "error_code": error_code,
-            "retry_count": 0,  # 由下方 SQL 改成 +1
-        }
         spec = CasSpec(
             table="production_generate_task",
             scope={"tenant_id": tenant_id, "task_id": task_id},

@@ -14,9 +14,16 @@
  * 3. **`VR-05` 的 `quote` 只能是服务端下发的报价**：后端 `parse_handoff_quote`
  *    只认 `pricing_policy_id` + 正整数 `quoted_points`，点数不接受前端赋值。
  *
+ * ## 202 受理没有 `viral_id`（`31:155` / §27）
+ *
+ * `VR-01` 成功返回**严格 `RunAccepted`**（202）：`viral` 与分析 run 同事务建出，
+ * 但首响应不给资源 ID。要跟踪结果只能读 `status_url`（`GET /api/v1/viral/runs/{run_id}`）
+ * 到终态后刷新 `VR-06` 列表定位素材——**不能**把首响应缺 `viral_id` 当失败。
+ *
  * ## 视频为什么走对象存储直传
  *
- * `VR-01` 的 `import_type='object'` 要一个**已存在的对象**。爆款视频同理：
+ * `VR-01` 的 `import_type='file'` 要一个**已存在的对象**（`source_object_id`，
+ * 后端内部映射为 `object` 语义）。爆款视频同理：
  * 前端先用 `upload-intents` → 直传 → `completion` 把字节放进对象存储，
  * 拿到 `object_id` 再登记素材。**不建素材主档**（不传 `businessNodeId`）：
  * 爆款原片是「参考素材」，不该在自有素材库里多一条可被当作品牌素材使用的资产。
@@ -27,6 +34,8 @@ import { createAssetUploader } from '@/features/upload-asset/uploader'
 import type {
   ImportViralItemRequest,
   PointsQuoteView,
+  Revision,
+  RunSnapshot,
   ViralConfirmationRequest,
   ViralHandoffAccepted,
   ViralHandoffRequest,
@@ -34,6 +43,7 @@ import type {
   ViralItemView,
   ViralRewriteAccepted,
   ViralRewriteRequest,
+  ViralRunAccepted,
   ViralVersionPage,
   ViralVersionView,
 } from '@/shared/api/types'
@@ -52,14 +62,14 @@ export interface ViralDeleteAccepted {
   viral_id: string
   status: string
   deleted_at: string
-  revision: number
+  revision: Revision
 }
 
 /** 单页上限（后端 `limit<=200`）。 */
 const PAGE_LIMIT = 200
 
-function ifMatch(revision: number): Record<string, string> {
-  return { 'If-Match': String(revision) }
+function ifMatch(revision: Revision): Record<string, string> {
+  return { 'If-Match': revision }
 }
 
 /**
@@ -74,13 +84,30 @@ export function handoffIdempotencyKey(versionId: string): string {
 // ---- VR-01 导入 -----------------------------------------------------------
 
 /**
- * `VR-01` 登记一条爆款素材。
+ * `VR-01` 受理一条爆款素材导入，返回 202 严格 `RunAccepted`（**无 `viral_id`**）。
  *
- * **不开随机幂等键**：后端按 `source_hash` 去重（同一份来源重复导入返回原记录），
- * 而随机 `Idempotency-Key` 会让每次提交都被当成新意图，反而绕过去重。
+ * `Idempotency-Key` 由调用方按「来源指纹」派生并复用于同一意图的重试；
+ * 随机键会让重复点击变成新意图（后端虽仍按 `source_hash` 回原受理，但键要稳定）。
  */
-export function importViralItem(body: ImportViralItemRequest): Promise<ViralItemView> {
-  return api.post<ViralItemView>(`${BASE}/viral-items`, body)
+export function importViralItem(
+  body: ImportViralItemRequest,
+  idempotencyKey: string,
+): Promise<ViralRunAccepted> {
+  return api.post<ViralRunAccepted>(`${BASE}/viral-items`, body, { idempotencyKey })
+}
+
+/**
+ * `VR-01` 分析 run 的观测快照（`03` §11）。优先用受理回执给的 `status_url`。
+ *
+ * 只回答「跑到哪了」；拆解结果（`structure`）回 `VR-06`/`VR-02` 读。
+ */
+export function getViralRun(
+  runId: string,
+  statusUrl?: string | null,
+  signal?: AbortSignal,
+): Promise<RunSnapshot> {
+  const path = statusUrl && statusUrl.length > 0 ? statusUrl : `${BASE}/runs/${runId}`
+  return api.get<RunSnapshot>(path, { signal })
 }
 
 // ---- VR-06 / VR-02 读 -----------------------------------------------------
@@ -173,7 +200,7 @@ export function handoffViralVersion(
 // ---- VR-09 软删 -----------------------------------------------------------
 
 /** `VR-09`：软删（只落 `deleted_at` + `archived`，行保留供审计）。 */
-export function deleteViralItem(viralId: string, revision: number): Promise<ViralDeleteAccepted> {
+export function deleteViralItem(viralId: string, revision: Revision): Promise<ViralDeleteAccepted> {
   return api.delete<ViralDeleteAccepted>(`${BASE}/viral-items/${encodeURIComponent(viralId)}`, {
     headers: ifMatch(revision),
   })

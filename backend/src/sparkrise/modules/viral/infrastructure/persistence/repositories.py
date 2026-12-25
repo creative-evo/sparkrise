@@ -793,6 +793,90 @@ class ViralRepository:
         )
         return d
 
+    async def bind_workflow_run(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        viral_id: str,
+        workflow_run_id: str,
+    ) -> None:
+        """把受理建出的分析 run 绑定到素材（`VR-01`：viral + run 同 UoW）。
+
+        ``workflow_run_id`` 只绑一次：``WHERE workflow_run_id IS NULL`` 是 CAS。
+        重复绑同一个 run（幂等重放/老记录补建）放行；绑到另一个 run 拒绝——
+        否则同一素材会出现两个「权威分析 run」，前端追踪到哪个都可能过期。
+        """
+        if not workflow_run_id or not workflow_run_id.strip():
+            raise ValidationError(
+                message="workflow_run_id 不能为空",
+                reason=ReasonCode.VALIDATION_FAILED,
+            )
+        now = datetime.now(UTC)
+        result = await session.execute(
+            text(
+                "UPDATE viral_viral"
+                "   SET workflow_run_id = :rid, updated_at = :now,"
+                "       revision = revision + 1"
+                " WHERE tenant_id = :t AND viral_id = :v"
+                "   AND workflow_run_id IS NULL AND deleted_at IS NULL"
+            ),
+            {
+                "rid": workflow_run_id,
+                "now": to_db_naive(now),
+                "t": tenant_id,
+                "v": viral_id,
+            },
+        )
+        if (result.rowcount or 0) == 1:
+            return
+        row = (
+            await session.execute(
+                text(
+                    "SELECT workflow_run_id, deleted_at FROM viral_viral"
+                    " WHERE tenant_id = :t AND viral_id = :v"
+                ),
+                {"t": tenant_id, "v": viral_id},
+            )
+        ).mappings().first()
+        if row is None:
+            raise NotFoundError(message="素材不存在")
+        if row["deleted_at"] is not None:
+            raise ConflictError(
+                message="素材已删除，不能绑定分析 run",
+                reason=ReasonCode.REVISION_CONFLICT,
+            )
+        if str(row["workflow_run_id"] or "") != workflow_run_id:
+            raise ConflictError(
+                message="素材已绑定其他分析 run",
+                reason=ReasonCode.REVISION_CONFLICT,
+            )
+
+    async def get_source_material(
+        self,
+        session: AsyncSession, *, tenant_id: str, viral_id: str
+    ) -> dict | None:
+        """分析 run 执行器用的**专用输入读取**（含 ``source_text``）。
+
+        `get()` 的投影刻意不带原文（DTO 不外泄原文）；但拆解 run 必须拿到它。
+        单独一个方法而不是把 ``source_text`` 塞进 ``get()``：调用方一眼能看出
+        谁读了用户原文（只有本模块执行器）。
+        """
+        row = (
+            await session.execute(
+                text(
+                    "SELECT viral_id, workspace_id, library_id, business_node_id,"
+                    " import_type, status, revision, source_revision, source_url,"
+                    " source_key, source_text, source_object_id,"
+                    " workflow_run_id, deleted_at"
+                    "  FROM viral_viral"
+                    " WHERE tenant_id = :t AND viral_id = :v"
+                ),
+                {"t": tenant_id, "v": viral_id},
+            )
+        ).mappings().first()
+        return dict(row) if row else None
+
     async def find_by_source(
         self,
         session: AsyncSession,

@@ -27,6 +27,7 @@ import type {
   AvatarView,
   BusinessNodeView,
   Page,
+  Revision,
 } from '@/shared/api/types'
 import { formatDateTime } from '@/shared/lib/dates'
 import States from '@/shared/ui/States/States.vue'
@@ -179,9 +180,9 @@ function openEdit(row: AvatarView) {
 }
 
 const editMutation = useMutation({
-  mutationFn: (payload: { avatar_id: string; revision: number; body: Omit<AvatarPatchRequest, 'avatar_id'> }) =>
+  mutationFn: (payload: { avatar_id: string; revision: Revision; body: Omit<AvatarPatchRequest, 'avatar_id'> }) =>
     api.patch<AvatarView>(AVATARS_PATH, { avatar_id: payload.avatar_id, ...payload.body }, {
-      headers: { 'If-Match': String(payload.revision) },
+      headers: { 'If-Match': payload.revision },
       idempotencyKey: true,
     }),
   onSuccess: async () => {

@@ -96,14 +96,19 @@ class IndexPayload(BaseModel):
     active_alias: str | None = None
 
 
-def split_text(text_content: str, *, chunk_chars: int = 500) -> list[dict[str, Any]]:
+def split_text(
+    text_content: str, *, chunk_chars: int = 500, point_prefix: str | None = None
+) -> list[dict[str, Any]]:
     """把长文本切成带动画/时间戳留空的分块。
 
     **按段落优先、超长再硬切**：段落边界切出来的块语义完整，
     硬切只用于单段超长（无换行的长句），避免出现"半句话"块。
 
-    ``point_id`` 用 ``pt_0001`` 形式——它在**索引版本内**唯一即可
-    （``asset_chunk`` 的唯一键含 ``index_version_id``），不跨版本复用。
+    ``point_id`` 默认 ``pt_0001`` 形式（单文件内唯一）；**BUG-09**：共享索引里
+    多个素材/版本共用一个 ``index_version_id``，如果都用 ``pt_0001`` 会撞唯一键
+    ``uk_chunk_56717a0 (tenant, index_version_id, point_id)``。调用方传
+    ``point_prefix``（含 asset_version_id）即可在共享索引下唯一，且同一版本
+    重建时 point_id 稳定（幂等可恢复）。
     """
     if chunk_chars < 50:
         raise ValidationError(
@@ -136,11 +141,169 @@ def split_text(text_content: str, *, chunk_chars: int = 500) -> list[dict[str, A
     if buf:
         pieces.append(buf)
 
+    prefix = point_prefix or "pt"
     return [
-        {"point_id": f"pt_{idx + 1:04d}", "text": p}
+        {"point_id": f"{prefix}_{idx + 1:04d}", "text": p}
         for idx, p in enumerate(pieces)
         if p.strip()
     ]
+
+
+async def _sync_to_brandvault(
+    session: Any, *, tenant_id: str, asset_version_id: str | None
+) -> dict[str, Any] | None:
+    """未配置 brandvault 返回 None（零行为变化）；配置了就同步，任何失败只记日志。
+
+    返回值放进本次解析结果的 ``brandvault`` 字段（不写库）。已知缺口：解析成功后不会再同步，
+    brandvault 宕机期间入库的版本需要重新解析才能补上；许可撤销 / 素材删除也不会通知 brandvault，
+    由出片结算前的 ``verify_render_sources`` 兜底。
+    """
+    from sparkrise.common.config.settings import get_settings
+    from sparkrise.common.providers.brandvault import BrandvaultClient, brandvault_config_problem
+
+    settings = get_settings()
+    if brandvault_config_problem(settings) is not None or not asset_version_id:
+        return None
+    from sparkrise.common.storage import build_object_storage
+    from sparkrise.modules.asset.application.brandvault_sync import sync_version
+
+    try:
+        return await sync_version(
+            session,
+            client=BrandvaultClient(settings),
+            storage=build_object_storage(settings),
+            tenant_id=tenant_id,
+            asset_version_id=str(asset_version_id),
+            ttl_seconds=int(settings.brandvault_source_url_ttl_seconds),
+        )
+    except Exception as exc:  # AI 服务故障不能挡住素材入库
+        log.warning(
+            "素材同步到 brandvault 失败（不影响本解析；需重新解析才会再同步）",
+            extra=log_extra(
+                event_name="asset.brandvault.sync_failed",
+                operation_id=str(asset_version_id),
+                error_type=type(exc).__name__,
+            ),
+        )
+        return {"brandvault": f"failed:{type(exc).__name__}"}
+
+
+async def _brandvault_permission_ok(
+    session: Any, *, tenant_id: str, asset_version_id: str
+) -> bool:
+    """W3 权限复查：按本系统现状确认版本仍存在、素材未删、许可仍可用。
+
+    返回 False 时不采纳远端 ``done`` 结果（不把已撤权/已删素材的远端产物当本地证据）。
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import text
+
+    from sparkrise.modules.asset.application.brandvault_sync import effective_license
+
+    row = (
+        await session.execute(
+            text(
+                "SELECT v.version_id, a.deleted_at, a.commercial, a.channels,"
+                " a.auth_expire, a.rights_status"
+                "  FROM asset_asset_version v JOIN asset_asset a"
+                "    ON a.tenant_id = v.tenant_id AND a.asset_id = v.asset_id"
+                " WHERE v.tenant_id = :t AND v.version_id = :vid LIMIT 1"
+            ),
+            {"t": tenant_id, "vid": asset_version_id},
+        )
+    ).mappings().first()
+    if row is None or row.get("deleted_at") is not None:
+        return False
+    lic_row = (
+        await session.execute(
+            text(
+                "SELECT license_id, commercial, valid_from, valid_until, channels, status"
+                "  FROM asset_asset_license"
+                " WHERE tenant_id = :t AND asset_version_id = :vid"
+                " ORDER BY license_version DESC LIMIT 1"
+            ),
+            {"t": tenant_id, "vid": asset_version_id},
+        )
+    ).mappings().first()
+    lic = effective_license(dict(lic_row) if lic_row else None, dict(row))
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    return bool(
+        lic
+        and lic.get("scope") == "commercial"
+        and (lic.get("valid_until") or "9999-12-31") >= today
+        and (lic.get("valid_from") or "0000-01-01") <= today
+    )
+
+
+async def _query_brandvault_task(
+    *,
+    task_id: str,
+    asset_uid: str | None,
+    session: Any = None,
+    tenant_id: str = "",
+    asset_version_id: str | None = None,
+) -> dict[str, Any] | None:
+    """W3：已知 ``brandvault_task_id`` 时**只查单**（B03 ``get_task``），绝不重新提交。
+
+    返回要写进 ``degrade`` 的证据摘要（不含 URL/密钥）；未配置或失败返回 None。
+    **权限复查**（66 §13.1 W3）：采纳远端 ``done`` 前按本系统现状复核版本仍存在、
+    素材未删、许可仍可用——否则不把远端结果当本地可采纳证据。
+    """
+    from sparkrise.common.config.settings import get_settings
+    from sparkrise.common.providers.brandvault import BrandvaultClient, brandvault_config_problem
+
+    settings = get_settings()
+    if brandvault_config_problem(settings) is not None:
+        return None
+    client = BrandvaultClient(settings)
+    try:
+        t = await client.get_task(task_id)
+    except Exception as exc:  # 查单失败不阻塞本地解析
+        log.warning(
+            "brandvault 查单失败（保留原状态）",
+            extra=log_extra(
+                event_name="asset.brandvault.task_query_failed",
+                operation_id=task_id,
+                error_type=type(exc).__name__,
+            ),
+        )
+        return None
+    status = str(t.get("status") or "")
+    out: dict[str, Any] = {"brandvault_status": status, "brandvault_task_id": task_id}
+    if status == "done" and asset_uid:
+        # W3 权限复查：本系统现状复核（版本存在 + 素材未删 + 许可可用）
+        permitted = True
+        if session is not None and asset_version_id:
+            try:
+                permitted = await _brandvault_permission_ok(
+                    session, tenant_id=tenant_id, asset_version_id=asset_version_id
+                )
+            except Exception:  # noqa: BLE001 - 复查失败按不可采纳处理
+                permitted = False
+        if not permitted:
+            from sparkrise.common.observability.signals import brandvault_adoption
+
+            brandvault_adoption("permission_rejected")
+            out["brandvault_adopted"] = False
+            out["brandvault_permission_recheck"] = "failed"
+            return out
+        # B04：done 才回源取详情（不把远端字段当本地状态）
+        try:
+            a = await client.get_asset(asset_uid)
+            out["brandvault_asset_status"] = str(a.get("status") or "")
+            out["brandvault_asset_resolution"] = (
+                f"{a.get('width')}x{a.get('height')}" if a.get("width") and a.get("height") else None
+            )
+            out["brandvault_permission_recheck"] = "passed"
+            from sparkrise.common.observability.signals import brandvault_adoption
+
+            brandvault_adoption("adopted")
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+    if status == "failed":
+        out["brandvault_error"] = str(t.get("error") or "")[:200]
+    return out
 
 
 async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
@@ -157,11 +320,40 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
     if task["status"] == "failed":
         raise ConflictError(message="解析任务已失败：需先重试（bump_run_version）再执行")
 
+    # 配了 brandvault：若已有受理证据（degrade 里记了 brandvault_task_id），
+    # **只按已知 ID 查单**（W3 / 66 §24.2 GAP-05），不重新提交 B02；
+    # 否则首次受理并持久化证据。
+    existing_degrade = task.get("degrade") or {}
+    bv_task_id = str(existing_degrade.get("brandvault_task_id") or "").strip()
+    if bv_task_id:
+        brandvault = await _query_brandvault_task(
+            task_id=bv_task_id,
+            asset_uid=str(existing_degrade.get("brandvault_asset_uid") or "") or None,
+            session=session,
+            tenant_id=envelope.scope.tenant_id,
+            asset_version_id=task.get("asset_version_id") if isinstance(task, dict) else None,
+        )
+    else:
+        brandvault = await _sync_to_brandvault(
+            session, tenant_id=envelope.scope.tenant_id, asset_version_id=task.get("asset_version_id")
+        )
+
     revision = int(task["revision"])
     run_version = int(task["last_run_version"])
 
     text_content = payload.text
     degrade: dict[str, Any] = {}
+    # BUG-08（66 §24.2）：若本任务已由 BV 摄入处理（accepted），**不并行触发
+    # 本地 ASR**——两路同时转写既重复花钱又可能产出两套结果。此时本地只推进
+    # 解析状态（远端 BV 负责镜头级解析）。
+    bv_accepted = isinstance(brandvault, dict) and brandvault.get("brandvault") == "accepted"
+    asr_delegated = text_content is None and bv_accepted
+    if asr_delegated:
+        text_content = ""
+        degrade = {
+            **{k: v for k, v in brandvault.items() if str(k).startswith("brandvault")},
+            "transcribing": "delegated_to_brandvault",
+        }
     if text_content is None:
         port = get_port(CAP_ASSET_TRANSCRIBE)
         if port is None:
@@ -219,7 +411,11 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
     )
     revision += 1
 
-    chunks = split_text(str(text_content), chunk_chars=payload.chunk_chars)
+    # BUG-09：point_id 用 asset_version_id 做前缀——共享索引里多个素材/版本
+    # 共用一个 index_version_id，若都从 pt_0001 起会撞唯一键；同版本重建
+    # point_id 稳定，可幂等恢复。
+    _prefix = f"pt_{task['asset_version_id'] or task['asset_id']}"
+    chunks = split_text(str(text_content), chunk_chars=payload.chunk_chars, point_prefix=_prefix)
 
     # ---- 阶段 2：落 chunk（需要索引版本；没有就只推进状态）----
     written = 0
@@ -239,6 +435,9 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
         )
 
     # ---- 阶段 3：完成 ----
+    # BUG-09：**可检索** 只有「真写进了分块」才声明 ready；缺索引/模型版本、
+    # 空分块、或 BV 委派导致本地无文本（written=0）→ index_status=pending
+    # （解析 status=ready 只代表解析完成，不等于可检索）。
     await repo.advance(
         session,
         tenant_id=envelope.scope.tenant_id,
@@ -250,6 +449,24 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
         status="ready",
         index_status="ready" if written else "pending",
     )
+    revision += 1
+
+    # W3：把 BV 证据（task_id / asset_uid / 查单状态）持久化到 degrade—
+    # 下次执行凭已知 ID 只查单不重新提交（66 §24.2 GAP-05）。
+    if isinstance(brandvault, dict):
+        evidence = {
+            **{k: v for k, v in existing_degrade.items() if str(k).startswith("brandvault")},
+            **{k: v for k, v in brandvault.items() if str(k).startswith("brandvault")},
+        }
+        if any(k != "brandvault" for k in evidence) or evidence.get("brandvault") == "accepted":
+            await repo.save_degrade(
+                session,
+                tenant_id=envelope.scope.tenant_id,
+                parse_id=payload.parse_id,
+                expected_revision=revision,
+                expected_run_version=run_version,
+                degrade={**existing_degrade, **evidence},
+            )
 
     log.info(
         "素材解析完成",
@@ -259,12 +476,18 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
             safe_reason=f"chunks={written}",
         ),
     )
-    return {
+    out: dict[str, Any] = {
         "parse_id": payload.parse_id,
         "status": "ready",
         "chunks": written,
         "stage": "done",
+        # BUG-09：可检索是独立事实，只有真的写进了分块才算
+        "searchable": bool(written),
+        "index_status": "ready" if written else "pending",
     }
+    if brandvault is not None:
+        out["brandvault"] = brandvault
+    return out
 
 
 async def handle_index(session: Any, envelope: Any) -> dict[str, Any]:

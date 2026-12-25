@@ -34,8 +34,8 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 const BRANDS = [
-  { brand_id: 'nod_bd_a', logo_rules: {}, slogan: null, revision: 1 },
-  { brand_id: 'nod_bd_b', logo_rules: {}, slogan: null, revision: 1 },
+  { brand_id: 'nod_bd_a', logo_rules: {}, slogan: null, revision: '1' },
+  { brand_id: 'nod_bd_b', logo_rules: {}, slogan: null, revision: '1' },
 ]
 
 const NODES = [

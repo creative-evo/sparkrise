@@ -230,6 +230,11 @@ def build_router() -> APIRouter:
 
     router.include_router(insight_reports)
 
+    # insight 市场数据（IN-09 / IN-10 / IN-11，CHG-013）
+    from sparkrise.modules.insight.api.routes.market import router as insight_market
+
+    router.include_router(insight_market)
+
     # distribution 平台账号（DS-01 / DS-02 / DS-07）
     from sparkrise.modules.distribution.api.routes.platforms import (
         router as distribution_platforms,

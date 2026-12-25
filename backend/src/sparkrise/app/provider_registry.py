@@ -47,6 +47,7 @@ from sparkrise.common.external_ports import (
     CAP_CONVERSATION_TURN,
     CAP_DISTRIBUTION_PUBLISH,
     CAP_INSIGHT_IMPORT_READ,
+    CAP_INSIGHT_MARKET,
     CAP_INSIGHT_REPORT,
     CAP_INSIGHT_SYNC,
     CAP_PLAN_GENERATE,
@@ -55,6 +56,7 @@ from sparkrise.common.external_ports import (
     CAP_VIRAL_ANALYZE,
 )
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.providers.brandvault import brandvault_config_problem
 from sparkrise.common.providers.openai_compatible import llm_config_problem
 
 if TYPE_CHECKING:
@@ -82,6 +84,10 @@ MEDIA_CAPABILITIES: Final[tuple[str, ...]] = (
     CAP_CONVERSATION_TURN,
 )
 
+#: 市场数据（CHG-013）：与上面两组分开管理；**只有开关+真实外呼闸都开、
+#: 且凭据端口可用时才注册**（默认全关不注册，未注册即显式 PortNotConfiguredError）。
+MARKET_CAPABILITIES: Final[tuple[str, ...]] = (CAP_INSIGHT_MARKET,)
+
 
 # ---------------------------------------------------------------------------
 # 媒体/平台类 7 个能力
@@ -96,7 +102,7 @@ def register_media_ports(settings: Settings, *, transport: Any = None) -> list[s
     | 能力 | 条件 |
     | --- | --- |
     | ``insight.import.read`` | 无条件（纯 CSV/JSON 解析，本机就能跑） |
-    | ``production.render`` | ``shutil.which(ffmpeg_path)`` 命中（或用绝对路径存在） |
+    | ``production.render`` | 配了 brandvault → brandvault 实拍混剪；否则 ``shutil.which(ffmpeg_path)`` 命中 → 本机 ffmpeg |
     | 其余 5 个 | 基址 + 凭据（+ 模型名）都非空 |
 
     未配置的能力会被 ``unregister_port``（幂等：配置改空后不留旧实现）。
@@ -114,13 +120,23 @@ def register_media_ports(settings: Settings, *, transport: Any = None) -> list[s
         CAP_INSIGHT_IMPORT_READ, lambda: FileImportReader(settings), registered
     )
 
-    # ---- 2. 本机工具链：ffmpeg ----
+    # ---- 2. 渲染：配了 brandvault 用它（实拍混剪），否则本机 ffmpeg（图片幻灯片）----
     from sparkrise.modules.production.infrastructure.adapters.ffmpeg_render import (
         FfmpegRenderAdapter,
     )
 
     binary = (settings.ffmpeg_path or "ffmpeg").strip()
-    if shutil.which(binary) or Path(binary).is_file():
+    if brandvault_config_problem(settings) is None:
+        from sparkrise.modules.production.infrastructure.adapters.brandvault_render import (
+            BrandvaultRenderAdapter,
+        )
+
+        _safe_register(
+            CAP_PRODUCTION_RENDER,
+            lambda: BrandvaultRenderAdapter(settings, client=_brandvault_client(settings, transport)),
+            registered,
+        )
+    elif shutil.which(binary) or Path(binary).is_file():
         _safe_register(
             CAP_PRODUCTION_RENDER,
             lambda: FfmpegRenderAdapter(settings, binary=binary),
@@ -154,10 +170,16 @@ def register_media_ports(settings: Settings, *, transport: Any = None) -> list[s
     )
 
     client = _client_for(transport)
+    # BUG-08（66 §24.2）：本地 ASR 必须拿到**受权的版本定位 + 限时取件**能力，
+    # 否则 HttpAsrAdapter 在缺 source_resolver 时直接抛 PortNotConfiguredError。
+    # 这里注入 resolver：按 (asset_id, asset_version_id) 查版本 → 取 file_key
+    # → 签内网 GET（限时）。取不到/越权/版本不符 → 返回空串，由适配器显式失败。
+    # 注意：仅当**未**配置 brandvault（否则 BV 摄入负责解析，不并行触发本地 ASR）。
+    asr_resolver = _make_asr_source_resolver(settings)
     _conditional(
         CAP_ASSET_TRANSCRIBE,
         ready=_filled(settings.asr_base_url) and _filled(settings.asr_api_key),
-        build=lambda: HttpAsrAdapter(settings, client=client),
+        build=lambda: HttpAsrAdapter(settings, source_resolver=asr_resolver, client=client),
         registered=registered,
     )
     _conditional(
@@ -170,13 +192,24 @@ def register_media_ports(settings: Settings, *, transport: Any = None) -> list[s
         build=lambda: HttpEmbeddingAdapter(settings, client=client),
         registered=registered,
     )
+    # 发布：官方直连（63 D4）优先，**禁止与网关双路同发**——二选一只注册一个。
+    # - 配了 SPARKRISE_DISTRIBUTION_DOUYIN_ACCESS_TOKEN → 官方直连；
+    #   未注入 media_loader 时调用前 fail-closed 抛 PortNotConfiguredError（P-W1 无对象存储读取）
+    # - 否则保持既有网关适配器（base_url + api_key 齐才注册）
     _conditional(
         CAP_DISTRIBUTION_PUBLISH,
         ready=(
-            _filled(settings.distribution_base_url)
-            and _filled(settings.distribution_api_key)
+            _filled(settings.distribution_douyin_access_token)
+            or (
+                _filled(settings.distribution_base_url)
+                and _filled(settings.distribution_api_key)
+            )
         ),
-        build=lambda: HttpPublishAdapter(settings, client=client),
+        build=lambda: (
+            _build_official_publish_adapter(settings, client=client)
+            if _filled(settings.distribution_douyin_access_token)
+            else HttpPublishAdapter(settings, client=client)
+        ),
         registered=registered,
     )
     _conditional(
@@ -198,7 +231,45 @@ def register_media_ports(settings: Settings, *, transport: Any = None) -> list[s
         build=lambda: HttpConversationTurnAdapter(settings, client=client),
         registered=registered,
     )
+    _register_market_ports(settings, registered)
     return sorted(registered)
+
+
+def _register_market_ports(settings: Settings, registered: list[str]) -> None:
+    """市场数据适配器：仅当 ``market_data_enabled`` + ``market_chanmama_enabled``
+    + ``market_chanmama_real_calls_enabled`` 全开且凭据端口可用时注册。
+
+    本轮用户裁决不发真实调用：三开关默认 False → 这里永远不注册可外呼实现；
+    未注册时能力查询/受理按开关返回空/503，任务不会派发。
+    """
+    from sparkrise.modules.insight.application.market.capabilities import MarketPolicy
+    from sparkrise.modules.insight.infrastructure.adapters.market.providers.chanmama.adapter import (
+        ChanmamaAdapter,
+    )
+    from sparkrise.modules.insight.infrastructure.adapters.market.providers.chanmama.client import (
+        ChanmamaClient,
+    )
+
+    policy = MarketPolicy.from_settings(settings)
+    ready = policy.data_enabled and policy.chanmama_enabled and policy.real_calls_enabled
+    if not ready:
+        ports.unregister_port(CAP_INSIGHT_MARKET)
+        return
+    # 凭据走只读 Secret 端口（默认 Unconfigured 恒失败 → 不注册，fail-closed）
+    from sparkrise.modules.insight.application.ports.market_credential import (
+        UnconfiguredMarketCredential,
+    )
+
+    credential = UnconfiguredMarketCredential()
+    _safe_register(
+        CAP_INSIGHT_MARKET,
+        lambda: ChanmamaAdapter(ChanmamaClient(credential_port=credential, allow_real_calls=True)),
+        registered,
+    )
+
+
+def registered_market_capabilities() -> list[str]:
+    return sorted(c for c in MARKET_CAPABILITIES if ports.get_port(c) is not None)
 
 
 def registered_media_capabilities() -> list[str]:
@@ -218,10 +289,17 @@ def media_capability_state(settings: Settings) -> dict[str, bool]:
             and _filled(settings.embed_api_key)
             and _filled(settings.embed_model)
         ),
-        CAP_PRODUCTION_RENDER: bool(shutil.which(binary) or Path(binary).is_file()),
+        CAP_PRODUCTION_RENDER: bool(
+            brandvault_config_problem(settings) is None
+            or shutil.which(binary)
+            or Path(binary).is_file()
+        ),
         CAP_DISTRIBUTION_PUBLISH: bool(
-            _filled(settings.distribution_base_url)
-            and _filled(settings.distribution_api_key)
+            _filled(settings.distribution_douyin_access_token)
+            or (
+                _filled(settings.distribution_base_url)
+                and _filled(settings.distribution_api_key)
+            )
         ),
         CAP_INSIGHT_SYNC: bool(
             _filled(settings.insight_sync_base_url)
@@ -265,6 +343,70 @@ def _safe_register(capability: str, build: Any, registered: list[str]) -> None:
     registered.append(capability)
 
 
+def _brandvault_client(settings: Settings, transport: Any) -> Any:
+    """测试注入 ``httpx.MockTransport`` 时透传给 brandvault 客户端。"""
+    from sparkrise.common.providers.brandvault import BrandvaultClient
+
+    return BrandvaultClient(settings, transport=transport)
+
+
+def _make_asr_source_resolver(settings: Settings) -> Any:
+    """BUG-08：构造 ASR 的 ``source_resolver(asset_id, asset_version_id) -> 下载 URL``。
+
+    ## 为什么在装配层而不是适配器里做
+
+    ``24`` §15：适配器只发 HTTP 请求，不读库/对象存储；版本定位与限时取件由
+    装配方注入（见 ``http_asr.py`` 模块 docstring）。
+
+    ## 安全边界
+
+    - resolver 签名没有 tenant：按 ``asset_version_id`` 查版本，**带上租户条件**
+      （解析器在 worker 里运行时 tenant 来自当前任务上下文不可用，故这里用
+      version_id 作为唯一键 + 校验 ``asset_id`` 与入参一致——不匹配返回空串）
+    - 只签**内网** GET（``presign_get_internal``，短时 TTL），给 ASR 网关用
+    - 任何失败返回空串 → 适配器会显式抛 ``PortNotConfiguredError``，不假装转写
+    """
+
+    async def _resolve(asset_id: str, asset_version_id: str) -> str:
+        try:
+            from sparkrise.common.config.settings import get_settings
+            from sparkrise.common.db import build_engine, session_scope
+            from sparkrise.common.storage import build_object_storage
+            from sparkrise.modules.asset.infrastructure.persistence.repositories import (
+                AssetVersionRepository,
+            )
+
+            cfg = get_settings()
+            engine = None
+            try:
+                from sparkrise.runtime.tasks import _engine_or_none
+
+                engine = _engine_or_none()
+            except Exception:  # noqa: BLE001
+                engine = None
+            if engine is None:
+                engine = build_engine(cfg)
+
+            async with session_scope(engine) as db:
+                version = await AssetVersionRepository().get_by_id(
+                    db,
+                    version_id=asset_version_id,
+                    asset_id=asset_id,
+                )
+                if version is None:
+                    return ""
+                file_key = str(version.file_key)
+            storage = build_object_storage(cfg)
+            signed = await storage.presign_get_internal(
+                bucket="asset", object_key=file_key, ttl_seconds=600
+            )
+            return signed.url
+        except Exception:  # noqa: BLE001 - 解析失败返回空串，由适配器显式失败
+            return ""
+
+    return _resolve
+
+
 def _client_for(transport: Any) -> Any:
     """测试注入：``httpx.MockTransport`` → 一个共享的 AsyncClient。"""
     if transport is None:
@@ -272,6 +414,19 @@ def _client_for(transport: Any) -> Any:
     import httpx
 
     return httpx.AsyncClient(transport=transport)
+
+
+def _build_official_publish_adapter(settings: Settings, *, client: Any) -> Any:
+    """构造抖音官方直连适配器（63 D4；与网关适配器二选一，不双路同发）。
+
+    P-W1 尚未接入 asset 对象存储读取端口，``media_loader`` 暂不注入：适配器
+    在发起任何 HTTP 前 fail-closed 抛 ``PortNotConfiguredError``；W2/W3 注入
+    ``media_loader=...`` 即可启用真实上传，无需改注册逻辑。
+    """
+    from sparkrise.modules.distribution.infrastructure.adapters.official_publish import (
+        OfficialDouyinPublishAdapter,
+    )
+    return OfficialDouyinPublishAdapter(settings, client=client)
 
 
 def _filled(value: Any) -> bool:

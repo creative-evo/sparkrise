@@ -78,6 +78,8 @@ TABLES = (
     # ``profile_kind`` 是三个 EXISTS 现算出来的，会碰到这两张档案表
     "asset_company_profile",
     "asset_product_profile",
+    # 66 §1.2（GAP-01）：品牌保存同事务写 brand.sync Outbox 事件
+    "asset_outbox_event",
 )
 
 

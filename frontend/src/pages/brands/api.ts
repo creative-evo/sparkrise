@@ -14,7 +14,9 @@ import type {
   BrandView,
   BusinessNodeView,
   Page,
+  Revision,
 } from '@/shared/api/types'
+import { parseRevisionOrNull } from '@/shared/api/revision'
 
 const BRANDS = '/api/v1/asset/brands'
 const BRAND_WRITE = '/api/v1/ai/brands'
@@ -54,15 +56,14 @@ export function getBrand(brandId: string): Promise<BrandView> {
  */
 export function upsertBrand(
   body: BrandUpsertRequest,
-  ifMatchTreeRevision?: number | null,
+  ifMatchTreeRevision?: Revision | null,
   libraryId?: string | null,
 ): Promise<BrandView> {
+  // 树版本只接受正十进制字符串（`>= 1`）；`0`/非法值视为「不带 If-Match」
+  const ifMatch = parseRevisionOrNull(ifMatchTreeRevision)
   return api.post<BrandView>(BRAND_WRITE, body, {
     query: { library_id: libraryId ?? undefined },
-    headers:
-      ifMatchTreeRevision && ifMatchTreeRevision > 0
-        ? { 'If-Match': String(ifMatchTreeRevision) }
-        : {},
+    headers: ifMatch ? { 'If-Match': ifMatch } : {},
     // 同一个业务意图重试要复用键；这里交给客户端按次生成
     idempotencyKey: true,
   })
@@ -89,7 +90,7 @@ export interface BusinessNodeCreateBody {
   node_type_code: string
   display_name: string | null
   parent_node_id: string | null
-  expected_tree_revision: number
+  expected_tree_revision: Revision
 }
 
 export function createBusinessNode(
@@ -118,11 +119,11 @@ export interface BusinessNodePatchBody {
 export function patchBusinessNode(
   nodeId: string,
   body: BusinessNodePatchBody,
-  options: { libraryId?: string | null; revision: number },
+  options: { libraryId?: string | null; revision: Revision },
 ): Promise<BusinessNodeView> {
   return api.patch<BusinessNodeView>(`${NODES}/${encodeURIComponent(nodeId)}`, body, {
     query: { library_id: options.libraryId ?? undefined },
-    headers: { 'If-Match': String(options.revision) },
+    headers: { 'If-Match': options.revision },
   })
 }
 
@@ -150,7 +151,7 @@ export interface NodeProfileView {
   node_id: string
   profile_kind: 'company' | 'brand' | 'product'
   fields: Record<string, unknown>
-  revision: number
+  revision: Revision
 }
 
 export type ProfileKind = NodeProfileView['profile_kind']
@@ -182,10 +183,10 @@ export function getNodeProfile(nodeId: string, profileKind: ProfileKind): Promis
 export function patchNodeProfile(
   nodeId: string,
   body: { profile_kind: ProfileKind; fields: Record<string, unknown> },
-  options: { libraryId?: string | null; revision: number },
+  options: { libraryId?: string | null; revision: Revision },
 ): Promise<NodeProfileView> {
   return api.patch<NodeProfileView>(`${NODES}/${encodeURIComponent(nodeId)}/profile`, body, {
     query: { library_id: options.libraryId ?? undefined },
-    headers: { 'If-Match': String(options.revision) },
+    headers: { 'If-Match': options.revision },
   })
 }

@@ -28,6 +28,7 @@ mock 仓储只能证明"我调了某个方法"，不能证明"写进去的列是
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1055,3 +1056,102 @@ class TestNoFakeSuccess:
         assert "ai.provider" in exc.message
         assert "拒绝伪造结果" in exc.message
         assert registered_capabilities() == []  # 用例结束后不残留
+
+
+# ---------------------------------------------------------------------------
+# W3：BV 已知 ID 只查单不重提（66 §24.2 GAP-05）
+# ---------------------------------------------------------------------------
+
+
+class TestBrandvaultKnownTaskQuery:
+    def test_known_task_id_queries_instead_of_reingest(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """degrade 里已有 ``brandvault_task_id`` → 只查单（B03），不重新 ingest。"""
+        from sparkrise.modules.asset.application import tasks as asset_tasks
+
+        db = SqliteDB(("asset_parse_task", "asset_chunk"))
+        _seed_parse_task(db)
+        db.conn.execute(
+            "UPDATE asset_parse_task SET degrade = ? WHERE parse_id = 'par_1'",
+            ('{"brandvault_task_id": "tsk_known", "brandvault": "accepted"}',),
+        )
+        db.conn.commit()
+
+        sync_calls: list[Any] = []
+        query_calls: list[dict] = []
+
+        async def _fake_sync(*a: Any, **kw: Any) -> dict:
+            sync_calls.append(kw)
+            return {"brandvault": "accepted", "brandvault_task_id": "tsk_new"}
+
+        async def _fake_query(*, task_id: str, asset_uid: Any, **_: Any) -> dict:
+            query_calls.append({"task_id": task_id, "asset_uid": asset_uid})
+            return {"brandvault_status": "done", "brandvault_task_id": task_id}
+
+        monkeypatch.setattr(asset_tasks, "_sync_to_brandvault", _fake_sync)
+        monkeypatch.setattr(asset_tasks, "_query_brandvault_task", _fake_query)
+
+        out = _run(
+            "sr.asset.parse.media",
+            {
+                "parse_id": "par_1",
+                "text": "第一段内容" + "甲" * 30,
+                "index_version_id": "idx_1",
+                "embedding_model_version_id": "emv_1",
+                "chunk_chars": 50,
+            },
+            db,
+        )
+
+        assert sync_calls == [], "已有 task_id 时不得重新提交 B02"
+        assert query_calls == [{"task_id": "tsk_known", "asset_uid": None}]
+        row = db.fetch("asset_parse_task", tenant_id=TID, parse_id="par_1")
+        assert row is not None
+        degrade = json.loads(row["degrade"]) if isinstance(row["degrade"], str) else row["degrade"]
+        assert degrade.get("brandvault_status") == "done"
+        assert degrade.get("brandvault_task_id") == "tsk_known"
+        assert out["result"]["status"] == "ready"
+
+
+class TestBrandvaultPermissionRecheck:
+    """W3 权限复查：采纳 BV done 前按本系统现状复核（未删 + 许可可用）。"""
+
+    async def test_deleted_or_unlicensed_version_is_not_adopted(self) -> None:
+        from sparkrise.modules.asset.application.tasks import _brandvault_permission_ok
+
+        db = SqliteDB(("asset_asset", "asset_asset_version", "asset_asset_license"))
+        now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+        db.seed(
+            "asset_asset",
+            tenant_id=TID, workspace_id="w1", asset_id="as1", library_id="lib1",
+            category_id=None, asset_type="video", file_key="k", sha256=b"\x00" * 32,
+            size_bytes=1, duration_sec=0, tags="[]", ai_tags="[]", status="ready",
+            version=1, uploader="a", license="{}", auth_expire=None, channels="[]",
+            commercial=1, angles_3d="[]", project_tags="[]", degraded=0, error_code="",
+            deleted_at=None, created_at=now, updated_at=now, revision=1,
+            current_version_id="av1", rights_status="unknown", business_node_id="n1",
+        )
+        db.seed(
+            "asset_asset_version",
+            tenant_id=TID, workspace_id="w1", library_id="lib1", version_id="av1",
+            asset_id="as1", version_no=1, file_key="k", sha256=b"\x00" * 32,
+            size_bytes=1, note=None, operator="a", created_at=now, updated_at=now,
+            revision=1, object_id="o1", mime="video/mp4", license_snapshot="{}",
+            source_revision=1, business_node_id="n1",
+        )
+        db.conn.commit()
+
+        async def _with_session(fn):
+            async with db.session_factory()() as _s:
+                return await fn(_s)
+
+        # 无许可行 + 主档 unknown → 不可用
+        assert await _with_session(
+            lambda s: _brandvault_permission_ok(s, tenant_id=TID, asset_version_id="av1")
+        ) is False
+        # 素材被删除 → 不可用
+        db.conn.execute("UPDATE asset_asset SET deleted_at = '2026-12-20T00:00:00'")
+        assert await _with_session(
+            lambda s: _brandvault_permission_ok(s, tenant_id=TID, asset_version_id="av1")
+        ) is False

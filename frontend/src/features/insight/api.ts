@@ -15,10 +15,12 @@
  */
 
 import { api } from '@/app/providers/http'
+import { REPORT_TYPE } from '@/shared/api/types'
 import type {
   InsightReportCreatedView,
   InsightReportRequest,
   InsightReportView,
+  MarketQuote,
   MetricImportView,
   MetricObservationList,
   MetricObservationView,
@@ -26,6 +28,7 @@ import type {
   MetricSyncView,
   RunSnapshot,
 } from '@/shared/api/types'
+import { OBSERVATION_AGE_VALUES } from './metrics'
 
 const BASE = '/api/v1/insight'
 
@@ -108,3 +111,96 @@ export function getInsightRun(
 
 /** `IN-04` 的单项（导出给纯函数用，避免页面再 import 一次 types）。 */
 export type { MetricObservationView }
+
+// ---------------------------------------------------------------------------
+// W4 行业对标（`IN-05 industry_benchmark`，31:148 增量字段；0 点报价）
+// ---------------------------------------------------------------------------
+
+/** 对标报告报价动作名（与 `marketQuote()` 同风格：试点 0 点，不编造点数）。 */
+export const BENCHMARK_QUOTE_ACTION = 'insight.industry_benchmark'
+
+/** 模型版本试点占位（模型目录未接；R1 允许可选，传 null 时不下发）。 */
+export const INSIGHT_BENCHMARK_MODEL_VERSION_ID = 'insight-benchmark-default'
+
+/** InsightPage 里对标报告 run 的观测键（与既有 `report` 键分开，不污染 `reportRun`）。 */
+export const BENCHMARK_RUN_KEY = 'benchmark-report'
+
+/** 对标报告 0 点报价（`quote_id`/`action` 与后端校验器允许的最小形状一致）。 */
+export function benchmarkQuote(): MarketQuote {
+  return { quote_id: BENCHMARK_QUOTE_ACTION, action: BENCHMARK_QUOTE_ACTION, cost_points: 0 }
+}
+
+export interface IndustryBenchmarkInput {
+  targetIds: readonly string[]
+  window: { from: string; to: string }
+  caliberVersion: string
+  cohortRef: string
+  /** `Asia/Shanghai`（缺省）或 `UTC`。 */
+  timezone?: string
+  /** R5 展示型分档：`all`（缺省）或 `le3d/4-7d/8-14d/15-30d/gt30d`。 */
+  observationAge?: string
+  /** 缺省用试点占位常量；显式传 `null` 则不下发。 */
+  modelVersionId?: string | null
+  /** 稳定幂等键（见 `benchmarkIdempotencyKey`）。 */
+  commandId?: string | null
+}
+
+/** 稳定幂等键：同一 (cohort_ref, target_ids, window) 复用同一键，换意图即换键。 */
+export function benchmarkIdempotencyKey(
+  cohortRef: string,
+  targetIds: readonly string[],
+  window: { from: string; to: string },
+): string {
+  const basis = [
+    cohortRef.trim(),
+    targetIds.map((id) => id.trim()).join(','),
+    window.from.trim(),
+    window.to.trim(),
+  ].join('|')
+  const fnv = (seed: number): string => {
+    let hash = seed >>> 0
+    for (let index = 0; index < basis.length; index += 1) {
+      hash ^= basis.charCodeAt(index)
+      hash = Math.imul(hash, 0x01000193) >>> 0
+    }
+    return hash.toString(16).padStart(8, '0')
+  }
+  return `bmk-${window.from.trim()}-${window.to.trim()}-${fnv(0x811c9dc5)}${fnv(0x9e3779b9)}`.slice(0, 150)
+}
+
+/**
+ * 构造 `IN-05 industry_benchmark` 请求体（纯函数，**只产出 31:148 字段**）。
+ *
+ * 绝不产出 `target_id/date_from/date_to`/`content_id`：后端对
+ * `industry_benchmark` 混传旧字段直接 422（R1 方案 A）。
+ */
+export function buildIndustryBenchmarkRequest(input: IndustryBenchmarkInput): InsightReportRequest {
+  const targetIds = Array.from(
+    new Set(input.targetIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+  ).slice(0, 20)
+  const timezone = input.timezone === 'UTC' ? 'UTC' : 'Asia/Shanghai'
+  const observationAge =
+    input.observationAge && (OBSERVATION_AGE_VALUES as readonly string[]).includes(input.observationAge)
+      ? input.observationAge
+      : 'all'
+  const request: InsightReportRequest = {
+    report_type: REPORT_TYPE.INDUSTRY_BENCHMARK,
+    target_ids: targetIds,
+    window_start: input.window.from,
+    window_end: input.window.to,
+    caliber_version: input.caliberVersion,
+    cohort_ref: input.cohortRef,
+    quote: benchmarkQuote(),
+    timezone,
+    observation_age: observationAge,
+  }
+  const modelVersionId =
+    input.modelVersionId === undefined ? INSIGHT_BENCHMARK_MODEL_VERSION_ID : input.modelVersionId
+  if (modelVersionId) {
+    request.model_version_id = modelVersionId
+  }
+  if (input.commandId) {
+    request.command_id = input.commandId
+  }
+  return request
+}

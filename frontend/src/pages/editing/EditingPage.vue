@@ -67,6 +67,7 @@ import type {
   GenerationTaskDetail,
   GenerationTaskSummary,
   PointsQuoteView,
+  Revision,
   RunSnapshot,
 } from '@/shared/api/types'
 import {
@@ -1037,7 +1038,7 @@ async function submitShotRegen(): Promise<void> {
 const audioQuote = ref<PointsQuoteView | null>(null)
 /** 报价属于哪个 `kind`：换 kind 就要重新问价（`parameters.kind` 进签名）。 */
 const audioQuoteKind = ref<'voice' | 'bgm' | null>(null)
-const audioBoundRevision = ref<number | null>(null)
+const audioBoundRevision = ref<Revision | null>(null)
 const audioProbing = ref(false)
 const audioSubmitting = ref(false)
 const audioPolicyMissing = ref(false)

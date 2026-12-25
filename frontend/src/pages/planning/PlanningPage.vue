@@ -64,6 +64,7 @@ import type {
   ContentItemView,
   Page,
   PlanView,
+  Revision,
   RunSnapshot,
 } from '@/shared/api/types'
 import ScriptEditor from '@/features/edit-script/ScriptEditor.vue'
@@ -688,7 +689,7 @@ watch(() => plan.value?.plan_id, () => adoptPlan(plan.value), { immediate: true 
 /** 保存状态：让「已保存 / 保存中 / 失败原因」在面板上可见，不弹 toast。 */
 const saveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
 const saveError = ref<string | null>(null)
-const planRevision = ref<number | null>(null)
+const planRevision = ref<Revision | null>(null)
 
 watch(
   () => plan.value?.revision,

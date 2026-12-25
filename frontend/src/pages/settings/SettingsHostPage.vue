@@ -22,20 +22,17 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useQuery } from '@tanstack/vue-query'
 
-import { api } from '@/app/providers/http'
 import { useSessionStore } from '@/app/providers/session'
 import { useContextStore } from '@/app/providers/context'
 import { scopedQueryKey } from '@/app/providers/query'
+import { listPointsAccounts } from '@/features/submit-generation/api'
 import { ApiError } from '@/shared/api/errors'
 import { CAPABILITY } from '@/shared/api/types'
-import type { PointsAccountView } from '@/shared/api/types'
 import { humanizeUntil } from '@/shared/lib/dates'
 import { sanitizeReturnTo } from '@/shared/lib/validation'
 import Button from '@/shared/ui/Button/Button.vue'
 import Dialog from '@/shared/ui/Dialog/Dialog.vue'
 import States from '@/shared/ui/States/States.vue'
-
-const POINTS_PATH = '/api/v1/account/points-accounts'
 
 type Tab = 'account' | 'points'
 
@@ -99,13 +96,17 @@ const entries = computed(() =>
   ].filter((item) => can(item.capability)),
 )
 
+/**
+ * 积分账户走 `listPointsAccounts` 同一入口：始终带 `limit`、按 `Page` 翻页，
+ * 并兼容旧后端的裸数组响应（解析在 `normalizePointsAccountsPage` 内）。
+ */
 const pointsQuery = useQuery({
   queryKey: computed(() => scopedQueryKey(context.scopeKey, 'account', 'points-accounts')),
-  queryFn: ({ signal }) => api.get<PointsAccountView[]>(POINTS_PATH, { signal }),
+  queryFn: ({ signal }) => listPointsAccounts(signal),
   enabled: computed(() => tab.value === 'points' && session.authenticated),
 })
 
-const points = computed(() => pointsQuery.data.value ?? [])
+const points = computed(() => pointsQuery.data.value?.items ?? [])
 const pointsError = computed(() =>
   pointsQuery.error.value instanceof ApiError ? pointsQuery.error.value : null,
 )

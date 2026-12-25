@@ -1,15 +1,19 @@
 /**
- * P-014 `/publish` 契约级单测（重做后的页面）。
+ * P-014 `/publish` 契约级单测（63 P-W1 多账号版；原 FE-06A 守卫保持）。
  *
  * 原型 `SparkRise(2).html: renderPublish` 是演示脚本，这里测的是**真实契约**：
  *
- * 1. 一次确认 → **每平台一条独立请求**（一个坏账号不牵连整批）
- * 2. `unknown` 只说「待确认」+ 查单，**不出现**已发布/失败，也**不给重试**
- * 3. 只有 `failed`/`rejected` 才给「重试」，且一次只重试**这一条**子任务
- * 4. 未授权平台被拦截并引导授权（点卡片跳 `/auth`）
- * 5. 外发前必须弹确认框，未勾选「明白无法撤回」时确认按钮不可用
+ * 1. 一次确认 → **一次 DS-03**（targets 1..20，整批一个幂等键；响应 `RunAcceptedSet`
+ *    按 `target_key` 关联回账号行；不再逐账号循环 POST）
+ * 2. `unknown` 只说「结果待核实，暂勿重复发布」+ 查单，**不出现**已发布/失败，
+ *    也**不给重试**、不引导转导出（63 §C1.4）
+ * 3. 只有 `failed`/`rejected` 才给「重试此目标」，且一次只重试**这一条**子任务
+ *    （31 形状单 target）；仍要求勾选确认
+ * 4. 未授权/过期/已撤销账号不可勾选并引导授权（`/auth?platform=...`）
+ * 5. 外发前必须弹 `PublishReviewDialog` 并勾选「明白外发后无法撤回」
  * 6. 页面文本里不出现英文原始枚举（queued/unknown/failed/...）
  * 7. `/publish?auth=1` 打开的是与 `/auth` 共用的同一个 AuthorizationDialog
+ * 8. `confirmed` 不再称「已发布」，显示「平台已接收，公开状态未核验」
  */
 
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -61,7 +65,7 @@ beforeAll(() => {
   }
 })
 
-const PLAN = { plan_id: 'pln_1', status: 'confirmed', revision: 1 } as unknown as PlanView
+const PLAN = { plan_id: 'pln_1', status: 'confirmed', revision: '1' } as unknown as PlanView
 
 const ROOT_NODE = {
   node_id: 'nod_1',
@@ -72,8 +76,8 @@ const ROOT_NODE = {
   profile_kind: null,
   attributes: {},
   sort_order: 0,
-  revision: 1,
-  tree_revision: 1,
+  revision: '1',
+  tree_revision: '1',
 } as unknown as BusinessNodeView
 
 const CONTENT = {
@@ -86,7 +90,7 @@ const CONTENT = {
   current_script_revision_id: 'scr_1',
   confirmed_script_revision_id: 'scr_1',
   requires_reconfirmation: false,
-  revision: 3,
+  revision: '3',
   updated_at: '2026-12-12T10:00:00Z',
 } as ContentItemView
 
@@ -108,7 +112,7 @@ const ARTIFACT = {
   producer_attempt_id: null,
   edit_version_ref: null,
   object_id: 'obj_1',
-  revision: 7,
+  revision: '7',
   created_at: '2026-12-12T10:00:00Z',
   updated_at: '2026-12-12T10:00:00Z',
 } as unknown as ArtifactView
@@ -127,7 +131,7 @@ const DOUYIN = {
   rpa_enabled: false,
   scopes: ['publish'],
   credential_version: 1,
-  revision: 2,
+  revision: '2',
   created_at: '2026-12-01T00:00:00Z',
 } as PlatformAccountView
 
@@ -139,7 +143,7 @@ const XHS = {
   // 已撤销授权：卡片必须被拦截，不能选
   auth_status: 'revoked',
   auth_expire: null,
-  revision: 1,
+  revision: '1',
 } as PlatformAccountView
 
 const makeTask = (overrides: Partial<PublishTaskView> = {}): PublishTaskView => ({
@@ -153,8 +157,8 @@ const makeTask = (overrides: Partial<PublishTaskView> = {}): PublishTaskView => 
   status: 'queued',
   outcome_state: 'unknown',
   artifact_id: 'art_1',
-  artifact_revision: 7,
-  revision: 1,
+  artifact_revision: '7',
+  revision: '1',
   published_url: null,
   error_code: null,
   workflow_run_id: 'run_1',
@@ -170,7 +174,7 @@ const RUN: RunSnapshot = {
   stage: null,
   progress: 100,
   last_event_seq: 3,
-  revision: 8,
+  revision: '8',
   error_code: 'PortNotConfiguredError',
   terminal: true,
   created_at: '2026-12-12T14:48:51.602209Z',
@@ -272,9 +276,23 @@ async function mountPage(
 const buttonsByText = (wrapper: VueWrapper, text: string) =>
   wrapper.findAll('button').filter((btn) => btn.text() === text)
 
-/** 平台卡片按**平台名**取（目录里 7 个平台都在，索引会随目录变）。 */
-const card = (wrapper: VueWrapper, label: string) =>
-  wrapper.findAll('.plat').filter((btn) => btn.text().includes(label))[0]
+/** 账号行按 `pa_id` 取（同平台多账号各自一行）。 */
+const accountRow = (wrapper: VueWrapper, paId: string) =>
+  wrapper.find(`[data-testid="account-row"][data-pa-id="${paId}"]`)
+
+/** 勾选某个账号（按 pa_id，而不是按平台首个）。 */
+async function checkAccount(wrapper: VueWrapper, paId: string): Promise<void> {
+  await accountRow(wrapper, paId).find('input[type="checkbox"]').setValue(true)
+  await flushPromises()
+}
+
+/** 当前打开的对话框（Dialog 始终渲染 `<dialog>`，以 open 属性区分）。 */
+const openDialog = (wrapper: VueWrapper) =>
+  wrapper.findAll('dialog').find((d) => d.attributes('open') !== undefined)
+
+/** 右栏主提交按钮（核对并发布 / 生成素材包）。 */
+const submitButton = (wrapper: VueWrapper) =>
+  wrapper.find('[data-testid="publish-submit"] button')
 
 beforeEach(() => {
   queryClient.clear()
@@ -283,56 +301,79 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
 
-describe('每平台独立外发：一次确认 → 每平台一条独立任务', () => {
-  it('选两个平台提交 → 发两次请求，每次一个 target、各用各的命令号、同一批次', async () => {
-    postMock.mockImplementation(async (_path: string, body: { targets: { platform_account_id: string }[] }) => ({
-      batch_id: 'pb_1',
-      batch_input_hash: 'h',
-      accepted: true,
-      note: '已入队',
-      tasks: [makeTask({ publish_id: `pub_${body.targets[0].platform_account_id}` })],
-    }))
+describe('一次确认 → 一次 DS-03（每目标独立 run，按 target_key 关联）', () => {
+  const DOUYIN2 = { ...DOUYIN, pa_id: 'pa_douyin_2', external_account_id: 'dy_002' } as PlatformAccountView
 
-    const { wrapper } = await mountPage({
-      accounts: [DOUYIN, { ...XHS, auth_status: 'authorized', auth_expire: '2027-01-01T00:00:00Z' }],
-    })
+  it('选两个自动账号提交 → 只发 1 次 DS-03，targets 2 项、含 batch_input_hash/confirmed、target_key 稳定', async () => {
+    postMock.mockImplementation(
+      async (_path: string, body: { targets: { target_key: string; platform_account_id: string }[] }) => ({
+        batch_id: 'pb_1',
+        tasks: body.targets.map((target) => ({
+          target_key: target.target_key,
+          platform_account_id: target.platform_account_id,
+          artifact_ref: 'art_1:7',
+          run: {
+            owner_service: 'distribution',
+            run_id: `run_${target.target_key}`,
+            command_id: `cmd:${target.target_key}`,
+            status_url: `/runs/run_${target.target_key}`,
+            events_url: `/runs/run_${target.target_key}/events`,
+            status: 'queued',
+            revision: '1',
+          },
+        })),
+      }),
+    )
 
-    // 两个已授权平台卡片各点一次
-    await card(wrapper, '抖音').trigger('click')
+    const { wrapper } = await mountPage({ accounts: [DOUYIN, DOUYIN2] })
+
+    await checkAccount(wrapper, 'pa_douyin')
+    await checkAccount(wrapper, 'pa_douyin_2')
+
+    await submitButton(wrapper).trigger('click')
     await flushPromises()
-    await card(wrapper, '小红书').trigger('click')
-    await flushPromises()
 
-    await buttonsByText(wrapper, '提交外发')[0].trigger('click')
-    await flushPromises()
-
-    // 未勾选「无法撤回」时确认按钮禁用，点了也不会发请求
-    const confirms = buttonsByText(wrapper, '确认外发')
+    // 最终确认弹窗按账号列出，未勾选「无法撤回」时确认按钮禁用，点了也不会发请求
+    const dialog = openDialog(wrapper)
+    expect(dialog).toBeTruthy()
+    expect(dialog!.findAll('[data-testid="review-target"]')).toHaveLength(2)
+    const confirms = dialog!.findAll('button').filter((btn) => btn.text() === '确认提交 2 项')
     expect(confirms).toHaveLength(1)
     expect(confirms[0].attributes('disabled')).toBeDefined()
     await confirms[0].trigger('click')
     await flushPromises()
     expect(postMock.mock.calls).toHaveLength(0)
 
-    await wrapper.find('dialog input[type="checkbox"]').setValue(true)
+    await dialog!.find('input[data-testid="review-ack"]').setValue(true)
     await flushPromises()
-    await buttonsByText(wrapper, '确认外发')[0].trigger('click')
+    await confirms[0].trigger('click')
     await flushPromises()
     await flushPromises()
 
     const submits = postMock.mock.calls.filter(
       (call) => call[0] === '/api/v1/distribution/publish-tasks',
     )
-    // 关键：两个平台 → 两次独立请求（不是一个请求带两个 target）
-    expect(submits).toHaveLength(2)
-    for (const call of submits) {
-      expect((call[1] as { targets: unknown[] }).targets).toHaveLength(1)
-      expect((call[1] as { confirmed: boolean }).confirmed).toBe(true)
+    // 关键：两个自动目标 → 仅 1 次 DS-03 请求，body.targets 含 2 项
+    expect(submits).toHaveLength(1)
+    const body = submits[0][1] as {
+      targets: { target_key: string; platform_account_id: string; artifact_ref: string }[]
+      confirmed: boolean
+      batch_input_hash: string
+      command_id: string
+      batch_id: string
     }
-    const commandIds = submits.map((call) => (call[1] as { command_id: string }).command_id)
-    expect(new Set(commandIds).size).toBe(2)
-    const batchIds = submits.map((call) => (call[1] as { batch_id: string }).batch_id)
-    expect(new Set(batchIds).size).toBe(1)
+    expect(body.targets).toHaveLength(2)
+    expect(body.confirmed).toBe(true)
+    expect(body.batch_input_hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(body.targets.map((target) => target.target_key)).toEqual(['pa_douyin', 'pa_douyin_2'])
+    expect(body.targets.every((target) => target.artifact_ref === 'art_1:7')).toBe(true)
+    // 整批一个幂等键
+    const idemKey = submits[0][2] as { idempotencyKey?: string }
+    expect(idemKey.idempotencyKey).toBe(body.command_id)
+
+    // 202 RunAcceptedSet 按 target_key 关联回各账号行（显示逐目标 run 句柄）
+    expect(wrapper.text()).toContain('run run_pa_douyin')
+    expect(wrapper.text()).toContain('run run_pa_douyin_2')
 
     wrapper.unmount()
   })
@@ -340,10 +381,9 @@ describe('每平台独立外发：一次确认 → 每平台一条独立任务',
   it('没有可用成品 → 提交按钮禁用并写清缺什么，一个请求都不发', async () => {
     const { wrapper } = await mountPage({ artifacts: [] })
 
-    await card(wrapper, '抖音').trigger('click')
-    await flushPromises()
+    await checkAccount(wrapper, 'pa_douyin')
 
-    const submit = buttonsByText(wrapper, '提交外发')[0]
+    const submit = submitButton(wrapper)
     expect(submit.attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('可外发的成品')
     await submit.trigger('click')
@@ -357,10 +397,9 @@ describe('每平台独立外发：一次确认 → 每平台一条独立任务',
     const { wrapper } = await mountPage({
       content: { ...CONTENT, requires_reconfirmation: true },
     })
-    await card(wrapper, '抖音').trigger('click')
-    await flushPromises()
+    await checkAccount(wrapper, 'pa_douyin')
 
-    const submit = buttonsByText(wrapper, '提交外发')[0]
+    const submit = submitButton(wrapper)
     expect(submit.attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('脚本还没确认')
 
@@ -368,25 +407,26 @@ describe('每平台独立外发：一次确认 → 每平台一条独立任务',
   })
 })
 
-describe('unknown：只说「待确认」，查单不重发', () => {
-  it('unknown 行出现待确认 + 查单 + 转导出，不出现「已确认发布」「发布失败」，也没有重试', async () => {
+describe('unknown：只说「结果待核实」，查单不重发、不引导手工补发', () => {
+  it('unknown 行出现结果待核实 + 查单，不出现「已确认发布」「发布失败」「转导出」，也没有重试', async () => {
     const { wrapper } = await mountPage({
       tasks: [makeTask({ status: 'failed', outcome_state: 'unknown' })],
-      // run 还没终结：这时候只能说「待确认」，不能下结论
+      // run 还没终结：这时候只能说「结果待核实」，不能下结论
       run: { ...RUN, status: 'running', terminal: false },
     })
 
     const text = wrapper.text()
-    expect(text).toContain('待确认（平台回执未知）')
+    expect(text).toContain('结果待核实，暂勿重复发布')
     expect(text).toContain('可能已发出，也可能没发出')
     expect(text).not.toContain('已确认发布')
     // 不能说成「平台明确返回失败」
     expect(text).not.toContain('平台明确返回失败')
 
     expect(buttonsByText(wrapper, '查单')).toHaveLength(1)
-    expect(buttonsByText(wrapper, '转导出')).toHaveLength(1)
+    // 63 §C1.4：unknown 禁止重发，也不引导转导出/手工补发
+    expect(buttonsByText(wrapper, '转导出')).toHaveLength(0)
     // unknown 绝不能给「重试」：那等于重复外发
-    expect(buttonsByText(wrapper, '重试')).toHaveLength(0)
+    expect(buttonsByText(wrapper, '重试此目标')).toHaveLength(0)
 
     wrapper.unmount()
   })
@@ -428,8 +468,8 @@ describe('unknown：只说「待确认」，查单不重发', () => {
   })
 })
 
-describe('失败行：只重试这一条子任务', () => {
-  it('failed 行给「重试」+「转导出」，且没有「全部重试」', async () => {
+describe('失败行：只重试这一条目标（不整批重发）', () => {
+  it('failed 行给「重试此目标」+「转导出」，且没有「全部重试」；confirmed 不称已发布', async () => {
     const { wrapper } = await mountPage({
       tasks: [
         makeTask({ publish_id: 'pub_a', outcome_state: 'confirmed', status: 'published' }),
@@ -437,33 +477,51 @@ describe('失败行：只重试这一条子任务', () => {
       ],
     })
 
-    expect(buttonsByText(wrapper, '重试')).toHaveLength(1)
+    expect(buttonsByText(wrapper, '重试此目标')).toHaveLength(1)
     expect(wrapper.text()).not.toContain('全部重试')
-    // 已确认发布的行没有重试入口
-    expect(wrapper.text()).toContain('已确认发布')
+    // 平台已接收 ≠ 已发布（D3）：不得出现旧文案「已确认发布」
+    expect(wrapper.text()).toContain('平台已接收，公开状态未核验')
+    expect(wrapper.text()).not.toContain('已确认发布')
+    // 已接收的行没有重试入口
+    expect(buttonsByText(wrapper, '重试此目标')).toHaveLength(1)
+    expect(buttonsByText(wrapper, '转导出')).toHaveLength(1)
 
     wrapper.unmount()
   })
 
-  it('重试只提交这一条：一个 target，命令号新生成，且仍要求勾选确认', async () => {
+  it('重试只提交这一条：一个 target（31 形状），新命令号，且仍要求勾选确认', async () => {
     postMock.mockResolvedValue({
       batch_id: 'pb_retry',
-      batch_input_hash: 'h',
-      accepted: true,
-      note: '已入队',
-      tasks: [makeTask({ publish_id: 'pub_new' })],
+      tasks: [
+        {
+          target_key: 'pa_douyin',
+          platform_account_id: 'pa_douyin',
+          artifact_ref: 'art_1:7',
+          run: {
+            owner_service: 'distribution',
+            run_id: 'run_retry',
+            command_id: 'cmd:retry',
+            status_url: '/runs/run_retry',
+            events_url: '/runs/run_retry/events',
+            status: 'queued',
+            revision: '1',
+          },
+        },
+      ],
     })
     const { wrapper } = await mountPage({
       tasks: [makeTask({ publish_id: 'pub_b', outcome_state: 'failed', status: 'failed' })],
     })
 
-    await buttonsByText(wrapper, '重试')[0].trigger('click')
+    await buttonsByText(wrapper, '重试此目标')[0].trigger('click')
     await flushPromises()
     expect(postMock.mock.calls).toHaveLength(0)
 
-    await wrapper.find('dialog input[type="checkbox"]').setValue(true)
+    const dialog = openDialog(wrapper)
+    expect(dialog).toBeTruthy()
+    await dialog!.find('input[data-testid="retry-ack"]').setValue(true)
     await flushPromises()
-    await buttonsByText(wrapper, '确认重试')[0].trigger('click')
+    await buttonsByText(wrapper, '确认重试此目标')[0].trigger('click')
     await flushPromises()
 
     const submits = postMock.mock.calls.filter(
@@ -473,12 +531,22 @@ describe('失败行：只重试这一条子任务', () => {
     const body = submits[0][1] as {
       content_id: string
       confirmed: boolean
-      targets: { platform_account_id: string; artifact_revision: number }[]
+      batch_input_hash: string
+      targets: {
+        target_key: string
+        platform_account_id: string
+        artifact_ref: string
+        approval_input_hash: string
+      }[]
     }
     expect(body.confirmed).toBe(true)
     expect(body.content_id).toBe('cnt_1')
     expect(body.targets).toHaveLength(1)
-    expect(body.targets[0].artifact_revision).toBe(7)
+    expect(body.targets[0].artifact_ref).toBe('art_1:7')
+    expect(body.targets[0].target_key).toBe('pa_douyin')
+    expect(body.targets[0].platform_account_id).toBe('pa_douyin')
+    expect(body.targets[0].approval_input_hash).toBeTruthy()
+    expect(body.batch_input_hash).toMatch(/^[0-9a-f]{64}$/)
 
     wrapper.unmount()
   })
@@ -495,28 +563,35 @@ describe('部分成功：如实显示，不折叠成单一结果', () => {
     })
 
     const text = wrapper.text()
-    expect(text).toContain('2 成功 / 1 失败')
+    expect(text).toContain('2 平台已接收 / 1 失败')
     expect(text).toContain('部分成功')
 
     wrapper.unmount()
   })
 })
 
-describe('授权：未授权/过期平台被拦截并引导授权', () => {
-  it('已撤销授权的平台卡片点击后跳到 /auth，不进入已选', async () => {
-    const { wrapper, router } = await mountPage()
+describe('授权：未授权/过期/已撤销账号不可勾选并引导授权', () => {
+  it('已撤销授权账号的勾选框禁用 + 去授权链接；未授权平台仍列出目录', async () => {
+    const { wrapper } = await mountPage()
 
-    // 平台目录全部列出（7 个），只有有账号的才带授权状态
-    expect(wrapper.findAll('.plat')).toHaveLength(7)
-    expect(card(wrapper, '小红书').text()).toContain('已撤销授权')
-    expect(card(wrapper, '视频号').text()).toContain('未授权')
+    // 平台分组全部列出（7 个），只有有账号的组才带账号行
+    expect(wrapper.findAll('.plat-group')).toHaveLength(7)
+    const xhsRow = accountRow(wrapper, 'pa_xhs')
+    expect(xhsRow.text()).toContain('已撤销授权')
+    expect(xhsRow.find('input[type="checkbox"]').attributes('disabled')).toBeDefined()
+    // 去授权入口精确带平台参数（/auth?platform=xiaohongshu）
+    const authLink = xhsRow.find('a')
+    expect(authLink.attributes('href')).toContain('/auth')
+    expect(authLink.attributes('href')).toContain('platform=xiaohongshu')
 
-    await card(wrapper, '小红书').trigger('click')
-    await flushPromises()
-    expect(router.currentRoute.value.path).toBe('/auth')
-    expect(router.currentRoute.value.query.platform).toBe('xiaohongshu')
+    // 没有账号的平台显示「未授权」+ 去授权引导
+    const wechatGroup = wrapper
+      .findAll('.plat-group')
+      .filter((el) => el.attributes('data-platform') === 'shipinhao')[0]
+    expect(wechatGroup.text()).toContain('未授权')
+    expect(wechatGroup.text()).toContain('去授权')
 
-    // 未选中的平台不会出现在文案适配里
+    // 未选中的账号不会出现在文案适配里
     expect(wrapper.find('.import-tabs').exists()).toBe(false)
 
     wrapper.unmount()
@@ -530,31 +605,27 @@ describe('授权：未授权/过期平台被拦截并引导授权', () => {
   })
 })
 
-describe('文案与排期：按平台分开', () => {
-  it('切平台后标题/简介互不覆盖，定时开关出现时间输入', async () => {
+describe('文案与排期：按账号分开（pa_id 定位，不串写）', () => {
+  it('切账号后标题互不覆盖，定时开关出现时间输入', async () => {
     const { wrapper } = await mountPage({
       accounts: [DOUYIN, { ...XHS, auth_status: 'authorized', auth_expire: '2027-01-01T00:00:00Z' }],
     })
-    await card(wrapper, '抖音').trigger('click')
-    await flushPromises()
-    await card(wrapper, '小红书').trigger('click')
-    await flushPromises()
+    await checkAccount(wrapper, 'pa_douyin')
 
     const titleInput = () => wrapper.findAll('input[placeholder*="的标题"]')[0]
     await titleInput().setValue('抖音标题')
     await flushPromises()
 
+    await checkAccount(wrapper, 'pa_xhs')
     const chips = wrapper.findAll('.import-tabs .chip-btn')
     expect(chips).toHaveLength(2)
-    await chips[1].trigger('click')
-    await flushPromises()
 
     // 切到小红书：输入框是它自己的空值，不是抖音的值
     expect((titleInput().element as HTMLInputElement).value).toBe('')
     await titleInput().setValue('小红书标题')
     await flushPromises()
 
-    await wrapper.findAll('.import-tabs .chip-btn')[0].trigger('click')
+    await wrapper.find('[data-testid="target-tabs"] .chip-btn[data-pa-id="pa_douyin"]').trigger('click')
     await flushPromises()
     expect((titleInput().element as HTMLInputElement).value).toBe('抖音标题')
 
@@ -603,10 +674,9 @@ describe('成品解析权限：没有 asset_manage 就禁用外发并说明原�
     const { wrapper } = await mountPage({
       capabilities: ['publish', 'plan_manage', 'data_view_export'],
     })
-    await card(wrapper, '抖音').trigger('click')
-    await flushPromises()
+    await checkAccount(wrapper, 'pa_douyin')
 
-    const submit = buttonsByText(wrapper, '提交外发')[0]
+    const submit = submitButton(wrapper)
     expect(submit.attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('asset_manage')
     await submit.trigger('click')
@@ -725,8 +795,7 @@ describe('深链 ?content_id=：精确联动，不静默换内容', () => {
       artifacts: [ARTIFACT],
       query: { content_id: 'cnt_old' },
     })
-    await card(wrapper, '抖音').trigger('click')
-    await flushPromises()
+    await checkAccount(wrapper, 'pa_douyin')
 
     const text = wrapper.text()
     expect(text).toContain('已按 ?content_id=cnt_old 选中')
@@ -734,7 +803,7 @@ describe('深链 ?content_id=：精确联动，不静默换内容', () => {
     // 仍然选中这一条，没有落回 cnt_new
     const select = wrapper.find('select').element as HTMLSelectElement
     expect(select.value).toBe('cnt_old')
-    expect(buttonsByText(wrapper, '提交外发')[0].attributes('disabled')).toBeDefined()
+    expect(submitButton(wrapper).attributes('disabled')).toBeDefined()
 
     wrapper.unmount()
   })

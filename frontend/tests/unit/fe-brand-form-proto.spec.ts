@@ -44,7 +44,7 @@ const brand: BrandView = {
   logo_rules: {},
   auth_channels: [],
   industry: '美妆',
-  revision: 2,
+  revision: '2',
   tree_revision: null,
   created_at: '2026-12-01T00:00:00+00:00',
   updated_at: '2026-12-02T00:00:00+00:00',
@@ -60,8 +60,8 @@ const node = (over: Partial<BusinessNodeView>): BusinessNodeView => ({
   asset_count: 0,
   attributes: {},
   sort_order: 0,
-  revision: 1,
-  tree_revision: 7,
+  revision: '1',
+  tree_revision: '7',
   ...over,
 })
 
@@ -89,12 +89,12 @@ let productProfileFields: Record<string, unknown> | null = null
  * 档案行当前 revision。**有状态**：PATCH 成功就 +1（后端行为），
  * 这样「连续保存两次」才能验到「回写新 revision」而不是每轮都拿同一个值。
  */
-let profileRevision = 0
+let profileRevision = '0'
 /** 记录一次 PATCH 是否因为 If-Match 失配被拒（模拟后端 409）。 */
 let profileConflict = false
 
 const project = (over: Partial<BusinessNodeView>): BusinessNodeView =>
-  node({ node_type_code: 'project', parent_node_id: 'brand-1', tree_revision: 7, ...over })
+  node({ node_type_code: 'project', parent_node_id: 'brand-1', tree_revision: '7', ...over })
 
 function stubApi(): void {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -122,9 +122,9 @@ function stubApi(): void {
               revision: profileRevision,
             })
       }
-      // 模拟后端 `2b5f849` 的真乐观锁：比对**档案行** revision，首写只接受 0
-      const expected = Number(headers['If-Match'] ?? '0')
-      const current = productProfileFields === null ? 0 : profileRevision
+      // 模拟后端 `2b5f849` 的真乐观锁：比对**档案行** revision 字符串，首写只接受 '0'
+      const expected = headers['If-Match'] ?? '0'
+      const current = productProfileFields === null ? '0' : profileRevision
       if (profileConflict || expected !== current) {
         return jsonResponse(409, {
           error: 'E0009',
@@ -133,7 +133,8 @@ function stubApi(): void {
           data: {},
         })
       }
-      profileRevision = current + 1
+      // 修订号是十进制字符串：用 BigInt 递增，不能 Number() 丢精度
+      profileRevision = (BigInt(current) + 1n).toString()
       productProfileFields = (body?.fields as Record<string, unknown>) ?? {}
       return jsonResponse(200, {
         node_id: parsed.pathname.split('/')[5],
@@ -153,8 +154,8 @@ function stubApi(): void {
           parent_node_id: body?.parent_node_id ?? null,
           node_type_code: 'brand',
           display_name: (body?.display_name as string | null) ?? null,
-          revision: 1,
-          tree_revision: 8,
+          revision: '1',
+          tree_revision: '8',
         })
       }
       return jsonResponse(200, {
@@ -167,7 +168,7 @@ function stubApi(): void {
         library_id: 'library-1',
         node_id: parsed.searchParams.get('node_id') ?? 'brand-1',
         path_node_ids: [],
-        tree_revision: 7,
+        tree_revision: '7',
       })
     }
     if (parsed.pathname === '/api/v1/ai/brands') {
@@ -175,7 +176,7 @@ function stubApi(): void {
         ...brand,
         brand_id: String(body?.brand_id ?? ''),
         brand_colors: body?.brand_colors ?? [],
-        tree_revision: 8,
+        tree_revision: '8',
       })
     }
     if (parsed.pathname === '/api/v1/asset/brands') {
@@ -247,7 +248,7 @@ beforeEach(() => {
   calls = []
   projectNodes = []
   productProfileFields = null
-  profileRevision = 0
+  profileRevision = '0'
   profileConflict = false
   const proto = window.HTMLDialogElement?.prototype
   if (proto) {
@@ -498,7 +499,7 @@ describe('产品级三字段的归属项目与写入', () => {
   })
 
   it('只有一个项目：自动带出，并把三字段写成 AS-37 product 资料', async () => {
-    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: 4 })]
+    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: '4' })]
     const wrapper = await openEdit()
 
     // 自动带出，不需要用户手动选
@@ -533,7 +534,7 @@ describe('产品级三字段的归属项目与写入', () => {
   })
 
   it('价格识别不出金额：不写价格（两个都留空）+ 轻提示，但照常保存', async () => {
-    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: 4 })]
+    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: '4' })]
     const wrapper = await openEdit()
 
     await wrapper.find('#bfPrice').setValue('第二件半价')
@@ -553,8 +554,8 @@ describe('产品级三字段的归属项目与写入', () => {
 
   it('多个项目：未选归属项目时保存被拦截并给提示', async () => {
     projectNodes = [
-      project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: 4 }),
-      project({ node_id: 'nod-proj-2', display_name: '夏季大促', revision: 5 }),
+      project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: '4' }),
+      project({ node_id: 'nod-proj-2', display_name: '夏季大促', revision: '5' }),
     ]
     const wrapper = await openEdit()
 
@@ -582,14 +583,14 @@ describe('产品级三字段的归属项目与写入', () => {
 
   it('归属项目已有产品档案：回填三字段，If-Match 用**档案行** revision（不是节点 revision）', async () => {
     // 节点 revision=4、档案行 revision=8：两者独立，传节点值必 409
-    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: 4 })]
+    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: '4' })]
     productProfileFields = {
       product_views: { views: 3 },
       price_amount: '29.900000',
       currency: 'CNY',
       scenes: ['通勤', '办公室'],
     }
-    profileRevision = 8
+    profileRevision = '8'
     const wrapper = await openEdit()
     await flushPromises()
 
@@ -613,7 +614,7 @@ describe('产品级三字段的归属项目与写入', () => {
   })
 
   it('连续保存两次：第二次用回写的新 revision，不会「存一次之后就一直 409」', async () => {
-    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: 4 })]
+    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: '4' })]
     const wrapper = await openEdit()
     await flushPromises()
 
@@ -643,9 +644,9 @@ describe('产品级三字段的归属项目与写入', () => {
   })
 
   it('别人刚改过（409）：品牌保存成功，但明说产品级没存进去', async () => {
-    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: 4 })]
+    projectNodes = [project({ node_id: 'nod-proj-1', display_name: '春季上新', revision: '4' })]
     productProfileFields = { product_views: { views: 6 }, scenes: [] }
-    profileRevision = 3
+    profileRevision = '3'
     const wrapper = await openEdit()
     await flushPromises()
 

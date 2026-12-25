@@ -49,6 +49,9 @@ from sparkrise.common.external_ports import (
     get_port,
 )
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.modules.insight.application.queries.benchmark import (
+    verify_snapshot_numbers,
+)
 from sparkrise.modules.insight.infrastructure.persistence.repositories import (
     DataImportRepository,
     ImportRowErrorRepository,
@@ -424,6 +427,71 @@ async def handle_sync(session: Any, envelope: Any) -> dict[str, Any]:
     return {"sync_id": payload.sync_id, "status": "succeeded", **stats}
 
 
+#: 模型可以自报的证据状态（``invalid`` 只能由服务端复算失败 ``mark_invalid`` 写入）
+_MODEL_EVIDENCE_STATUS: frozenset[str] = frozenset({"sufficient", "insufficient", "partial"})
+
+
+def _collect_texts(value: Any) -> list[str]:
+    """递归取字符串/数值（Mapping 只取值不取键，避免字段名里的数字误报）。"""
+    if value is None or isinstance(value, bool):
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (int, float, Decimal)):
+        return [str(value)]
+    if isinstance(value, dict):
+        out: list[str] = []
+        for item in value.values():
+            out.extend(_collect_texts(item))
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        out = []
+        for item in value:
+            out.extend(_collect_texts(item))
+        return out
+    return []
+
+
+def _deterministic_benchmark_evidence(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """服务端确定性生成 evidence（丢弃模型自由数组，防绕过数字复算的第二通道）。"""
+    algorithm_version = snapshot.get("algorithm_version")
+    rows: list[dict[str, Any]] = []
+    for entry in snapshot.get("metrics") or []:
+        if not isinstance(entry, dict):
+            continue
+        rows.append(
+            {
+                "metric": entry.get("metric"),
+                "self_value": entry.get("self_value"),
+                "median": entry.get("median"),
+                "q1": entry.get("q1"),
+                "q3": entry.get("q3"),
+                "abs_diff": entry.get("abs_diff"),
+                "rel_change": entry.get("rel_change"),
+                "n_works": entry.get("n_works"),
+                "n_authors": entry.get("n_authors"),
+                "exclusions": dict(entry.get("exclusions") or {}),
+                "algorithm_version": algorithm_version,
+            }
+        )
+    sample = snapshot.get("sample") if isinstance(snapshot.get("sample"), dict) else {}
+    rows.append(
+        {
+            "metric": "sample",
+            "n_works": sample.get("n_works"),
+            "n_authors": sample.get("n_authors"),
+            "n_works_raw": sample.get("n_works_raw"),
+            "window": snapshot.get("window"),
+            "source_label": sample.get("source_label"),
+            "sample_bias": sample.get("sample_bias"),
+            "observation_age": sample.get("observation_age"),
+            "limitations": list(sample.get("limitations") or []),
+            "algorithm_version": algorithm_version,
+        }
+    )
+    return rows
+
+
 async def handle_report(session: Any, envelope: Any) -> dict[str, Any]:
     """``insight.report``：回填报告结论（CAS + 防陈旧回写）。"""
     tenant_id = envelope.scope.tenant_id
@@ -454,16 +522,64 @@ async def handle_report(session: Any, envelope: Any) -> dict[str, Any]:
             message="报告生成结果缺少 conclusion：拒绝写入空结论",
             reason=ReasonCode.VALIDATION_FAILED,
         )
+    conclusion = str(result["conclusion"])
 
+    if report.get("report_type") == "industry_benchmark":
+        # 只解释快照里的数字：模型输出（conclusion + 模型 evidence）出现白名单外数字
+        # → 判 invalid、不落任何模型文字、run 走 failed。
+        snapshot = report.get("data_snapshot")
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        texts = [conclusion, *_collect_texts(result.get("evidence"))]
+        if verify_snapshot_numbers(snapshot, texts):
+            await repo.mark_invalid(
+                session,
+                tenant_id=tenant_id,
+                report_id=payload.report_id,
+                expected_revision=int(report["revision"]),
+                expected_run_version=int(report["last_run_version"]),
+                reason_code="REPORT_NUMERIC_MISMATCH",
+            )
+            return {
+                "report_id": payload.report_id,
+                "status": "invalid",
+                "error_code": "REPORT_NUMERIC_MISMATCH",
+            }
+        # 证据状态只认快照（忽略模型自报状态）；evidence 用服务端确定性生成
+        raw_status = snapshot.get("status")
+        evidence_status = (
+            raw_status
+            if isinstance(raw_status, str) and raw_status in _MODEL_EVIDENCE_STATUS
+            else "insufficient"
+        )
+        await repo.complete(
+            session,
+            tenant_id=tenant_id,
+            report_id=payload.report_id,
+            expected_revision=int(report["revision"]),
+            expected_run_version=int(report["last_run_version"]),
+            conclusion=conclusion,
+            evidence=_deterministic_benchmark_evidence(snapshot),
+            evidence_status=evidence_status,
+        )
+        return {"report_id": payload.report_id, "status": "completed"}
+
+    # 缺省/非法一律 insufficient：绝不默认 sufficient
+    raw_evidence_status = result.get("evidence_status")
+    evidence_status = (
+        raw_evidence_status
+        if isinstance(raw_evidence_status, str)
+        and raw_evidence_status in _MODEL_EVIDENCE_STATUS
+        else "insufficient"
+    )
     await repo.complete(
         session,
         tenant_id=tenant_id,
         report_id=payload.report_id,
         expected_revision=int(report["revision"]),
         expected_run_version=int(report["last_run_version"]),
-        conclusion=str(result["conclusion"]),
+        conclusion=conclusion,
         evidence=result.get("evidence"),
-        evidence_status=str(result.get("evidence_status") or "sufficient"),
+        evidence_status=evidence_status,
     )
     return {"report_id": payload.report_id, "status": "completed"}
 

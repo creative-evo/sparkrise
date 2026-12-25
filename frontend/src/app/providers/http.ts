@@ -28,6 +28,11 @@ export const api: ApiClient = createApiClient({
   getContextEpoch: () => deps.getContextEpoch(),
   onUnauthenticated: (error) => deps.onUnauthenticated?.(error),
   onError: (error) => deps.onError?.(error),
+  // 用 getter 透传而不是包成 `(info) => deps.onReadRetry?.(info)`：
+  // 包成恒非空函数会让 readRetry 以为调用方接管了观测，从而吞掉默认的安全 warn。
+  get onReadRetry() {
+    return deps.onReadRetry
+  },
 })
 
 /**

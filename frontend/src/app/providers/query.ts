@@ -6,23 +6,20 @@
  * > queryKey 包含 realm/account_id/owner/tenant/workspace/library/
  * > business_node_id/query_mode/tree_revision/authz_revision/资源ID/过滤/版本。
  *
- * 重试策略只在**这一处**实施（`03` §19 结尾）：
- * - query 默认 `retry: 0`
- * - 仅「已登记的纯读」+ E0007/瞬时网络故障最多一次受控重取
- * - 401/403/409/422 不重试；mutation 一律 `retry: false`
+ * 重试策略只有**一个入口**：`shared/api/readRetry.ts` 的 `sendReadWithRetry`
+ * （`03` §19，本轮授权预算：纯读清单 + 最多 4 次发送 / 等待 500-1000-2000ms /
+ * 总墙钟 ≤ 6s；401/403/409/422/429、abort、STALE_RESPONSE 不重试）。
+ * - query 默认 `retry: 0`：Vue Query 不再叠加重试，否则与 readRetry 相乘会放大请求次数
+ * - mutation 一律 `retry: false`：写/收费类请求绝不自动重试
  */
 
 import { QueryClient } from '@tanstack/vue-query'
 
-import { isRetryableReadError } from '@/shared/api/errors'
-
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      // 网络抖动/瞬时连接重置：纯读最多重试 3 次（500ms 起步指数退避，总窗口约 5s）。
-      // 401/403/409/422 等仍不重试（isRetryableReadError 只放行 network 与 E0007）。
-      retry: (failureCount, error) => failureCount < 3 && isRetryableReadError(error),
-      retryDelay: (attempt) => Math.min(500 * 2 ** attempt, 3000),
+      // 重试已下沉到 api 客户端单入口（仅 GET + 纯读清单）；这里必须为 0，防止叠加
+      retry: 0,
       refetchOnWindowFocus: false,
       staleTime: 30_000,
       gcTime: 5 * 60_000,

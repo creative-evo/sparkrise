@@ -78,11 +78,41 @@ let posted: Array<Record<string, unknown>> = []
 let postStatus = 201
 /** MG-21 的响应状态：用 404 验证「不把它当 0 点账户」。 */
 let accountStatus = 200
+/** 本用例内 MG-21 GET 次数（验证 reconcile_refund 完全不请求 MG-21）。 */
+let accountGets = 0
+/** 自定义 MG-21 处理（逆序回包/挂起用）；返回 null 则走默认 ACCOUNT/accountStatus。 */
+let accountHandler:
+  | ((accountId: string, init: RequestInit) => Promise<Response> | null)
+  | null = null
+/** 订单列表（逆序回包/多订单用例可放多张订单）。 */
+let orderItems: Array<Record<string, unknown>> = []
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
+
+function forbiddenResponse(): Response {
+  return jsonResponse(
+    {
+      error: 'E0003',
+      message: '无权读取点数账户',
+      trace_id: 'tr-acct-403',
+      data: {},
+    },
+    403,
+  )
+}
 
 function stubApi() {
   posted = []
   postStatus = 201
   accountStatus = 200
+  accountGets = 0
+  accountHandler = null
+  orderItems = [ORDER]
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init: RequestInit) => {
@@ -128,6 +158,12 @@ function stubApi() {
         )
       }
       if (url.includes('/points-accounts/')) {
+        accountGets += 1
+        const accountId = /\/points-accounts\/([^?]+)/.exec(url)?.[1] ?? ''
+        const custom = accountHandler?.(accountId, init)
+        if (custom) {
+          return custom
+        }
         if (accountStatus !== 200) {
           return new Response(
             JSON.stringify({
@@ -151,10 +187,7 @@ function stubApi() {
         })
       }
       if (url.includes('/recharge-orders')) {
-        return new Response(JSON.stringify({ items: [ORDER], next_cursor: null }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
+        return jsonResponse({ items: orderItems, next_cursor: null })
       }
       return new Response(JSON.stringify({ items: [ENTRY], next_cursor: null }), {
         status: 200,
@@ -314,6 +347,8 @@ describe('AD-004 点数与资金', () => {
     // 金额保持字符串，不做浮点换算
     expect(body.parameters.amount).toBe('0.30')
     expect(body.parameters.expected_revision).toBe('7')
+    // confirm_receipt 必须带 MG-21 账户版本（契约要求；不是猜测值）
+    expect(body.parameters.expected_account_revision).toBe('11')
     wrapper.unmount()
   })
 
@@ -510,6 +545,258 @@ describe('AD-004 点数与资金', () => {
 
     expect(posted).toHaveLength(0)
     expect(wrapper.text()).toContain('只接受可打印 ASCII')
+    wrapper.unmount()
+  })
+})
+
+/**
+ * R5-2（C8）：三类订单申请按动作分支 + 慢响应不覆盖新目标。
+ *
+ * 变异验证（改回后对应用例必红）：让 reconcile_refund 也 `await fetchAccountRevision`
+ * → 第 1 个用例 accountGets !== 0 且永不返回的 MG-21 会卡住对话框/提交；
+ * 去掉请求序号/AbortController → 逆序回包与关闭后迟到回包会覆盖 B 的表单或写脏 pageError。
+ */
+const ORDER_B = {
+  ...ORDER,
+  order_id: 'ord_2',
+  points_account_id: 'pa_2',
+  revision: '8',
+}
+const ACCOUNT_B = { ...ACCOUNT, points_account_id: 'pa_2', revision: '26' }
+
+type PageWrapper = Awaited<ReturnType<typeof mountPage>>
+
+async function goOrders(wrapper: PageWrapper, waitForText: string) {
+  await wrapper.findAll('button').find((b) => b.text() === '充值订单')?.trigger('click')
+  await flushPromises()
+  await vi.waitFor(() => {
+    expect(wrapper.text()).toContain(waitForText)
+  })
+}
+
+function rowButton(wrapper: PageWrapper, orderId: string, label: string) {
+  const row = wrapper.findAll('tr').find((tr) => tr.text().includes(orderId))
+  expect(row, `应有订单行 ${orderId}`).toBeTruthy()
+  const button = row!.findAll('button').find((b) => b.text() === label)
+  expect(button, `订单 ${orderId} 应有按钮 ${label}`).toBeTruthy()
+  return button!
+}
+
+function submitButton(wrapper: PageWrapper) {
+  return wrapper.findAll('button').find((b) => b.text() === '提交申请')
+}
+
+describe('R5-2 订单申请按动作分支 + 竞态防护', () => {
+  it('退款对账不请求 MG-21：账户摘要永不返回也能打开并提交，payload 无 expected_account_revision', async () => {
+    accountHandler = () => new Promise<Response>(() => undefined)
+    const wrapper = await mountPage()
+    await goOrders(wrapper, 'ord_1')
+
+    await rowButton(wrapper, 'ord_1', '申请退款对账').trigger('click')
+    await flushPromises()
+
+    // 不等账户版本、也不发 MG-21：对话框打开且提交不被 blocked
+    expect(accountGets).toBe(0)
+    expect(wrapper.find('#apply-outcome').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('未能读取该订单所属点数账户的 revision')
+    expect(submitButton(wrapper)?.attributes('disabled')).toBeUndefined()
+
+    await wrapper.find('#apply-outcome').setValue('unknown')
+    await wrapper.find('#apply-source_entry_id').setValue('ce_1')
+    await wrapper.find('#apply-reason_code').setValue('BANK_NO_RECORD')
+    await submitButton(wrapper)?.trigger('click')
+    await flushPromises()
+
+    expect(accountGets).toBe(0)
+    expect(posted).toHaveLength(1)
+    const body = posted[0] as {
+      action_key: string
+      target: Record<string, unknown>
+      parameters: Record<string, unknown>
+    }
+    expect(body.action_key).toBe('payment.reconcile_refund')
+    expect(body.target).toMatchObject({ resource_type: 'recharge_order', resource_id: 'ord_1' })
+    // 只用订单行 revision，绝不带账户版本键
+    expect(body.parameters).toEqual({
+      expected_revision: '7',
+      source_entry_id: 'ce_1',
+      outcome: 'unknown',
+      reason_code: 'BANK_NO_RECORD',
+    })
+    expect('expected_account_revision' in body.parameters).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('退款授权 MG-21 成功：预填并随 payload 提交 expected_account_revision', async () => {
+    const wrapper = await mountPage()
+    await goOrders(wrapper, 'ord_1')
+
+    await rowButton(wrapper, 'ord_1', '申请退款授权').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const accountRevision = wrapper.find('#apply-expected_account_revision')
+    expect((accountRevision.element as HTMLInputElement).value).toBe('11')
+    expect((wrapper.find('#apply-expected_revision').element as HTMLInputElement).value).toBe('7')
+
+    await wrapper.find('#apply-source_entry_id').setValue('ce_1')
+    await wrapper.find('#apply-reason_code').setValue('CUSTOMER_REFUND')
+    await submitButton(wrapper)?.trigger('click')
+    await flushPromises()
+
+    expect(posted).toHaveLength(1)
+    const body = posted[0] as { action_key: string; parameters: Record<string, unknown> }
+    expect(body.action_key).toBe('payment.authorize_refund')
+    expect(body.parameters.expected_revision).toBe('7')
+    expect(body.parameters.expected_account_revision).toBe('11')
+    wrapper.unmount()
+  })
+
+  it('退款授权 MG-21 返回 403：blocked 提示、提交禁用且不提交猜测值', async () => {
+    accountHandler = () => Promise.resolve(forbiddenResponse())
+    const wrapper = await mountPage()
+    await goOrders(wrapper, 'ord_1')
+
+    await rowButton(wrapper, 'ord_1', '申请退款授权').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('未能读取该订单所属点数账户的 revision')
+    })
+
+    expect(accountGets).toBe(1)
+    const accountRevision = wrapper.find('#apply-expected_account_revision')
+    // 取不到就留空，绝不填猜测值
+    expect((accountRevision.element as HTMLInputElement).value).toBe('')
+    expect(accountRevision.attributes('readonly')).toBeDefined()
+
+    const submit = submitButton(wrapper)
+    expect(submit?.attributes('disabled')).toBeDefined()
+    await submit?.trigger('click')
+    await flushPromises()
+    expect(posted).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('逆序回包：先点 A（挂起）再点 B，A 的慢响应/失败不覆盖 B 的表单与 pageError', async () => {
+    orderItems = [ORDER, ORDER_B]
+    let resolveA: (() => void) | null = null
+    accountHandler = (accountId) => {
+      if (accountId === 'pa_1') {
+        return new Promise<Response>((resolve) => {
+          resolveA = () => resolve(forbiddenResponse())
+        })
+      }
+      if (accountId === 'pa_2') {
+        return Promise.resolve(jsonResponse(ACCOUNT_B))
+      }
+      return null
+    }
+    const wrapper = await mountPage()
+    await goOrders(wrapper, 'ord_1')
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('ord_2')
+    })
+
+    // 先点订单 A：MG-21（pa_1）挂起
+    await rowButton(wrapper, 'ord_1', '申请退款授权').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('#apply-expected_revision').element as HTMLInputElement).value).toBe('7')
+
+    // 再点订单 B：MG-21（pa_2）先返回 26
+    await rowButton(wrapper, 'ord_2', '申请退款授权').trigger('click')
+    await flushPromises()
+    await flushPromises()
+    expect((wrapper.find('#apply-expected_revision').element as HTMLInputElement).value).toBe('8')
+    expect(
+      (wrapper.find('#apply-expected_account_revision').element as HTMLInputElement).value,
+    ).toBe('26')
+
+    // A 的慢响应随后返回 403：按请求序号丢弃，不覆盖 B、不写 pageError
+    expect(resolveA).toBeTruthy()
+    resolveA!()
+    await flushPromises()
+    await flushPromises()
+
+    expect((wrapper.find('#apply-expected_revision').element as HTMLInputElement).value).toBe('8')
+    expect(
+      (wrapper.find('#apply-expected_account_revision').element as HTMLInputElement).value,
+    ).toBe('26')
+    expect(wrapper.text()).not.toContain('无权读取点数账户')
+    expect(wrapper.text()).not.toContain('未能读取该订单所属点数账户的 revision')
+    expect(wrapper.text()).not.toContain('点数账户不存在')
+    expect(wrapper.find('.sr-banner--danger').exists()).toBe(false)
+
+    // 提交目标仍是 B
+    await wrapper.find('#apply-source_entry_id').setValue('ce_1')
+    await wrapper.find('#apply-reason_code').setValue('CUSTOMER_REFUND')
+    await submitButton(wrapper)?.trigger('click')
+    await flushPromises()
+    expect(posted).toHaveLength(1)
+    const body = posted[0] as {
+      target: Record<string, unknown>
+      parameters: Record<string, unknown>
+    }
+    expect(body.target).toMatchObject({ resource_id: 'ord_2', tenant_id: 't_1' })
+    expect(body.parameters.expected_revision).toBe('8')
+    expect(body.parameters.expected_account_revision).toBe('26')
+    wrapper.unmount()
+  })
+
+  it('关闭/切换动作后旧 MG-21 回包不重开、不改新动作状态（旧请求被中止）', async () => {
+    let resolveFirst: (() => void) | null = null
+    let resolveSecond: (() => void) | null = null
+    let lastSignal: AbortSignal | undefined
+    accountHandler = (_accountId, init) => {
+      lastSignal = init.signal ?? undefined
+      return new Promise<Response>((resolve) => {
+        const resolver = () => resolve(jsonResponse({ ...ACCOUNT, revision: '99' }))
+        if (resolveFirst === null) {
+          resolveFirst = resolver
+        } else {
+          resolveSecond = resolver
+        }
+      })
+    }
+    const wrapper = await mountPage()
+    await goOrders(wrapper, 'ord_1')
+
+    // 1) 打开确认收款（MG-21 挂起）后关闭
+    await rowButton(wrapper, 'ord_1', '申请确认收款').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('#apply-merchant_ref').exists()).toBe(true)
+    expect(lastSignal?.aborted).toBe(false)
+
+    await wrapper.find('.sr-dialog__close').trigger('click')
+    await flushPromises()
+    expect(lastSignal?.aborted).toBe(true)
+    expect(wrapper.find('#apply-expected_revision').exists()).toBe(false)
+
+    // 旧请求迟到返回：不得重新打开对话框或写脏状态
+    resolveFirst!()
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('#apply-expected_revision').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('未能读取该订单所属点数账户的 revision')
+    expect(wrapper.find('.sr-banner--danger').exists()).toBe(false)
+
+    // 2) 再打开确认收款，然后切到同订单「退款对账」→ 旧请求作废、新动作不受影响
+    await rowButton(wrapper, 'ord_1', '申请确认收款').trigger('click')
+    await flushPromises()
+    await rowButton(wrapper, 'ord_1', '申请退款对账').trigger('click')
+    await flushPromises()
+
+    expect(lastSignal?.aborted).toBe(true)
+    expect(wrapper.find('#apply-outcome').exists()).toBe(true)
+    expect(wrapper.find('#apply-expected_account_revision').exists()).toBe(false)
+
+    // 第二个（确认收款的）MG-21 迟到返回 99：不能把账户版本塞进对账表单或改页面状态
+    resolveSecond!()
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('#apply-outcome').exists()).toBe(true)
+    expect(wrapper.find('#apply-expected_account_revision').exists()).toBe(false)
+    expect((wrapper.find('#apply-expected_revision').element as HTMLInputElement).value).toBe('7')
+    expect(wrapper.find('.sr-banner--danger').exists()).toBe(false)
     wrapper.unmount()
   })
 })

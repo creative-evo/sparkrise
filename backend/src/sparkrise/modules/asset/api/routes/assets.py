@@ -52,12 +52,18 @@ from pydantic import BaseModel, ConfigDict, Field
 from sparkrise.common.auth.capabilities import Capability
 from sparkrise.common.contracts.errors import (
     ConflictError,
+    DependencyUnavailableError,
+    ForbiddenError,
+    IdempotencyKeyReusedError,
     NotFoundError,
     ReasonCode,
     RevisionMismatchError,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
+from sparkrise.common.db_cas import lock_row
+from sparkrise.common.outbox import IdempotencyRepository
 from sparkrise.modules.asset.api.routes.shared import (
     Page,
     current_scope,
@@ -65,6 +71,7 @@ from sparkrise.modules.asset.api.routes.shared import (
     idempotency_key,
     if_match_revision,
     resolve_library,
+    workspace_of,
 )
 from sparkrise.modules.asset.domain.entities import AssetStatus
 from sparkrise.modules.asset.infrastructure.persistence.artifact_repository import (
@@ -140,7 +147,7 @@ class AssetView(BaseModel):
     degraded: bool
     error_code: str | None
     current_version_id: str | None
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     updated_at: datetime
 
@@ -159,8 +166,8 @@ class AssetVersionView(BaseModel):
     mime: str
     operator: str
     note: str | None
-    source_revision: int
-    revision: int
+    source_revision: RevisionInt
+    revision: RevisionInt
     created_at: datetime
 
 
@@ -249,7 +256,7 @@ class AssetDeletionRequest(BaseModel):
 
     mode: str = Field(default="soft", pattern="^(soft|purge|restore)$")
     confirm: bool = False
-    expected_revision: int | None = Field(default=None, ge=1)
+    expected_revision: RevisionInt | None = Field(default=None, ge=1)
     command_id: str | None = Field(default=None, max_length=150)
     #: **仅** ``mode='restore'`` 有意义：恢复后归属的 ``project`` 节点。
     #: 其余 mode 忽略。软删不冻结原归属，恢复回库根会让「项目素材数」对不上，
@@ -388,20 +395,31 @@ async def create_asset(
         file_key = str(manifest["object_key"])
         sha256 = bytes.fromhex(str(manifest["sha256_hex"]))
 
-        existing = await repo.find_by_file_key(
-            db, tenant_id=scope.tenant_id, library_id=library_id, file_key=file_key
-        )
-        if existing is not None:
-            # BUG-04 历史兼容：已存在的主档若 current_version_id 为空（旧版本创建时
-            # 没建首版），在这里补齐首版指针，回该文件的最新版本；已有版本则不动。
-            if existing.current_version_id is None:
-                existing = await _ensure_first_version(
-                    db, scope.tenant_id, existing, file_key, sha256
-                ) or existing
-            await db.commit()
-            response.status_code = 200  # 幂等命中：原档，不是新建
-            return _asset_view(existing)
+        # BUG-06：目标范围必须与当前成员会话一致。会话里选了某个库/工作区时，
+        # 意图所属库/工作区必须与它相同——否则同租户换库/换工作区重放就能
+        # 把对象写进另一个库（跨库越权绑定）。
+        if scope.library_id and str(scope.library_id) != library_id:
+            from sparkrise.common.observability.signals import scope_reject
 
+            scope_reject("cross_library")
+            await db.commit()
+            raise ForbiddenError(
+                message="上传意图不属于当前会话选中的素材库",
+                reason=ReasonCode.AUTH_SCOPE_MISSING,
+            )
+        if scope.workspace_id and str(manifest["workspace_id"]) != str(scope.workspace_id):
+            from sparkrise.common.observability.signals import scope_reject
+
+            scope_reject("cross_workspace")
+            await db.commit()
+            raise ForbiddenError(
+                message="上传意图不属于当前会话选中的工作区",
+                reason=ReasonCode.AUTH_SCOPE_MISSING,
+            )
+
+        # BUG-06：目标节点/分类校验必须在幂等返回**之前**——否则同一对象重放
+        # 可以带着一个不存在的/别的节点的 business_node_id 走「幂等命中」分支
+        # 绕过目标范围检查（同租户不同节点越权绑定）。
         node = await nodes.get(
             db,
             tenant_id=scope.tenant_id,
@@ -420,6 +438,28 @@ async def create_asset(
         ) is None:
             await db.commit()
             raise NotFoundError(message="分类不存在于该素材库")
+
+        existing = await repo.find_by_file_key(
+            db, tenant_id=scope.tenant_id, library_id=library_id, file_key=file_key
+        )
+        if existing is not None:
+            # 幂等命中还须核对：重放请求的节点必须与原档一致（66 BUG-06
+            # 「已有绑定也须鉴权」——不能拿同一 file_key 挂到别的节点上）。
+            if body.business_node_id != existing.business_node_id:
+                await db.commit()
+                raise ConflictError(
+                    message="该对象已绑定到其他业务节点，不能用不同节点重放",
+                    reason=ReasonCode.UNIQUE_CONFLICT,
+                )
+            # BUG-04 历史兼容：已存在的主档若 current_version_id 为空（旧版本创建时
+            # 没建首版），在这里补齐首版指针，回该文件的最新版本；已有版本则不动。
+            if existing.current_version_id is None:
+                existing = await _ensure_first_version(
+                    db, scope.tenant_id, existing, file_key, sha256
+                ) or existing
+            await db.commit()
+            response.status_code = 200  # 幂等命中：原档，不是新建
+            return _asset_view(existing)
 
         same = await repo.find_same_content(
             db,
@@ -476,7 +516,8 @@ async def create_asset(
         }
         metadata = {k: v for k, v in metadata.items() if v not in (None, [], "")}
         # 元数据写入会让 revision +1；继续沿用 created.revision 去 CAS
-        # set_current_version 必然失配 → 409。取仓储返回的新修订号续做。
+        # set_current_version 必然失配 → 409（BUG-04 回归：带 tags/channels 的
+        # AS-40 全部失败）。取仓储返回的新修订号续做。
         revision = created.revision
         if metadata:
             revision = await repo.update_metadata(
@@ -487,40 +528,25 @@ async def create_asset(
                 fields=metadata,
             )
 
-        # BUG-04（66 §27.3）：首次登记同事务建立 v1 并回填当前版本指针，
-        # 否则主档 current_version_id 为空，后续 AS-16 解析会 422。
+        # BUG-04（66 §27.3）：首次登记**同事务**建立 v1 并回填当前版本指针，
+        # 否则主档 version=1 但 current_version_id 为空，AS-16 解析会 422。
+        # AS-12 之后只追加后续版本（v2+），不再负责首版。
         versions = AssetVersionRepository()
-        try:
-            first = await versions.create(
-                db,
-                tenant_id=scope.tenant_id,
-                workspace_id=str(manifest["workspace_id"]),
-                library_id=library_id,
-                asset_id=created.asset_id,
-                file_key=file_key,
-                sha256=sha256,
-                operator=scope.account_id,
-                object_id=str(manifest["object_id"]),
-                mime=str(manifest["mime"] or "application/octet-stream"),
-                business_node_id=body.business_node_id,
-                size_bytes=int(manifest["size_bytes"] or 0),
-                note="首版（AS-40 同事务登记）",
-            )
-        except TypeError:  # 旧仓储签名（无 note 参数）兼容
-            first = await versions.create(
-                db,
-                tenant_id=scope.tenant_id,
-                workspace_id=str(manifest["workspace_id"]),
-                library_id=library_id,
-                asset_id=created.asset_id,
-                file_key=file_key,
-                sha256=sha256,
-                operator=scope.account_id,
-                object_id=str(manifest["object_id"]),
-                mime=str(manifest["mime"] or "application/octet-stream"),
-                business_node_id=body.business_node_id,
-                size_bytes=int(manifest["size_bytes"] or 0),
-            )
+        first = await versions.create(
+            db,
+            tenant_id=scope.tenant_id,
+            workspace_id=str(manifest["workspace_id"]),
+            library_id=library_id,
+            asset_id=created.asset_id,
+            file_key=file_key,
+            sha256=sha256,
+            operator=scope.account_id,
+            object_id=str(manifest["object_id"]),
+            mime=str(manifest["mime"] or "application/octet-stream"),
+            business_node_id=body.business_node_id,
+            size_bytes=int(manifest["size_bytes"] or 0),
+            note="首版（AS-40 同事务登记）",
+        )
         await repo.set_current_version(
             db,
             tenant_id=scope.tenant_id,
@@ -745,6 +771,19 @@ async def create_asset_version(
                 message=f"上传意图尚未完成（当前 {manifest['status']}）",
                 reason=ReasonCode.VALIDATION_FAILED,
             )
+        # BUG-06：意图必须属于该素材所在的库与工作区（同租户不同库/工作区
+        # 重放拦截），否则跨库把对象挂到别的素材上。
+        if str(manifest["library_id"]) != str(asset.library_id) or str(
+            manifest["workspace_id"]
+        ) != str(asset.workspace_id):
+            from sparkrise.common.observability.signals import scope_reject
+
+            scope_reject("cross_library")
+            await db.commit()
+            raise ForbiddenError(
+                message="上传意图不属于该素材所在的素材库/工作区",
+                reason=ReasonCode.AUTH_SCOPE_MISSING,
+            )
 
         existing = await versions.list_for_asset(
             db, tenant_id=scope.tenant_id, asset_id=asset_id
@@ -849,6 +888,29 @@ async def request_asset_deletion(
         asset = await repo.get(db, tenant_id=scope.tenant_id, asset_id=asset_id)
         # 只判「不存在」。已软删的行**必须**能走到下面三种分支：
         # 否则回收站的 purge/restore 全部 404（`UE-asset-04` 的根因）
+        if asset is None:
+            raise NotFoundError(message="素材不存在")
+        scope_lib = getattr(scope, "library_id", None)
+        if scope_lib and asset.library_id != scope_lib:
+            raise NotFoundError(message="素材不存在")
+
+        # 统一锁顺序第一环：asset_library -> asset_asset -> asset_object_manifest
+        # -> asset_asset_reference。清空、恢复、引用登记都先拿同一把库根锁，
+        # 否则「清空读候选/查引用」与「并发恢复/登记引用」之间存在写窗口。
+        library_row = await lock_row(
+            db,
+            table="asset_library",
+            scope={"tenant_id": scope.tenant_id, "library_id": asset.library_id},
+        )
+        if library_row is None:
+            raise NotFoundError(message="素材库不存在或不在当前范围")
+        scope_ws = getattr(scope, "workspace_id", None)
+        if scope_ws and str(library_row.get("workspace_id") or "") != str(scope_ws):
+            raise NotFoundError(message="素材库不存在或不在当前范围")
+
+        # 持锁后重读主档：读与校验都必须在锁内，否则别人在「读→写」之间
+        # 恢复或修改，下面的 stale 判断会基于旧值通过。
+        asset = await repo.get(db, tenant_id=scope.tenant_id, asset_id=asset_id)
         if asset is None:
             raise NotFoundError(message="素材不存在")
 
@@ -972,10 +1034,43 @@ async def request_asset_deletion(
             )
 
         if body.mode == "purge":
-            # 已软删 → 直接标清理；未软删 → 上面刚软删完也标清理
+            # 已软删 → 直接标清理；未软删 → 刚 soft_delete 把 status 置 deleted
+            # 且 revision+1，所以主档条件更新要带新的 revision。
+            cleanup_revision = expected + 1 if not already_deleted else expected
             cleanup_count = await repo.mark_objects_for_cleanup(
-                db, tenant_id=scope.tenant_id, asset_id=asset_id
+                db,
+                tenant_id=scope.tenant_id,
+                asset_id=asset_id,
+                expected_revision=cleanup_revision,
             )
+            if cleanup_count:
+                # 66 §17.3 产物回收：标记 deleting 后投递 GC 任务（同事务，回滚则无事件）
+                from sparkrise.common.observability.logging import get_logger as _get_logger
+                from sparkrise.common.outbox import OutboxRepository
+                from sparkrise.common.workflow import task_envelope
+
+                await OutboxRepository("asset").append(
+                    db,
+                    aggregate_type="asset_object_manifest",
+                    aggregate_id=asset_id,
+                    aggregate_revision=cleanup_revision,
+                    event_type="asset.cleanup.requested",
+                    payload=task_envelope(
+                        owner="asset",
+                        role="parse",
+                        lane="media",
+                        tenant_id=scope.tenant_id,
+                        run_id=f"cleanup:{asset_id}:{cleanup_revision}",
+                        workspace_id=workspace_of(scope),
+                        library_id=asset.library_id,
+                        payload={"tenant_id": scope.tenant_id, "asset_id": asset_id},
+                    ),
+                    destination="sr.asset.cleanup.media",
+                    tenant_id=scope.tenant_id,
+                    workspace_id=workspace_of(scope),
+                    library_id=asset.library_id,
+                    business_node_id=asset.business_node_id or asset.library_id,
+                )
         await db.commit()
 
     if body.mode == "purge":
@@ -1121,26 +1216,86 @@ async def clear_recycle_bin(
     **一条都不会被标成 deleting**——不做「清到两万条就返回成功」，
     那会让用户以为清空了其实还剩一半（同 ``clamp_limit`` 不悄悄改写
     调用方意图的原则）。
+
+    ## 幂等回执与锁（`AS-14` / R1）
+
+    先经 ``db_cas.lock_row`` 锁 ``asset_library`` 库根，再在
+    ``asset_idempotency_record`` 占位（``operation='asset.recycle.clear'``）：
+    同键同摘要重放原 ``RecycleClearedView``（不再扫描后来新增的回收站成员），
+    异摘要 409 ``E0010``；回执与业务标记同 UoW 提交，抛错整批回滚（含占位）。
+    每条素材在锁内重读主档复核状态/revision，标记前再查活跃引用。
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
-    idempotency_key(request, body.command_id)
+    key = idempotency_key(request, body.command_id)
     lib = resolve_library(library_id, scope)
-
-    # 确认闸在最前面（还没开事务）：拒绝时连一行都不读不写
-    if not body.confirm:
-        raise ValidationError(
-            message="清空回收站需要显式确认（confirm=true）",
-            reason=ReasonCode.VALIDATION_FAILED,
-        )
 
     repo = AssetRepository()
     references = AssetReferenceRepository()
+    idem = IdempotencyRepository("asset")
     processed = 0
     cleanup_objects = 0
     skipped: list[RecycleSkippedItem] = []
 
     async with session_scope(engine_of(request)) as db:
+        # 统一锁顺序第一环：锁库根，再占幂等位、读候选、查引用、标清理。
+        # 同库并发同键第二个请求会等这把锁，拿到锁后看到第一条已 succeeded
+        # 的幂等回执，按 replay 原样返回。
+        library_row = await lock_row(
+            db,
+            table="asset_library",
+            scope={"tenant_id": scope.tenant_id, "library_id": lib},
+        )
+        if library_row is None:
+            raise NotFoundError(message="素材库不存在或不在当前范围")
+        scope_ws = getattr(scope, "workspace_id", None)
+        if scope_ws and str(library_row.get("workspace_id") or "") != str(scope_ws):
+            raise NotFoundError(message="素材库不存在或不在当前范围")
+
+        # AS-14 幂等回执：request_payload 绑定操作者/库/确认/命令。幂等作用域
+        # 用当前授权范围（tenant/workspace）而不带 library_id：若把库放进
+        # scope_key，同一个 key 换库会被当成另一条新请求而不是异摘要 409 E0010；
+        # 库仍写进请求摘要与 columns，换库必 mismatch。
+        claim = await idem.begin(
+            db,
+            caller_service="asset",
+            operation="asset.recycle.clear",
+            idempotency_key=key,
+            request_payload={
+                "actor_id": scope.account_id,
+                "library_id": lib,
+                "confirm": bool(body.confirm),
+                "command_id": body.command_id,
+            },
+            tenant_id=scope.tenant_id,
+            workspace_id=scope_ws or library_row.get("workspace_id"),
+            library_id=None,
+        )
+        if claim["state"] == "mismatch":
+            raise IdempotencyKeyReusedError(
+                message="同一 Idempotency-Key 的请求参数不同（异 hash）"
+            )
+        if claim["state"] == "in_flight":
+            raise ConflictError(message="同一请求正在处理中，请稍后重试")
+        if claim["state"] == "replay":
+            cached = claim.get("response") or {}
+            await db.commit()
+            if not cached:
+                raise DependencyUnavailableError(
+                    message="幂等回执缺失，请重新发起清空或查询回收站状态"
+                )
+            # 原样返回保存的回执（含原 processed/skipped/cleanup_objects/note），
+            # 不再扫描首次提交后新进入回收站的素材。
+            return RecycleClearedView.model_validate(cached)
+
+        # 确认闸放在幂等判定之后：同键异 confirm 属于异摘要，先命中 409 E0010；
+        # 新键 confirm=false 才报参数错误，且未写业务行（占位随异常回滚）。
+        if not body.confirm:
+            raise ValidationError(
+                message="清空回收站需要显式确认（confirm=true）",
+                reason=ReasonCode.VALIDATION_FAILED,
+            )
+
         cursor: str | None = None
         for _ in range(_CLEAR_MAX_PAGES):
             items, next_cursor = await repo.list_by_library_filtered_page(
@@ -1153,6 +1308,22 @@ async def clear_recycle_bin(
                 exclude_cleaning=True,
             )
             for asset in items:
+                # 持库根锁后逐条重读主档：候选页里的 revision/status 可能已
+                # 过期（例如另一条已提交的恢复把 deleted_at 清空）。不符就
+                # 抛冲突整批回滚，绝不把已恢复素材的对象标成 deleting。
+                fresh = await repo.get(
+                    db, tenant_id=scope.tenant_id, asset_id=asset.asset_id
+                )
+                if (
+                    fresh is None
+                    or fresh.deleted_at is None
+                    or fresh.status.value != AssetStatus.DELETED.value
+                    or fresh.revision != asset.revision
+                ):
+                    raise ConflictError(
+                        message="回收站素材状态已变化，本次清空已取消，请刷新后重试",
+                        reason=ReasonCode.REVISION_CONFLICT,
+                    )
                 if await references.has_active_references(
                     db,
                     tenant_id=scope.tenant_id,
@@ -1166,9 +1337,39 @@ async def clear_recycle_bin(
                         )
                     )
                     continue
-                cleanup_objects += await repo.mark_objects_for_cleanup(
-                    db, tenant_id=scope.tenant_id, asset_id=asset.asset_id
+                marked = await repo.mark_objects_for_cleanup(
+                    db,
+                    tenant_id=scope.tenant_id,
+                    asset_id=asset.asset_id,
+                    expected_revision=fresh.revision,
                 )
+                cleanup_objects += marked
+                if marked:
+                    from sparkrise.common.outbox import OutboxRepository
+                    from sparkrise.common.workflow import task_envelope
+
+                    await OutboxRepository("asset").append(
+                        db,
+                        aggregate_type="asset_object_manifest",
+                        aggregate_id=asset.asset_id,
+                        aggregate_revision=fresh.revision,
+                        event_type="asset.cleanup.requested",
+                        payload=task_envelope(
+                            owner="asset",
+                            role="parse",
+                            lane="media",
+                            tenant_id=scope.tenant_id,
+                            run_id=f"cleanup:{asset.asset_id}:{fresh.revision}",
+                            workspace_id=workspace_of(scope),
+                            library_id=asset.library_id,
+                            payload={"tenant_id": scope.tenant_id, "asset_id": asset.asset_id},
+                        ),
+                        destination="sr.asset.cleanup.media",
+                        tenant_id=scope.tenant_id,
+                        workspace_id=workspace_of(scope),
+                        library_id=asset.library_id,
+                        business_node_id=asset.business_node_id or asset.library_id,
+                    )
                 processed += 1
             if next_cursor is None:
                 break
@@ -1182,21 +1383,31 @@ async def clear_recycle_bin(
                 ),
                 reason=ReasonCode.VALIDATION_FAILED,
             )
-        await db.commit()
 
-    detail = (
-        f"已清空 {processed} 条回收站素材，"
-        f"{cleanup_objects} 个对象进入待清理（status=deleting）"
-    )
-    if skipped:
-        detail += f"；{len(skipped)} 条因仍被活跃引用被跳过（留在回收站）"
-    return RecycleClearedView(
-        status="cleared",
-        processed=processed,
-        skipped=skipped,
-        cleanup_objects=cleanup_objects,
-        note=f"{detail}；对象清理由运维 GC 按保留期执行",
-    )
+        detail = (
+            f"已清空 {processed} 条回收站素材，"
+            f"{cleanup_objects} 个对象进入待清理（status=deleting）"
+        )
+        if skipped:
+            detail += f"；{len(skipped)} 条因仍被活跃引用被跳过（留在回收站）"
+        view = RecycleClearedView(
+            status="cleared",
+            processed=processed,
+            skipped=skipped,
+            cleanup_objects=cleanup_objects,
+            note=f"{detail}；对象清理由运维 GC 按保留期执行",
+        )
+        # 回执与业务标记同一 UoW 提交：提交前抛错（冲突/超限）整批回滚，
+        # 幂等占位也一并回滚，同键可重试。
+        await idem.commit_result(
+            db,
+            record_id=claim["record_id"],
+            owner_token=claim["owner_token"],
+            http_status=200,
+            response=view.model_dump(),
+        )
+        await db.commit()
+    return view
 
 
 # ---------------------------------------------------------------------------

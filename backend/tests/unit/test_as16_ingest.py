@@ -107,8 +107,15 @@ def db() -> Any:
 
 @pytest.fixture()
 def patched(monkeypatch: pytest.MonkeyPatch, db: SqliteDB) -> SqliteDB:
-    """让路由里的 ``session_scope(engine)`` 走 sqlite 替身（同一连接 = 同一事务）。"""
+    """让路由里的 ``session_scope(engine)`` 走 sqlite 替身（同一连接 = 同一事务）。
+
+    BUG-10 定价 gate：测试注入一个服务端价格（1 点）；缺价 503 的用例
+    另行覆盖（不注入价格）。
+    """
     monkeypatch.setattr(ai_paths, "session_scope", lambda _e: db.session_factory()())
+    monkeypatch.setattr(
+        ai_paths, "INGEST_ACTION_POINTS", {"asset.ingest": 1}
+    )
     return db
 
 
@@ -494,6 +501,20 @@ class TestValidation:
                 _request(),
                 SimpleNamespace(status_code=202),
             )
+
+    async def test_missing_price_is_503_e0011_zero_side_effects(
+        self, monkeypatch: pytest.MonkeyPatch, patched: SqliteDB
+    ) -> None:
+        """BUG-10：服务端定价为空（未开通）→ 503 E0011，**不建 run / 不出站**。"""
+        from sparkrise.common.contracts.errors import PolicyNotConfiguredError
+
+        monkeypatch.setattr(ai_paths, "INGEST_ACTION_POINTS", {})
+        _seed(patched)
+        with pytest.raises(PolicyNotConfiguredError):
+            await _accept(_body())
+        assert patched.count("asset_workflow_run") == 0
+        assert patched.count("asset_parse_task") == 0
+        assert patched.count("asset_outbox_event") == 0
 
 
 # ---------------------------------------------------------------------------

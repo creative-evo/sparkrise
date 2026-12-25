@@ -30,6 +30,7 @@ import type {
   BusinessNodeView,
   ContentItemView,
   Page,
+  Revision,
   RunSnapshot,
 } from '@/shared/api/types'
 import { getContentItem, listContentItems, listPlans } from '@/features/plan-calendar/api'
@@ -184,6 +185,44 @@ export function getPublishRun(runId: string, signal?: AbortSignal): Promise<RunS
   return api.get<RunSnapshot>(`${DISTRIBUTION_BASE}/runs/${runId}`, { signal })
 }
 
+/**
+ * 批量取 run 快照，**限制并发**（默认 4；不 `Promise.all` 逐行无上限）。
+ *
+ * - 只对未终结任务调用（终态任务不再查询，避免 10 倍历史量时请求放大）；
+ * - 单个 run 取不到不影响别的行（返回 null，由该行回退到任务自身字段）；
+ * - 换范围/切页时 `signal` 中止，不再写回旧响应。
+ */
+export async function getPublishRuns(
+  runIds: string[],
+  signal?: AbortSignal,
+  concurrency = 4,
+): Promise<Record<string, RunSnapshot | null>> {
+  const unique = Array.from(new Set(runIds.filter((id) => Boolean(id))))
+  const out: Record<string, RunSnapshot | null> = {}
+  if (unique.length === 0) {
+    return out
+  }
+  const limit = Math.max(1, Math.min(concurrency, unique.length))
+  let cursor = 0
+  async function worker(): Promise<void> {
+    while (cursor < unique.length) {
+      const index = cursor
+      cursor += 1
+      const runId = unique[index]
+      if (signal?.aborted) {
+        return
+      }
+      try {
+        out[runId] = await getPublishRun(runId, signal)
+      } catch {
+        out[runId] = null
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: limit }, () => worker()))
+  return out
+}
+
 // ---- AS-28 导出申请 ------------------------------------------------------
 
 export interface AssetExportRequest {
@@ -192,7 +231,7 @@ export interface AssetExportRequest {
   source_service: string
   artifact_id?: string | null
   content_id?: string | null
-  source_revision?: number
+  source_revision?: Revision
   formats: string[]
   command_id?: string | null
 }

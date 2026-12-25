@@ -40,7 +40,7 @@ const TASK = {
   error_code: 'E0007',
   created_at: '2026-12-13T00:00:00Z',
   finished_at: '2026-12-13T00:10:00Z',
-  revision: 1,
+  revision: '1',
 } as unknown as GenerationTaskSummary
 
 describe('错误码 → 中文（唯一映射表）', () => {

@@ -127,7 +127,7 @@ web 侧对应配置（`Settings`，`extra="forbid"` 下已显式声明，默认*
 - Prometheus：只做 pull；**不启用** remote-write receiver（`49` §4 原文：该 receiver
   默认不假定已启用）。候选 A（Alloy textfile exporter → Prometheus 直抓）先做，
   候选 B 只在 A 实测不可行时评估（`59` D-02）。
-- 监控端口只绑私网/回环，**不公网可达**；`/internal/metrics` 不经公网虚机或
+- 原始监控端口只绑私网/回环，**不公网可达**；Grafana受认证HTTPS独立UI例外见第十节；`/internal/metrics` 不经公网虚机或
   console 万能代理（部署 §4）。
 - 只读 MySQL/Redis 监控身份**不在本批次**（需独立 DDL 批准，`59` D-04）。
 - 应用侧：worker **父进程 DB 连接恒为 0**；心跳只读内存 + 一个 pid 证据文件。
@@ -160,8 +160,8 @@ web 侧对应配置（`Settings`，`extra="forbid"` 下已显式声明，默认*
    不写文件、不启线程；关闭后应用侧无行为差异。
 3. Nginx 侧：删掉 glob 目录里的 `metrics-internal.conf` 即回到"只有两个公网虚机"
    的状态，无需改 `nginx.conf`。
-4. `compose.observability.yml`：`docker compose down` 即可，业务 compose 不受影响
-   （独立网络、外部卷只读引用）。
+4. 关闭Grafana公网仅按部署README第12节、同一项目/组合文件停止`grafana-entry`，
+   保留私网监控和持久化数据。整栈停机另审，不能用`docker compose down`代替单入口回退。
 
 ## 八、备份归属（`59` D-12 = b）
 
@@ -192,3 +192,17 @@ web 侧对应配置（`Settings`，`extra="forbid"` 下已显式声明，默认*
 单元测试（离线，不代表真实验收）：`backend/tests/unit/test_metrics_registry.py`、
 `test_textfile_freshness.py`、`test_internal_metrics_auth.py`、
 `test_nginx_metrics_contract.py`。
+
+## 十、Grafana公网IP运维入口
+
+**2026-12-15：Grafana13.4.0及独立入口已部署，公网TLS、原生登录和指标/日志查询通过；浏览器逐页点击尚未完成。** 访问 **https://47.117.60.42:8444/**，仅受权平台运维使用独立Grafana账号。无来源IP限制、无MFA是当前明确残余，不向客户提供账号。
+
+当前配置、固定镜像/外部材料、CA指纹/期限、账号交付、精确Compose命令和回退见[部署README第12节](../README.md#12-grafana公网运维入口)。制品：[公网叠加](../compose.grafana-public.yml)、[独立入口](../nginx/grafana-public.nginx.conf)、[Grafana INI](grafana/grafana-public.ini)、[非敏感参数示例](../grafana-public.env.example)。此路径是新增的受认证TLS UI例外；Prometheus/Loki/Alertmanager/Alloy原始端口及内部metrics仍不公网开放。
+
+Grafana使用独立新SQLite卷、安全随机持久Key和新管理员；4看板/2数据源由原文件加载，不导入旧账号/会话/密文。业务MySQL/Redis、Prometheus时序卷、Loki日志卷不变；旧Grafana卷只暂留回退。秘密各按UID只读挂载，不入ENV/Nacos/Git。
+
+客户端先核专用公共CA指纹和信任，再登录。当前外部冻结CA校验通过，但既有Chrome仍提示“不安全”，不在告警页面输入口令。Chrome/IAB显示登录页，登录后的实际点击因信任状态及自动化超时尚未通过。不要把独立HTTP会话验证写成页面点击通过。
+
+查看路径：Dashboards→SparkRise→4看板；Explore→Prometheus→`up`，Explore→Loki→选择`workload`/时间范围查询日志。本次真实公网查询Prometheus返回5series、Loki返回1条日志；匿名401、4看板详情/2数据源、原生登录/注销、旧会话失效通过。服务器内另有23项真实TLS安全验证通过。查不到数据仍记缺口，不能补0冒健康，不能据此关闭上文告警接收、异域失联、保留/资源等遗留项。
+
+紧急只用同一项目和组合文件停止`grafana-entry`，必要时精确撤销8444规则，保留私网采集/存储；不执行整栈down/down-v。版本回退使用旧镜像+原卷/配置的私网实例，不能旧镜像读新库。完整说明在部署README，不依赖未提交设计文档或工作日志。

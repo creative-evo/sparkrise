@@ -707,6 +707,10 @@ _AUDIT_ACTIONS_ALL: frozenset[str] = frozenset(
         "account.login.failed",
         "account.login.rate_limited",
         "account.registration.rate_limited",
+        # 注册失败/限流依赖不可用/开户后建库失败：写了必须能在审计查询里看见
+        "account.registration.failed",
+        "account.registration.limiter_unavailable",
+        "account.registration.library_failed",
         "account.logout",
         "account.session.revoked",
         "account.password.changed",

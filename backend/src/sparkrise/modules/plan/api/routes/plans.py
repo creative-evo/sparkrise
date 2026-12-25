@@ -44,8 +44,9 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
-from sparkrise.common.contracts.run_refs import run_links
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.contracts.revision import RevisionInt
+from sparkrise.common.contracts.run_refs import run_links
 from sparkrise.common.db import ensure_utc, session_scope, to_db_naive
 from sparkrise.common.jsoncol import json_dict, json_list
 from sparkrise.common.outbox import OutboxRepository
@@ -113,7 +114,7 @@ class PlanView(BaseModel):
     brand_constraints: str | None
     custom_fields: dict[str, Any]
     workflow_run_id: str | None
-    revision: int
+    revision: RevisionInt
     confirmed_at: datetime | None
     created_at: datetime
     updated_at: datetime
@@ -243,7 +244,7 @@ class PlanExportView(BaseModel):
     object_key: str | None = None
     download_url: str | None = None
     download_expires_at: datetime | None = None
-    revision: int
+    revision: RevisionInt
     updated_at: datetime | None = None
 
 
@@ -260,7 +261,7 @@ class ExportRequest(BaseModel):
     #: 一个永远不会完成的导出。**契约先收窄再谈扩展**：要支持新格式，先补
     #: 渲染器再改这一个 pattern 与 ``03`` 的 PL-08 行，顺序不能反。
     export_format: str = Field(pattern="^(docx|xlsx)$")
-    plan_revision: int | None = Field(default=None, ge=1)
+    plan_revision: RevisionInt | None = Field(default=None, ge=1)
     include: list[str] = Field(default_factory=list)
     command_id: str | None = Field(default=None, max_length=150)
 

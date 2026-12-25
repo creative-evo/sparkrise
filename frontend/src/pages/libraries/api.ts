@@ -12,6 +12,7 @@ import type {
   LibraryPatchRequest,
   LibraryView,
   Page,
+  Revision,
 } from '@/shared/api/types'
 
 const LIBRARIES = '/api/v1/asset/libraries'
@@ -33,10 +34,10 @@ export function createLibrary(body: LibraryCreateRequest): Promise<LibraryCreate
 export function patchLibrary(
   libraryId: string,
   body: LibraryPatchRequest,
-  revision: number,
+  revision: Revision,
 ): Promise<LibraryView> {
   return api.patch<LibraryView>(`${LIBRARIES}/${encodeURIComponent(libraryId)}`, body, {
-    headers: { 'If-Match': String(revision) },
+    headers: { 'If-Match': revision },
     idempotencyKey: true,
   })
 }

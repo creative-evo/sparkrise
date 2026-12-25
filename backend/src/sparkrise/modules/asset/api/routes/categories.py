@@ -36,6 +36,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.modules.asset.api.routes.shared import (
     Page,
@@ -77,9 +78,9 @@ class CategoryView(BaseModel):
     type_hint: str | None
     sort_order: int
     depth: int
-    path_revision: int
+    path_revision: RevisionInt
     business_node_id: str
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     updated_at: datetime
 

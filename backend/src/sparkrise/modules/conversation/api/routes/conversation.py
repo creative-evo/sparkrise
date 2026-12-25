@@ -54,6 +54,7 @@ from typing import Any
 
 from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
 
 from sparkrise.common.contracts.errors import (
     ConflictError,
@@ -66,6 +67,7 @@ from sparkrise.common.contracts.errors import (
     ValidationError,
 )
 from sparkrise.common.auth.observations import read_scope, ensure_private_root
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.contracts.run_refs import run_refs
 from sparkrise.modules.conversation.infrastructure.persistence.repositories import (
     ConversationMessageRepository,
@@ -214,7 +216,7 @@ class ConversationView(BaseModel):
     library_id: str
     business_node_id: str
     created_at: datetime
-    revision: int
+    revision: RevisionInt
 
 
 class ConversationPage(BaseModel):
@@ -239,7 +241,7 @@ class MessageView(BaseModel):
     message_id: str
     turn_id: str
     seq: str
-    revision: int
+    revision: RevisionInt
     conversation_id: str
     role: str
     status: str
@@ -270,7 +272,7 @@ class TurnView(BaseModel):
     status: str
     failure_code: str | None
     created_at: datetime
-    revision: int
+    revision: RevisionInt
 
 
 class TurnAcceptedResponse(BaseModel):
@@ -353,7 +355,7 @@ class DeleteConversationResponse(BaseModel):
     status: str
     deleted_at: datetime
     purge_after: datetime | None
-    revision: int
+    revision: RevisionInt
     retention_note: str
     owner_service: str
     run_id: str

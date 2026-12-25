@@ -1,12 +1,13 @@
 /** Source-backed SSE: opaque private cursors remain in this instance's RAM. */
 import { ApiError, fromErrorEnvelope } from '@/shared/api/errors'
+import type { Revision } from '@/shared/api/types'
 
 type Seq = string | number
 export interface RunStreamEvent { seq: Seq; type: string; payload: unknown; occurredAt: string | null; traceId: string | null }
 export interface RunStreamSnapshot {
   status: string; owner_service?: string; run_id?: string; run_type?: string | null
   stage?: string | null; progress?: number; error_code?: string | null; terminal?: boolean
-  last_event_seq?: Seq; revision?: number; created_at?: string | null; updated_at?: string | null
+  last_event_seq?: Seq; revision?: Revision; created_at?: string | null; updated_at?: string | null
 }
 export type RunStreamConnection = { state: 'connecting' } | { state: 'open' } | { state: 'closed' }
   | { state: 'reconnecting'; attempt: number; delayMs: number; reason: 'network' | 'eof' }

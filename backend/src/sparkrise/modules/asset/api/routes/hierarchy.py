@@ -65,6 +65,7 @@ from sparkrise.common.contracts.errors import (
     RevisionMismatchError,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.common.db_cas import lock_row
 from sparkrise.common.jsoncol import json_dict
@@ -147,7 +148,7 @@ class HierarchySchemaView(BaseModel):
     definition: dict[str, Any]
     definition_hash: str | None
     sealed_at: datetime | None
-    revision: int
+    revision: RevisionInt
 
 
 class HierarchySchemaCreateRequest(BaseModel):
@@ -201,8 +202,8 @@ class BusinessNodeView(BaseModel):
     asset_count: int
     attributes: dict[str, Any]
     sort_order: int
-    revision: int
-    tree_revision: int
+    revision: RevisionInt
+    tree_revision: RevisionInt
 
 
 class BusinessNodeCreateRequest(BaseModel):
@@ -214,7 +215,7 @@ class BusinessNodeCreateRequest(BaseModel):
     display_name: str | None = Field(default=None, max_length=255)
     parent_node_id: str | None = Field(default=None, max_length=150)
     profile_kind: str | None = Field(default=None, max_length=16)
-    expected_tree_revision: int = Field(ge=1)
+    expected_tree_revision: RevisionInt = Field(ge=1)
     command_id: str | None = Field(default=None, max_length=150)
 
 
@@ -271,7 +272,7 @@ class HierarchyPreviewRequest(_TargetMixin):
 
     operation: str = Field(pattern=_OPERATION_PATTERN)
     payload: dict[str, Any] = Field(default_factory=dict)
-    expected_tree_revision: int = Field(ge=1)
+    expected_tree_revision: RevisionInt = Field(ge=1)
     schema_id: str | None = Field(default=None, max_length=150)
     command_id: str | None = Field(default=None, max_length=150)
 
@@ -292,7 +293,7 @@ class HierarchyPreviewView(BaseModel):
 
     preview_token: str
     expires_at: datetime
-    expected_tree_revision: int
+    expected_tree_revision: RevisionInt
     #: payload 规范化 sha256（`31` 的 ``hash``）：令牌里也存同一份
     hash: str
     operation: str
@@ -319,7 +320,7 @@ class HierarchyChangeRequest(_TargetMixin):
     model_config = ConfigDict(extra="forbid")
 
     preview_token: str = Field(min_length=1, max_length=4096)
-    expected_tree_revision: int = Field(ge=1)
+    expected_tree_revision: RevisionInt = Field(ge=1)
     operation: str | None = Field(default=None, pattern=_OPERATION_PATTERN)
     payload: dict[str, Any] = Field(default_factory=dict)
     command_id: str | None = Field(default=None, max_length=150)
@@ -337,8 +338,8 @@ class HierarchyChangeView(BaseModel):
     change_id: str
     operation: str
     target_node_id: str
-    before_tree_revision: int
-    after_tree_revision: int
+    before_tree_revision: RevisionInt
+    after_tree_revision: RevisionInt
     after_schema_id: str | None = None
     applied_at: datetime
     idempotent: bool
@@ -357,7 +358,7 @@ class ProfileView(BaseModel):
     node_id: str
     profile_kind: str
     fields: dict[str, Any]
-    revision: int
+    revision: RevisionInt
 
 
 class ProfilePatchRequest(BaseModel):
@@ -382,8 +383,8 @@ class BusinessContextView(BaseModel):
     library_id: str
     node_id: str
     path_node_ids: list[str]
-    tree_revision: int
-    authz_revision: int
+    tree_revision: RevisionInt
+    authz_revision: RevisionInt
     active_schema_id: str | None
     schema_definition_hash: str | None
     query_mode: str

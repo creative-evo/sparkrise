@@ -69,6 +69,10 @@ TABLES = (
     "asset_brand_profile",
     "asset_company_profile",
     "asset_product_profile",
+    # C1：删除/恢复共用库根锁（asset_library）
+    "asset_library",
+    # 66 §17.3：purge 标记 deleting 后同事务写「对象 GC」Outbox 事件
+    "asset_outbox_event",
 )
 
 
@@ -88,6 +92,20 @@ def _run(coro: Any) -> Any:
 @pytest.fixture()
 def db(monkeypatch: pytest.MonkeyPatch) -> Any:
     database = SqliteDB(TABLES)
+    # C1：库根锁要求本库在 asset_library 里存在一行
+    database.seed(
+        "asset_library",
+        tenant_id=TENANT,
+        workspace_id=WS,
+        library_id=LIB,
+        library_name="库 rn",
+        status="enabled",
+        created_at="2026-01-01T00:00:00",
+        updated_at="2026-01-01T00:00:00",
+        revision=1,
+        deleted_at=None,
+        active_name=None,
+    )
     database.conn.commit()
 
     @asynccontextmanager

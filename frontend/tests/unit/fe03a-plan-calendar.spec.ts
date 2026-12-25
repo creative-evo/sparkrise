@@ -81,7 +81,7 @@ const PLAN: PlanView = {
   brand_constraints: null,
   custom_fields: {},
   workflow_run_id: null,
-  revision: 3,
+  revision: '3',
   confirmed_at: null,
   created_at: '2026-12-01T00:00:00+08:00',
   updated_at: '2026-12-02T00:00:00+08:00',
@@ -98,7 +98,7 @@ const ITEM: ContentItemView = {
   current_script_revision_id: 'rev-2',
   confirmed_script_revision_id: 'rev-1',
   requires_reconfirmation: true,
-  revision: 5,
+  revision: '5',
   updated_at: '2026-12-05T00:00:00+08:00',
 }
 
@@ -144,7 +144,7 @@ const DETAIL: ScriptRevisionView = {
   status: 'draft',
   confirmed_by: null,
   confirmed_at: null,
-  revision: 1,
+  revision: '1',
   created_at: '2026-12-05T00:00:00+08:00',
   updated_at: '2026-12-05T00:00:00+08:00',
 }

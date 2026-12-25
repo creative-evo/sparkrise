@@ -24,6 +24,7 @@
  */
 import type { AssetView } from '@/shared/api/types'
 import { isTerminalStatus } from '@/shared/lib/statusLabels'
+import { platformDisplayName, platformMeta } from '@/shared/platforms/meta'
 
 const UNKNOWN = '未识别状态'
 
@@ -153,31 +154,21 @@ export function runIsTerminal(raw: string): boolean {
 /**
  * 平台码 ↔ 中文（原型 5 个 + 后端白名单里多出的 2 个）。
  *
+ * 编码与名称取自 `shared/platforms/meta.ts`（全仓唯一来源）；本文件只保留
+ * 规划页自己的**选项顺序与支持集合**（原型只给 5 个 chip：dropdown 里
+ * 快手在 B 站前，顺序与 meta 的规范顺序不同，不能直接照抄 `PLATFORM_CODES`）。
  * 后端白名单见 `distribution/infrastructure/persistence/repositories.py:105`
- * （`douyin/xiaohongshu/shipinhao/bilibili/kuaishou/weibo/youtube`）。
- * 原型只给 5 个 chip，其余 2 个不放进 chip 行（原型没有），但列表里有值时
- * 仍要能显示中文，所以映射表包含全部 7 个。
+ * （`douyin/xiaohongshu/shipinhao/bilibili/kuaishou/weibo/youtube`）；未进 chip
+ * 行的 weibo/youtube 在列表里有值时仍显示中文。
  */
-export const PLATFORM_OPTIONS: readonly { value: string; label: string }[] = [
-  { value: 'douyin', label: '抖音' },
-  { value: 'xiaohongshu', label: '小红书' },
-  { value: 'shipinhao', label: '视频号' },
-  { value: 'kuaishou', label: '快手' },
-  { value: 'bilibili', label: 'B站' },
-]
+const PLAN_PLATFORM_CODES = ['douyin', 'xiaohongshu', 'shipinhao', 'kuaishou', 'bilibili'] as const
 
-const PLATFORM_LABEL: Record<string, string> = {
-  douyin: '抖音',
-  xiaohongshu: '小红书',
-  shipinhao: '视频号',
-  kuaishou: '快手',
-  bilibili: 'B站',
-  weibo: '微博',
-  youtube: 'YouTube',
-}
+export const PLATFORM_OPTIONS: readonly { value: string; label: string }[] = PLAN_PLATFORM_CODES.map(
+  (code) => ({ value: code, label: platformDisplayName(code) }),
+)
 
 export function platformLabel(raw: string): string {
-  return PLATFORM_LABEL[raw] ?? UNKNOWN
+  return platformMeta(raw)?.label ?? UNKNOWN
 }
 
 export function platformsLabel(list: readonly string[]): string {

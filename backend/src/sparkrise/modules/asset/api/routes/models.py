@@ -43,6 +43,7 @@ from sparkrise.common.contracts.errors import (
     NotFoundError,
     ReasonCode,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.common.jsoncol import json_dict
 from sparkrise.modules.asset.api.routes.shared import (
@@ -106,7 +107,7 @@ class ModelOptionsView(BaseModel):
     stage: str
     items: list[ModelOptionView]
     default_model_version_id: str | None
-    revision: int
+    revision: RevisionInt
 
 
 class ModelAccessPolicyView(BaseModel):
@@ -126,7 +127,7 @@ class ModelAccessPolicyView(BaseModel):
     is_default: bool
     default_stage: str | None
     budget_policy_ref: str | None
-    revision: int
+    revision: RevisionInt
     created: bool
 
 

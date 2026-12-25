@@ -190,5 +190,12 @@ export function evidenceStatusLabel(status: string): string {
   if (status === 'insufficient') {
     return '数据不足'
   }
+  // 行业对标（W4）：偏样本封顶 `partial`；模型复算失败 `invalid`
+  if (status === 'partial') {
+    return '部分可比'
+  }
+  if (status === 'invalid') {
+    return '证据无效（数字校验未通过）'
+  }
   return status || '未知'
 }

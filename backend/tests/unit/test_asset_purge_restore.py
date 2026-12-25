@@ -25,6 +25,9 @@ MySQL）与 ``current_scope`` / ``idempotency_key``（与本缺陷无关的框�
 | 删掉 ``count_live_duplicates_on_restore`` 的 409 | ``test_restore_refuses_when_same_content_exists`` |
 | 删掉 ``restore`` 里 ``status='deleting'`` 的 409 | ``test_purged_asset_cannot_be_restored`` |
 | ``mark_objects_for_cleanup`` 不把主档置 ``deleting`` | ``test_marks_cleanup_and_soft_deletes_first`` 等 |
+| 去掉 route 的 ``expected_revision`` 比对 | ``test_live_asset_purge_wrong_revision_marks_nothing`` / ``test_soft_deleted_asset_purge_wrong_revision_marks_nothing`` |
+| restore SQL 去掉 ``status <> 'deleting'`` | ``test_restore_sql_refuses_deleting_even_without_route_check`` |
+| ``mark_objects_for_cleanup`` 不核主档 ``status='deleted'`` | ``test_purge_again_on_deleting_asset_conflicts_without_rewrite`` |
 """
 
 from __future__ import annotations
@@ -37,7 +40,11 @@ from typing import Any
 
 import pytest
 
-from sparkrise.common.contracts.errors import ConflictError, NotFoundError
+from sparkrise.common.contracts.errors import (
+    ConflictError,
+    NotFoundError,
+    RevisionMismatchError,
+)
 from sparkrise.modules.asset.api.routes import assets as assets_route
 from sparkrise.modules.asset.infrastructure.persistence.repositories import (
     AssetRepository,
@@ -66,6 +73,10 @@ TABLES = (
     "asset_brand_profile",
     "asset_company_profile",
     "asset_product_profile",
+    # 删除/恢复/彻底删除共用库根锁（asset_library）
+    "asset_library",
+    # 66 §17.3：purge 标记 deleting 后同事务写「对象 GC」Outbox 事件
+    "asset_outbox_event",
 )
 
 
@@ -76,6 +87,9 @@ TABLES = (
 
 class _Scope:
     tenant_id = TENANT
+    account_id = "acc_u4"
+    workspace_id = WS
+    library_id = LIB
 
     def require(self, _capability: Any) -> None:  # noqa: D401 - 桩
         return None
@@ -95,6 +109,19 @@ PROJECT = "nod_u4_project"
 @pytest.fixture()
 def env(monkeypatch: pytest.MonkeyPatch) -> Any:
     db = SqliteDB(TABLES)
+    db.seed(
+        "asset_library",
+        tenant_id=TENANT,
+        workspace_id=WS,
+        library_id=LIB,
+        library_name="库 u4",
+        status="enabled",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        updated_at=datetime(2026, 1, 1, tzinfo=UTC),
+        revision=1,
+        deleted_at=None,
+        active_name=None,
+    )
     # 恢复必须指定归属项目；这里给一条 project 节点，soft/purge 用不到它
     db.seed(
         "asset_business_node",
@@ -114,6 +141,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     @asynccontextmanager
     async def _cm():  # type: ignore[no-untyped-def]
+        db.conn.execute("BEGIN")
         session = SqliteSession(db.conn)
         try:
             yield session
@@ -356,6 +384,94 @@ class TestPurgeOnSoftDeletedAsset:
             _delete(seeded["asset_id"], mode="purge", expected_revision=revision)
         # 被拒时对象不能被标成待清理
         assert _object_status(env.db, seeded["object_id"]) == "active"
+
+
+class TestPurgeRevisionGuard:
+    """purge / restore 传错 revision → 409，且对象清单一个都不标。
+
+    变异：去掉 route 里的 expected_revision 比对、或 mark_objects_for_cleanup
+    丢掉 revision 复核 → 下面用例会看到对象被标成 ``deleting`` 或主档被改。
+    """
+
+    def test_live_asset_purge_wrong_revision_marks_nothing(self, env: _Env) -> None:
+        seeded = _run(_seed_asset(env.db))
+
+        with pytest.raises(RevisionMismatchError) as excinfo:
+            _delete(seeded["asset_id"], mode="purge", expected_revision=2)
+
+        assert excinfo.value.code == "E0009"
+        assert excinfo.value.http_status == 409
+        row = _row(env.db, seeded["asset_id"])
+        assert row["deleted_at"] is None
+        assert row["status"] == "pending"
+        assert int(row["revision"]) == 1
+        assert _object_status(env.db, seeded["object_id"]) == "active"
+
+    def test_soft_deleted_asset_purge_wrong_revision_marks_nothing(
+        self, env: _Env
+    ) -> None:
+        seeded = _run(_seed_asset(env.db))
+        session = SqliteSession(env.db.conn)
+        _run(
+            AssetRepository().soft_delete(
+                session, tenant_id=TENANT, asset_id=seeded["asset_id"], expected_revision=1
+            )
+        )
+        env.db.conn.commit()
+
+        with pytest.raises(RevisionMismatchError):
+            _delete(seeded["asset_id"], mode="purge", expected_revision=1)
+
+        row = _row(env.db, seeded["asset_id"])
+        # 仍停在「已软删、可恢复」，没有被推进成 deleting
+        assert row["status"] == "deleted"
+        assert row["deleted_at"] is not None
+        assert int(row["revision"]) == 2
+        assert _object_status(env.db, seeded["object_id"]) == "active"
+
+    def test_purge_again_on_deleting_asset_conflicts_without_rewrite(
+        self, env: _Env
+    ) -> None:
+        seeded = _run(_seed_asset(env.db))
+        _delete(seeded["asset_id"], mode="purge", expected_revision=1)
+        current = _run(_current_revision(env.db, seeded["asset_id"]))
+        assert current == 3
+
+        with pytest.raises(ConflictError) as excinfo:
+            _delete(seeded["asset_id"], mode="purge", expected_revision=current)
+
+        assert excinfo.value.code == "E0005"
+        row = _row(env.db, seeded["asset_id"])
+        assert row["status"] == "deleting"
+        assert int(row["revision"]) == 3
+        assert _object_status(env.db, seeded["object_id"]) == "deleting"
+
+    def test_restore_sql_refuses_deleting_even_without_route_check(
+        self, env: _Env
+    ) -> None:
+        """绕过路由直调仓储：restore SQL 自己带 ``status <> 'deleting'`` 守卫。"""
+        seeded = _run(_seed_asset(env.db))
+        _delete(seeded["asset_id"], mode="purge", expected_revision=1)
+        current = _run(_current_revision(env.db, seeded["asset_id"]))
+
+        session = SqliteSession(env.db.conn)
+        with pytest.raises(ConflictError) as excinfo:
+            _run(
+                AssetRepository().restore(
+                    session,
+                    tenant_id=TENANT,
+                    asset_id=seeded["asset_id"],
+                    expected_revision=current,
+                    business_node_id=PROJECT,
+                )
+            )
+
+        assert excinfo.value.code == "E0005"
+        assert excinfo.value.data.reason == "REVISION_CONFLICT"
+        row = _row(env.db, seeded["asset_id"])
+        assert row["deleted_at"] is not None
+        assert row["status"] == "deleting"
+        assert int(row["revision"]) == 3
 
 
 # ---------------------------------------------------------------------------

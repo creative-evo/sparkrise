@@ -264,7 +264,7 @@ function makeAsset(overrides: Partial<AssetView> = {}): AssetView {
     degraded: false,
     error_code: null,
     current_version_id: null,
-    revision: 3,
+    revision: '3',
     created_at: '2026-12-10T00:00:00Z',
     updated_at: '2026-12-10T00:00:00Z',
     ...overrides,

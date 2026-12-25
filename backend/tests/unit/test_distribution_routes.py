@@ -473,3 +473,435 @@ class TestSyncFrequencyEnum:
 
         with pytest.raises(PydanticValidationError):
             platforms.SyncPolicyRequest(sync_frequency="hourly", timezone="+08:00")
+
+
+# ---------------------------------------------------------------------------
+# 63 号 P-W1：DS-03 / DS-04 / DS-06 新契约（31 形状 + 派生状态 + 手机会话）
+# ---------------------------------------------------------------------------
+
+
+def _target_v31(account: str = "pa_1", key: str | None = "tk_1") -> dict:
+    return {
+        "target_key": key,
+        "platform_account_id": account,
+        "artifact_ref": "art_1:3",
+        "caption": {"title": "标题", "description": "正文", "tags": ["话题"]},
+        "cover_ref": "covers/1.png",
+        "schedule_time": "2026-12-23T01:00:00Z",
+        "schedule_tz": "Asia/Shanghai",
+        "approval_input_hash": "approval_hash_v1",
+    }
+
+
+class TestDS03ContractV2:
+    """DS-03：targets 1..20 + 31 形状 + RunAcceptedSet（D1）。"""
+
+    def test_route_response_model_is_run_accepted_set_202(self) -> None:
+        route = next(
+            r
+            for r in publishing.router.routes
+            if r.path == "/api/v1/distribution/publish-tasks" and "POST" in r.methods
+        )
+        assert route.response_model is publishing.RunAcceptedSet
+        assert route.status_code == 202
+
+    def test_run_accepted_exact_keys(self) -> None:
+        """31 §4：RunAccepted = {owner_service,run_id,command_id,status_url,
+        events_url,status,revision}。"""
+        assert set(publishing.RunAccepted.model_fields) == {
+            "owner_service",
+            "run_id",
+            "command_id",
+            "status_url",
+            "events_url",
+            "status",
+            "revision",
+        }
+
+    def test_run_accepted_set_exact_keys(self) -> None:
+        """31 §4：RunAcceptedSet = {batch_id, tasks:[{target_key,
+        platform_account_id, artifact_ref, run: RunAccepted}]}。"""
+        assert set(publishing.RunAcceptedSet.model_fields) == {"batch_id", "tasks"}
+        assert set(publishing.RunAcceptedTask.model_fields) == {
+            "target_key",
+            "platform_account_id",
+            "artifact_ref",
+            "run",
+        }
+
+    def test_v31_shape_accepted_and_normalized(self) -> None:
+        req = publishing.PublishBatchRequest.model_validate(
+            {
+                "targets": [_target_v31()],
+                "batch_input_hash": "a" * 64,
+                "confirmed": True,
+                "command_id": "cmd_1",
+            }
+        )
+        t = req.targets[0]
+        assert t.target_key == "tk_1"
+        assert t.platform_account_id == "pa_1"
+        assert t.artifact_ref == "art_1:3"
+        assert t.caption.title == "标题"
+        assert t.caption.description == "正文"
+        assert t.caption.tags == ["话题"]
+        assert t.cover_ref == "covers/1.png"
+        assert t.approval_input_hash == "approval_hash_v1"
+        # round-trip
+        dumped = req.model_dump()
+        assert dumped["targets"][0]["target_key"] == "tk_1"
+        assert dumped["confirmed"] is True
+
+    def test_old_flat_shape_still_accepted(self) -> None:
+        """过渡期：旧平铺字段（artifact_id/artifact_revision/approved_hash…）仍可读。"""
+        req = publishing.PublishBatchRequest.model_validate(
+            {
+                "content_id": "content_1",
+                "batch_id": "batch_1",
+                "batch_input_hash": "b" * 64,
+                "confirmed": True,
+                "targets": [
+                    {
+                        "platform_account_id": "pa_1",
+                        "artifact_id": "art_9",
+                        "artifact_revision": 2,
+                        "title": "旧标题",
+                        "description": "旧正文",
+                        "tags": ["旧标签"],
+                        "cover_key": "covers/old.png",
+                        "ratio": "9:16",
+                        "schedule_tz": "Asia/Shanghai",
+                        "approved_hash": "old_hash",
+                    }
+                ],
+                "command_id": "cmd_old",
+            }
+        )
+        t = req.targets[0]
+        assert t.artifact_ref == "art_9:2"
+        assert t.caption.title == "旧标题"
+        assert t.caption.tags == ["旧标签"]
+        assert t.cover_ref == "covers/old.png"
+        assert t.ratio == "9:16"
+        assert t.approval_input_hash == "old_hash"
+        # target_key 缺省由路由按 command_id:index 补齐
+        assert t.target_key is None
+
+    @pytest.mark.parametrize("count", [1, 16, 17, 20])
+    def test_targets_1_to_20_accepted(self, count: int) -> None:
+        body = {
+            "confirmed": True,
+            "command_id": "cmd_cap",
+            "targets": [
+                {
+                    "platform_account_id": f"pa_{i}",
+                    "artifact_ref": f"art_{i}:1",
+                    "approval_input_hash": "h",
+                }
+                for i in range(count)
+            ],
+        }
+        req = publishing.PublishBatchRequest.model_validate(body)
+        assert len(req.targets) == count
+
+    @pytest.mark.parametrize("count", [0, 21])
+    def test_targets_outside_1_to_20_rejected(self, count: int) -> None:
+        from pydantic import ValidationError as PydanticValidationError
+
+        body = {
+            "confirmed": True,
+            "command_id": "cmd_cap",
+            "targets": [
+                {
+                    "platform_account_id": f"pa_{i}",
+                    "artifact_ref": f"art_{i}:1",
+                    "approval_input_hash": "h",
+                }
+                for i in range(count)
+            ],
+        }
+        if count == 0:
+            with pytest.raises(PydanticValidationError):
+                publishing.PublishBatchRequest.model_validate(body)
+        else:
+            with pytest.raises(PydanticValidationError):
+                publishing.PublishBatchRequest.model_validate(body)
+
+    def test_empty_targets_missing_key_rejected(self) -> None:
+        from pydantic import ValidationError as PydanticValidationError
+
+        with pytest.raises(PydanticValidationError):
+            publishing.PublishBatchRequest.model_validate(
+                {"confirmed": True, "targets": []}
+            )
+
+    def test_unknown_target_field_rejected(self) -> None:
+        from pydantic import ValidationError as PydanticValidationError
+
+        bad = _target_v31()
+        bad["tenant_id"] = "tnt_hack"
+        with pytest.raises(PydanticValidationError):
+            publishing.PublishBatchRequest.model_validate(
+                {"confirmed": True, "targets": [bad]}
+            )
+
+    def test_target_requires_approval_or_bad_artifact_ref_rejected(self) -> None:
+        from pydantic import ValidationError as PydanticValidationError
+
+        no_hash = _target_v31()
+        no_hash.pop("approval_input_hash")
+        with pytest.raises(PydanticValidationError):
+            publishing.PublishBatchRequest.model_validate(
+                {"confirmed": True, "targets": [no_hash]}
+            )
+        bad_ref = _target_v31()
+        bad_ref["artifact_ref"] = "art_1:not-a-rev"
+        with pytest.raises(PydanticValidationError):
+            publishing.PublishBatchRequest.model_validate(
+                {"confirmed": True, "targets": [bad_ref]}
+            )
+
+    def test_artifact_ref_without_revision_is_allowed(self) -> None:
+        t = _target_v31()
+        t["artifact_ref"] = "art_1"
+        req = publishing.PublishBatchRequest.model_validate(
+            {"confirmed": True, "targets": [t]}
+        )
+        from sparkrise.modules.distribution.application.publish_rules import (
+            parse_artifact_ref,
+        )
+
+        assert parse_artifact_ref(req.targets[0].artifact_ref) == ("art_1", 1, True)
+
+    def test_duplicate_account_rejected_422(self) -> None:
+        from sparkrise.common.contracts.errors import ValidationError
+        from sparkrise.modules.distribution.application.publish_rules import (
+            validate_no_duplicate_targets,
+        )
+
+        targets = publishing.PublishBatchRequest.model_validate(
+            {
+                "confirmed": True,
+                "targets": [
+                    _target_v31("pa_1", "a"),
+                    _target_v31("pa_1", "b"),
+                ],
+            }
+        ).targets
+        with pytest.raises(ValidationError) as caught:
+            validate_no_duplicate_targets(targets)
+        assert caught.value.http_status == 422
+        assert "重复" in caught.value.message
+
+    def test_route_calls_duplicate_hash_and_schedulable_guards(self) -> None:
+        src = _code_of(publishing.create_publish_tasks)
+        assert "validate_no_duplicate_targets(" in src
+        assert "validate_batch_hash(" in src
+        assert "validate_no_duplicate_targets(" in src
+        assert "validate_batch_hash(" in src
+        assert "_ensure_schedulable(" in src
+        # 422 语义校验（重复/摘要不一致/未确认）
+        assert "http_status=422" in src
+
+    def test_hash_mismatch_rejected_422(self) -> None:
+        from sparkrise.common.contracts.errors import ValidationError
+        from sparkrise.modules.distribution.application.publish_rules import (
+            validate_batch_hash,
+        )
+
+        req = publishing.PublishBatchRequest.model_validate(
+            {
+                "confirmed": True,
+                "batch_input_hash": "0" * 64,
+                "targets": [_target_v31()],
+            }
+        )
+        with pytest.raises(ValidationError) as caught:
+            validate_batch_hash(req)
+        assert caught.value.http_status == 422
+        assert "批准摘要不一致" in caught.value.message
+
+    def test_hash_absent_allowed_for_legacy_client(self) -> None:
+        from sparkrise.modules.distribution.application.publish_rules import (
+            compute_batch_input_hash,
+            validate_batch_hash,
+        )
+
+        req = publishing.PublishBatchRequest.model_validate(
+            {"confirmed": True, "targets": [_target_v31()]}
+        )
+        assert req.batch_input_hash is None
+        assert validate_batch_hash(req) == compute_batch_input_hash(req.targets)
+
+    def test_missing_command_id_or_idem_header_raises(self) -> None:
+        with pytest.raises(Exception):  # noqa: B017 - ValidationError
+            publishing._command_id(None, None)
+
+    def test_no_fake_batch_run(self) -> None:
+        """响应模型不得再混入旧整批 PublishBatchResponse 字段。"""
+        assert "PublishBatchResponse" not in vars(publishing)
+        assert set(publishing.RunAcceptedSet.model_fields) == {"batch_id", "tasks"}
+
+    def test_old_explicit_request_fields_optional_in_v31(self) -> None:
+        req = publishing.PublishBatchRequest.model_validate(
+            {
+                "batch_input_hash": "c" * 64,
+                "confirmed": True,
+                "targets": [_target_v31()],
+                "command_id": "cmd_x",
+            }
+        )
+        assert req.content_id is None
+        assert req.batch_id is None
+
+    def test_v31_approval_hash_used_for_db_column(self) -> None:
+        """approval_input_hash 落库为 SHA-256 32 字节（BINARY(32)）。"""
+        src = _code_of(publishing.create_publish_tasks)
+        assert "hashlib.sha256(" in src
+        assert ".digest()" in src
+
+
+class TestDS04DerivedView:
+    """DS-04：只需 publish；返回按证据派生的展示字段（D2 + D3）。"""
+
+    def test_only_publish_required(self) -> None:
+        src = _code_of(publishing.list_publish_tasks)
+        assert re.search(r'scope\.require\(\s*.publish.\s*\)', src)
+        assert "data_view_export" not in src
+
+    def test_view_has_derived_fields(self) -> None:
+        fields = set(publishing.PublishTaskView.model_fields)
+        assert {
+            "progress_stage",
+            "outbound_state",
+            "platform_state",
+            "next_action",
+            "resend_allowed",
+            "target_key",
+        } <= fields
+
+    def test_unknown_outcome_not_public_and_not_resendable(self) -> None:
+        row = {
+            "publish_id": "pub_1",
+            "platform": "douyin",
+            "platform_account_id": "pa_1",
+            "content_id": "c_1",
+            "batch_id": "b_1",
+            "title": "t",
+            "publish_command_id": "cmd_1:0",
+            "status": "failed",
+            "outcome_state": "unknown",
+            "artifact_id": "art_1",
+            "artifact_revision": 1,
+            "revision": 1,
+            "published_url": None,
+            "external_publish_id": None,
+            "error_code": "transport:ReadTimeout",
+            "workflow_run_id": "run_1",
+            "created_at": None,
+            "source_snapshot": '{"target_key": "cmd_1:0"}',
+            "schedule_time": None,
+        }
+        view = publishing.PublishTaskView(**publishing._view_kwargs(row))
+        assert view.target_key == "cmd_1:0"
+        assert view.progress_stage == "stopped"
+        assert view.outbound_state == "unknown"
+        assert view.platform_state == "unverified"
+        assert view.next_action == "reconcile"
+        assert view.resend_allowed is False
+
+    def test_confirmed_with_item_id_is_unverified_not_public(self) -> None:
+        row = {
+            "publish_id": "pub_2",
+            "platform": "douyin",
+            "platform_account_id": "pa_1",
+            "content_id": "c_1",
+            "batch_id": "b_1",
+            "title": "t",
+            "publish_command_id": "cmd_1:0",
+            "status": "published",
+            "outcome_state": "confirmed",
+            "artifact_id": "art_1",
+            "artifact_revision": 1,
+            "revision": 2,
+            "published_url": None,
+            "external_publish_id": "item_1",
+            "error_code": None,
+            "workflow_run_id": "run_1",
+            "created_at": None,
+            "source_snapshot": None,
+            "schedule_time": None,
+        }
+        view = publishing.PublishTaskView(**publishing._view_kwargs(row))
+        assert view.outbound_state == "submitted"
+        assert view.platform_state == "unverified"
+        assert view.platform_state != "public"
+        assert view.next_action == "check_receipt"
+        assert view.resend_allowed is False
+
+    def test_list_selects_evidence_columns(self) -> None:
+        src = _code_of(publishing.list_publish_tasks)
+        assert "source_snapshot" in src
+        assert "external_publish_id" in src
+        assert "schedule_time" in src
+
+
+class TestDS06ExportSession:
+    """DS-06：兼容 source_revision/formats；返回 session（15 分钟）。"""
+
+    def test_old_shape_accepted(self) -> None:
+        req = publishing.ManualExportRequest.model_validate(
+            {"artifact_revision": 2, "format": "zip"}
+        )
+        assert int(req.artifact_revision) == 2
+        assert req.format == "zip"
+
+    def test_v31_shape_accepted(self) -> None:
+        req = publishing.ManualExportRequest.model_validate(
+            {"source_revision": 3, "formats": ["pdf", "zip"]}
+        )
+        assert int(req.artifact_revision) == 3
+        assert req.format == "pdf"
+
+    def test_missing_revision_rejected(self) -> None:
+        from pydantic import ValidationError as PydanticValidationError
+
+        with pytest.raises(PydanticValidationError):
+            publishing.ManualExportRequest.model_validate({"formats": ["mp4"]})
+
+    def test_bad_format_rejected(self) -> None:
+        from pydantic import ValidationError as PydanticValidationError
+
+        with pytest.raises(PydanticValidationError):
+            publishing.ManualExportRequest.model_validate(
+                {"source_revision": 1, "formats": ["exe"]}
+            )
+
+    def test_response_has_session_shape(self) -> None:
+        fields = set(publishing.ManualExportView.model_fields)
+        assert "session" in fields
+        session_fields = set(publishing.ManualExportSession.model_fields)
+        assert {"token", "expires_at", "ttl_seconds"} <= session_fields
+
+    def test_route_generates_one_time_token_and_ttl(self) -> None:
+        src = _code_of(publishing.request_manual_export)
+        assert "secrets.token_urlsafe(24)" in src
+        assert "MANUAL_EXPORT_SESSION_TTL_SECONDS" in src
+        assert "session=ManualExportSession(" in src
+
+    def test_default_ttl_is_15_minutes(self) -> None:
+        assert publishing.MANUAL_EXPORT_SESSION_TTL_SECONDS == 15 * 60
+
+    def test_export_does_not_mark_published(self) -> None:
+        src = _code_of(publishing.request_manual_export)
+        assert "set_outcome" not in src
+        assert "published" not in src.replace("不等于平台已发布", "")
+
+
+class TestDS05ReconcileNextAction:
+    def test_reconciliation_view_exposes_next_action(self) -> None:
+        assert "next_action" in publishing.ReconciliationView.model_fields
+
+    def test_reconcile_only_unknown_still_holds(self) -> None:
+        src = _code_of(publishing.request_reconciliation)
+        assert "next_action=\"reconcile\"" in src or "next_action='reconcile'" in src

@@ -87,7 +87,7 @@ const TASK: GenerationTaskDetail = {
   model_version_id: null,
   script_snapshot: {},
   source_snapshot: {},
-  revision: 2,
+  revision: '2',
   created_at: '2026-12-10T00:00:00Z',
   finished_at: null,
 }
@@ -136,7 +136,7 @@ function makeVersion(overrides: Partial<EditVersionView> = {}): EditVersionView 
     parent_edit_id: null,
     artifact_id: null,
     has_output: false,
-    revision: 5,
+    revision: '5',
     created_at: '2026-12-10T10:00:00Z',
     updated_at: '2026-12-10T10:00:00Z',
     ...overrides,
@@ -188,7 +188,7 @@ const RUN_SNAPSHOT: RunSnapshot = {
   stage: 'dispatch',
   progress: 40,
   last_event_seq: 3,
-  revision: 2,
+  revision: '2',
   error_code: null,
   terminal: false,
   created_at: '2026-12-10T10:00:00Z',
@@ -483,7 +483,7 @@ describe('入口：不猜、不自动建版本', () => {
               error_code: null,
               created_at: '2026-12-10T00:00:00Z',
               finished_at: null,
-              revision: 1,
+              revision: '1',
             },
           ],
           next_cursor: null,
@@ -515,7 +515,7 @@ describe('入口：不猜、不自动建版本', () => {
 
   it('点「创建第一个版本」才发 POST，且带幂等键', async () => {
     primeReads({ versions: [] })
-    postMock.mockResolvedValue(makeVersion({ version_no: 1, revision: 1 }))
+    postMock.mockResolvedValue(makeVersion({ version_no: 1, revision: '1' }))
     const { wrapper } = await mountPage()
     await findButton(wrapper, '创建第一个版本')?.trigger('click')
     await flushPromises()
@@ -579,7 +579,7 @@ describe('入口：不猜、不自动建版本', () => {
 
 describe('保存：If-Match + 409 不静默覆盖', () => {
   it('保存字幕带当前 revision 的 If-Match，成功写回', async () => {
-    patchMock.mockResolvedValue(makeVersion({ revision: 6 }))
+    patchMock.mockResolvedValue(makeVersion({ revision: '6' }))
     const { wrapper } = await mountPage()
     await makeDirty(wrapper)
     await actionButton(wrapper, '保存字幕')?.trigger('click')
@@ -627,7 +627,7 @@ describe('保存：If-Match + 409 不静默覆盖', () => {
     patchMock.mockRejectedValue(
       new ApiError({ kind: 'http', httpStatus: 409, code: 'E0005', message: '冲突' }),
     )
-    postMock.mockResolvedValue(makeVersion({ edit_id: 'edit-2', version_no: 4, revision: 1 }))
+    postMock.mockResolvedValue(makeVersion({ edit_id: 'edit-2', version_no: 4, revision: '1' }))
     const { wrapper } = await mountPage()
     await makeDirty(wrapper)
     await actionButton(wrapper, '保存字幕')?.trigger('click')
@@ -724,7 +724,7 @@ describe('确认成品：锁 revision + 指纹', () => {
         return { items: [makeSummary()], next_cursor: null }
       }
       if (path === '/api/v1/production/edit-versions/edit-1') {
-        return makeVersion({ status: 'rendering', revision: 6 })
+        return makeVersion({ status: 'rendering', revision: '6' })
       }
       if (path.startsWith('/api/v1/production/runs/')) return RUN_SNAPSHOT
       throw new Error(`unexpected GET ${path}`)
@@ -767,7 +767,7 @@ describe('确认成品：锁 revision + 指纹', () => {
         return { items: [makeSummary()], next_cursor: null }
       }
       if (path === '/api/v1/production/edit-versions/edit-1') {
-        return makeVersion({ status: 'rendering', revision: 6 })
+        return makeVersion({ status: 'rendering', revision: '6' })
       }
       if (path.startsWith('/api/v1/production/runs/')) return RUN_SNAPSHOT
       throw new Error(`unexpected GET ${path}`)
@@ -802,14 +802,14 @@ describe('确认成品：锁 revision + 指纹', () => {
       events_url: '/api/v1/production/runs/run-9/events',
     } satisfies EditRunAccepted)
     // 确认后服务端把版本打到 rendering（PR-06 的真实行为），重新读到的就是「已确认」
-    primeReads({ version: makeVersion({ status: 'rendering', revision: 6 }) })
+    primeReads({ version: makeVersion({ status: 'rendering', revision: '6' }) })
     getMock.mockImplementation(async (path: string) => {
       if (path === '/api/v1/production/generation-tasks/task-1') return TASK
       if (path === '/api/v1/production/edit-versions') {
         return { items: [makeSummary()], next_cursor: null }
       }
       if (path === '/api/v1/production/edit-versions/edit-1') {
-        return makeVersion({ status: 'rendering', revision: 6 })
+        return makeVersion({ status: 'rendering', revision: '6' })
       }
       if (path.startsWith('/api/v1/production/runs/')) return RUN_SNAPSHOT
       throw new Error(`unexpected GET ${path}`)
@@ -867,7 +867,7 @@ describe('局部再生：父 revision 绑定 + 无报价不提交', () => {
       { idempotencyKey?: string },
     ]
     expect(path).toBe('/api/v1/production/edit-versions/edit-1/shot-regeneration-requests')
-    expect(body.parent_edit_revision).toBe(5)
+    expect(body.parent_edit_revision).toBe('5')
     expect(body.shot_id).toBe('shot-7')
     expect(body.pricing_policy_id).toBe('policy-shot')
     expect(body.quoted_points).toBe(8)

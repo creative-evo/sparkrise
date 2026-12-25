@@ -1317,10 +1317,15 @@ class TestAssetCreate:
         assert _has(src, "str(manifest['library_id'])")
 
     def test_no_implicit_parse(self) -> None:
-        """`03` 原文「不隐式解析」：建主档**不触发**解析，也不顺手建 v1。"""
+        """`03` 原文「不隐式解析」：建主档**不触发**解析。
+
+        `66` §27.3（BUG-04）改口：AS-40 同事务建立首版 v1 与当前指针，
+        所以这里允许 ``versions.create(``——但**解析**仍不得隐式触发。
+        """
         src = _code_of(assets.create_asset)
-        for forbidden in ("ingest", "ParseTaskRepository", "advance(", "versions.create("):
+        for forbidden in ("ingest", "ParseTaskRepository", "advance("):
             assert forbidden not in src, forbidden
+        assert "versions.create(" in src  # 首版同事务（66 §27.3）
         doc = inspect.getdoc(assets.create_asset) or ""
         assert "不隐式解析" in doc
 

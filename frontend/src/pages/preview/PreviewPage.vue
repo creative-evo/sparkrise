@@ -213,7 +213,7 @@ function applySnapshot(source: RunSnapshot | RunStreamSnapshot, syncCursor: bool
     stage: source.stage ?? null,
     progress: typeof source.progress === 'number' ? source.progress : 0,
     last_event_seq: source.last_event_seq ?? '0',
-    revision: typeof source.revision === 'number' ? source.revision : 0,
+    revision: source.revision ?? '0',
     error_code: source.error_code ?? null,
     terminal: source.terminal === true,
     created_at: source.created_at ?? null,

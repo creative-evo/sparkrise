@@ -35,9 +35,10 @@ class Inspector:
 
 def test_real_frozen_inventory_is_complete():
     expected = baseline.expected_schema(ROOT / "db")
-    assert len(expected) == 185
+    # CHG-013：185 + 4 张 insight_market_* = 189；FK 223 + 1 = 224。
+    assert len(expected) == 189
     assert "distribution_credential_version" in expected
-    assert sum(len(v["fks"]) for v in expected.values()) == 223
+    assert sum(len(v["fks"]) for v in expected.values()) == 225
     baseline.verify_schema(Inspector(expected), expected)
 
 

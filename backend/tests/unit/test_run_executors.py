@@ -76,7 +76,7 @@ EXPECTED_RUN_TYPES: frozenset[tuple[str, str]] = frozenset(
         ("insight", "metric_import"),  # IN-01 导入
         ("insight", "metric_sync"),  # IN-03 同步
         ("insight", "insight_report"),  # IN-05 报告
-        ("insight", "insight.suggestion.apply"),  # IN-08 应用建议（归 plan）
+        ("insight", "insight.suggestion.apply"),  # IN-07 应用建议（C6 执行器已登记）
         ("asset", "asset.parse"),  # AS ingest（INGEST_RUN_TYPE）
         ("asset", "asset.compliance"),  # AI-06 异步合规（COMPLIANCE_RUN_TYPE）
         ("distribution", "publish"),  # DS-03 发布
@@ -85,6 +85,7 @@ EXPECTED_RUN_TYPES: frozenset[tuple[str, str]] = frozenset(
         ("production", "production.regen_shot"),  # PR-07 镜头重生成
         ("production", "production.audio_generate"),  # PR-08 音频重生成
         ("production", "production.viral_handoff"),  # VR-05 交接生产
+        ("viral", "viral_analyze"),  # VR-01 导入后的结构拆解（202 受理建 run）
     }
 )
 
@@ -239,6 +240,21 @@ class TestCoverageOfEveryRunType:
     def test_deferred_entries_are_real_run_types(self) -> None:
         assert set(RUN_EXECUTOR_DEFERRED) <= EXPECTED_RUN_TYPES
 
+    def test_suggestion_apply_executor_is_registered_and_not_deferred(self) -> None:
+        """C6：``insight.suggestion.apply`` 已登记执行器，且不在延后名单。
+
+        变异验证：从 ``RUN_EXECUTOR_MAP`` 删掉该条并加回 deferred → 红；
+        只加回 deferred 不加回 map 也会被 ``test_deferred_run_types_are_not_registered``
+        与上一条覆盖断言拦住。
+        """
+        key = ("insight", "insight.suggestion.apply")
+        assert key in RUN_EXECUTOR_MAP
+        assert key not in RUN_EXECUTOR_DEFERRED
+        assert RUN_EXECUTOR_MAP[key] == (
+            "sparkrise.modules.insight.application.run_executor",
+            "execute_suggestion_apply_run",
+        )
+
 
 # ---------------------------------------------------------------------------
 # 3. 真链路：asset.parse 从 queued 跑到 succeeded
@@ -362,20 +378,21 @@ class TestAssetParseChain:
     ) -> None:
         """**没有执行器时必须暴露**：run 保持 running、attempt 保持打开。
 
-        变异验证：给 ``insight.suggestion.apply`` 偷装一个返回 {} 的空执行器 → 红。
-        ``insight.suggestion.apply`` 是显式延后的 run_type（应用建议归 plan 域，
-        insight 只写 Outbox），这条用例同时守住「延后名单不许被偷偷变成空实现」。
+        变异验证：给 ``production.regen_shot`` 偷装一个返回 {} 的空执行器 → 红。
+        ``production.regen_shot`` 仍是显式延后的 run_type（PR-07 没有处理器），
+        这条用例同时守住「延后名单不许被偷偷变成空实现」。
 
-        **``plan.export`` 已不再是延后项**（WL-178）：导出执行器落地后它进了
-        ``RUN_EXECUTOR_MAP``，真链路见 ``tests/unit/test_plan_export_chain.py``。
+        **``production.render_confirm`` 已不再是延后项**（W4 / 66 §13.1）：执行器
+        ``execute_render_confirm_run`` 落地后它进了 ``RUN_EXECUTOR_MAP``（PR-06
+        确认 → handle_render 唯一交接）。
         """
-        runs = WorkflowRunRepository("insight")
+        runs = WorkflowRunRepository("production")
         db = SqliteDB(
             (
-                "insight_workflow_run",
-                "insight_workflow_attempt",
-                "insight_workflow_event",
-                "insight_outbox_event",
+                "production_workflow_run",
+                "production_workflow_attempt",
+                "production_workflow_event",
+                "production_outbox_event",
             )
         )
         try:
@@ -383,12 +400,12 @@ class TestAssetParseChain:
                 out = await runs.start(
                     session,
                     tenant_id=TID,
-                    run_type="insight.suggestion.apply",
-                    aggregate_type="insight_suggestion",
-                    aggregate_id="sg1",
+                    run_type="production.regen_shot",
+                    aggregate_type="production_edit_version",
+                    aggregate_id="ev1",
                     aggregate_revision=1,
-                    command_id="cmd-apply",
-                    input_payload={"suggestion_id": "sg1"},
+                    command_id="cmd-render-confirm",
+                    input_payload={"edit_version_id": "ev1"},
                     max_steps=4,
                     max_tokens=1,
                     max_cost=Decimal("0"),
@@ -405,11 +422,11 @@ class TestAssetParseChain:
                     session,
                     _envelope(
                         run_id,
-                        owner=ModuleName.INSIGHT,
-                        run_type="insight.suggestion.apply",
+                        owner=ModuleName.PRODUCTION,
+                        run_type="production.regen_shot",
                         lane="batch",
-                        aggregate_type="insight_suggestion",
-                        aggregate_id="sg1",
+                        aggregate_type="production_edit_version",
+                        aggregate_id="ev1",
                     ),
                 )
                 await session.commit()
@@ -417,9 +434,185 @@ class TestAssetParseChain:
             assert result["claimed"] is True
             assert result["executed"] is False
             assert result["reason"] == "no_executor"
-            run = db.fetch("insight_workflow_run", run_id=run_id)
+            run = db.fetch("production_workflow_run", run_id=run_id)
             assert run["status"] == "running", "不许假装成 succeeded"
-            attempt = db.fetch("insight_workflow_attempt", run_id=run_id)
+            attempt = db.fetch("production_workflow_attempt", run_id=run_id)
             assert attempt["status"] == "running", "attempt 必须保持打开（缺口可见）"
         finally:
+            db.close()
+
+
+# ---------------------------------------------------------------------------
+# 4. W4：production.render_confirm → 实际渲染（handle_render）的唯一交接
+# ---------------------------------------------------------------------------
+
+_RENDER_TABLES = (
+    "production_workflow_run",
+    "production_workflow_attempt",
+    "production_workflow_event",
+    "production_outbox_event",
+    "production_generate_task",
+    "production_edit_version",
+)
+
+
+class TestRenderConfirmChain:
+    """PR-06 确认渲染的 run 必须能被执行器推进到真实渲染（W4 / 66 §13.1）。"""
+
+    async def test_render_confirm_executes_handle_render_and_finishes_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from datetime import UTC, datetime
+
+        from sparkrise.common import external_ports
+        from sparkrise.common.external_ports import CAP_PRODUCTION_RENDER
+
+        db = SqliteDB(_RENDER_TABLES)
+        try:
+            runs = WorkflowRunRepository("production")
+            now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+            # 先建 run（aggregate_id=edit_id）→ 建 edit_version → 建 generate_task
+            async with _session(db) as session:
+                out = await runs.start(
+                    session,
+                    tenant_id=TID,
+                    run_type="production.render_confirm",
+                    aggregate_type="production_edit_version",
+                    aggregate_id="ev1",
+                    aggregate_revision=1,
+                    command_id="cmd-rc",
+                    input_payload={"edit_id": "ev1"},
+                    max_steps=8,
+                    max_tokens=1,
+                    max_cost=Decimal("0"),
+                    workspace_id=WS,
+                    library_id=LIB,
+                    business_node_id=LIB,
+                )
+                run_id = str(out["run_id"])
+                await session.commit()
+
+            db.seed(
+                "production_generate_task",
+                tenant_id=TID,
+                workspace_id=WS,
+                task_id="tsk1",
+                library_id=LIB,
+                content_id="c1",
+                mode="video",
+                ratio="9:16",
+                voice="",
+                bgm="",
+                target_duration=15,
+                material_preference="",
+                avatar_id="",
+                knowledge_ids="[]",
+                asset_refs="[]",
+                status="generating",
+                progress=50,
+                cost_points=10,
+                output_key="",
+                cover_key="",
+                ai_label=0,
+                audit_status="pending",
+                error_code="",
+                retry_count=0,
+                idempotency_key="",
+                created_at=now,
+                finished_at=None,
+                updated_at=now,
+                revision=1,
+                model_version_id="",
+                model_snapshot="{}",
+                workflow_run_id=run_id,
+                last_run_version=1,
+                script_revision_ref="",
+                script_snapshot="{}",
+                input_hash=b"\x00" * 32,
+                source_snapshot="{}",
+                points_reservation_id="",
+                billing_command_id="",
+                pricing_policy_id="",
+                prompt_version_id="",
+                workflow_version_id="",
+                approval_ref="",
+                artifact_id="",
+                business_node_id=LIB,
+            )
+            db.seed(
+                "production_edit_version",
+                tenant_id=TID,
+                workspace_id=WS,
+                edit_id="ev1",
+                library_id=LIB,
+                task_id="tsk1",
+                version_no=1,
+                edited_script="",
+                replaced_clips="[]",
+                subtitles="[]",
+                voice="",
+                bgm="",
+                tracks="[]",
+                style_params="{}",
+                status="rendering",
+                is_draft=0,
+                output_key="",
+                created_at=now,
+                updated_at=now,
+                revision=1,
+                parent_edit_id=None,
+                timeline_schema_version="v1",
+                timeline_hash=b"\x00" * 32,
+                source_snapshot="{}",
+                render_run_id=run_id,
+                last_run_version=1,
+                artifact_id="",
+                business_node_id=LIB,
+            )
+            db.conn.commit()
+
+            # 替身渲染端口：末段带 settle，走 handle_render → _advance → settle
+            seen: list[dict] = []
+
+            async def _port(**kw: Any) -> dict:
+                seen.append(kw)
+                return {
+                    "progress": 100,
+                    "settle": {
+                        "actual_points": 10,
+                        "billing_command_id": "render:tsk1",
+                        "output_key": "artifacts/t1/video.mp4",
+                    },
+                }
+
+            external_ports.register_port(CAP_PRODUCTION_RENDER, _port)
+            install_handlers()
+
+            async with _session(db) as session:
+                result = await handle_run_dispatch(
+                    session,
+                    _envelope(
+                        run_id,
+                        owner=ModuleName.PRODUCTION,
+                        run_type="production.render_confirm",
+                        lane="batch",
+                        aggregate_type="production_edit_version",
+                        aggregate_id="ev1",
+                    ),
+                )
+                await session.commit()
+
+            assert result["claimed"] is True
+            assert result["executed"] is True, "render_confirm 执行器必须被真的调用"
+            assert seen and seen[0]["task_id"] == "tsk1"
+            run = db.fetch("production_workflow_run", run_id=run_id)
+            assert run["status"] == "succeeded"
+            task = db.fetch("production_generate_task", task_id="tsk1")
+            assert task["status"] == "ready"
+            # W4 采纳：编辑版本被登记为 ready 且 output_key 落库
+            edit = db.fetch("production_edit_version", tenant_id=TID, edit_id="ev1")
+            assert edit["status"] == "ready", "渲染完成后编辑版本应被采纳（mark_ready）"
+            assert edit["output_key"] == "artifacts/t1/video.mp4"
+        finally:
+            external_ports.reset_ports()
             db.close()

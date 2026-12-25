@@ -68,7 +68,7 @@ const PLAN: PlanView = {
   brand_constraints: null,
   custom_fields: {},
   workflow_run_id: null,
-  revision: 3,
+  revision: '3',
   confirmed_at: null,
   created_at: '2026-12-01T00:00:00+08:00',
   updated_at: '2026-12-01T00:00:00+08:00',
@@ -107,7 +107,7 @@ function primeGets(): void {
         stage: null,
         progress: 100,
         last_event_seq: 4,
-        revision: 1,
+        revision: '1',
         error_code: 'E_EXPORT_RENDER',
         terminal: true,
         created_at: null,
@@ -183,7 +183,7 @@ beforeEach(() => {
     object_key: null,
     download_url: null,
     download_expires_at: null,
-    revision: 1,
+    revision: '1',
     updated_at: '2026-12-13T00:00:00+08:00',
   }
   postMock.mockResolvedValue(acceptedExport())
@@ -231,7 +231,7 @@ describe('导出产物：只有 completed 且带下载地址才算「导出完�
       object_key: 'plan-export/rec-1.xlsx',
       download_url: DOWNLOAD_URL,
       download_expires_at: '2026-12-13T00:05:00+08:00',
-      revision: 2,
+      revision: '2',
     }
 
     const wrapper = await mountPage(['plan_manage', 'content_edit', 'data_view_export'])

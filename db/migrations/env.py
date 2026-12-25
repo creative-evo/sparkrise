@@ -109,7 +109,8 @@ def expected_schema(db):
             rt,
             tuple(re.findall(r"`([^`]+)`", rc)),
         )
-    if len(result) != 185 or any(not v["columns"] for v in result.values()):
+    # CHG-013：W0 DBT-095~098 新增 4 张 insight_market_* 表（185 + 4 = 189）。
+    if len(result) != 189 or any(not v["columns"] for v in result.values()):
         raise RuntimeError("Invalid activated baseline inventory")
     return result
 

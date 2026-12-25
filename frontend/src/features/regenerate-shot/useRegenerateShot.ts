@@ -23,7 +23,7 @@ import { computed, ref } from 'vue'
 import { toApiError } from '@/shared/api/errors'
 import type { ApiError } from '@/shared/api/errors'
 import { newIdempotencyKey } from '@/shared/api/idempotency'
-import type { EditRunAccepted, PointsQuoteView } from '@/shared/api/types'
+import type { EditRunAccepted, PointsQuoteView, Revision } from '@/shared/api/types'
 
 import { requestShotRegeneration, requestShotRegenQuote } from '@/features/edit-timeline/api'
 
@@ -53,7 +53,7 @@ export interface UseRegenerateShotDeps {
   /** 当前编辑版本（可能还没选版本）。 */
   editId: () => string | null
   /** 当前展示的 revision（`EditVersionView.revision`）。 */
-  revision: () => number | null
+  revision: () => Revision | null
 }
 
 export function useRegenerateShot(deps: UseRegenerateShotDeps) {
@@ -62,7 +62,7 @@ export function useRegenerateShot(deps: UseRegenerateShotDeps) {
 
   const quote = ref<PointsQuoteView | null>(null)
   /** 报价时看到的 revision：提交必须与它一致（见文件头）。 */
-  const boundRevision = ref<number | null>(null)
+  const boundRevision = ref<Revision | null>(null)
   const phase = ref<ShotRegenPhase>('idle')
   const error = ref<ApiError | null>(null)
   const accepted = ref<EditRunAccepted | null>(null)
@@ -127,7 +127,8 @@ export function useRegenerateShot(deps: UseRegenerateShotDeps) {
     const editId = deps.editId()
     const currentQuote = quote.value
     const key = idempotencyKey.value
-    if (!editId || !currentQuote || !key || !canSubmit.value) {
+    const bound = boundRevision.value
+    if (!editId || !currentQuote || !key || !canSubmit.value || bound === null) {
       return
     }
     phase.value = 'submitting'
@@ -138,7 +139,7 @@ export function useRegenerateShot(deps: UseRegenerateShotDeps) {
         {
           shot_id: shotId.value.trim(),
           // 关键：报价时看到的那个 revision，不是「现在的」
-          parent_edit_revision: boundRevision.value as number,
+          parent_edit_revision: bound,
           regen_prompt: regenPrompt.value.trim() || null,
           pricing_policy_id: currentQuote.pricing_policy_id,
           quoted_points: currentQuote.cost_points,

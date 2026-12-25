@@ -1,5 +1,9 @@
 """`GET /account/points-accounts`（AC-11）的作用域传参回归测试。
 
+> R5-3（C4）起该接口带 ``limit/cursor`` 走 ``Page{items,next_cursor}``（`31:67`）；
+> 本文件改为显式传分页参数并读 ``resp.items``（旧裸数组仅保留给无分页参数的
+> 旧客户端，兼容分支的完整验证在 `test_ac11_pagination.py`）。
+
 ## 这条测试守的是什么
 
 真实缺陷：会话里选了工作空间时，这个接口**每一次都是 400**。
@@ -58,6 +62,8 @@ def _request(workspace_id: str | None) -> Any:
     return SimpleNamespace(
         state=SimpleNamespace(auth=auth),
         app=SimpleNamespace(state=SimpleNamespace(sr=SimpleNamespace(engine=object()))),
+        # 带分页参数的新客户端请求：路由据此返回 Page 而不是兼容期裸数组
+        query_params={"limit": "50"},
     )
 
 
@@ -76,18 +82,19 @@ def db(monkeypatch: pytest.MonkeyPatch) -> SqliteDB:
 
 async def test_workspace_scope_passes_workspace_id(db: SqliteDB) -> None:
     """会话带 workspace_id：返回 200，且两个账户都在。"""
-    accounts = await billing.list_points_accounts(_request(WORKSPACE))
+    resp = await billing.list_points_accounts(_request(WORKSPACE), limit=50, cursor=None)
+    accounts = resp.items
 
-    kinds = sorted(account.scope_kind for account in accounts)
+    kinds = [account.scope_kind for account in accounts]
     assert kinds == ["tenant", "workspace"], (
-        "AC-11 要求 tenant 与（已选的）workspace 两个作用域都在，"
+        "AC-11 要求 tenant 与（已选的）workspace 两个作用域都在且 tenant 在前，"
         f"实际 {kinds}"
     )
 
 
 async def test_workspace_row_persists_workspace_id(db: SqliteDB) -> None:
     """落库行必须带 `workspace_id`，且 `scope_key` 是裸 id。"""
-    await billing.list_points_accounts(_request(WORKSPACE))
+    await billing.list_points_accounts(_request(WORKSPACE), limit=50, cursor=None)
 
     row = db.fetch("account_points_account", scope_kind="workspace")
     assert row is not None, "没有建出 workspace 作用域的账户（漏传 workspace_id 时仓储会直接抛 E0001）"
@@ -106,9 +113,11 @@ async def test_workspace_row_persists_workspace_id(db: SqliteDB) -> None:
 
 async def test_no_workspace_in_session_returns_only_tenant(db: SqliteDB) -> None:
     """会话没选工作空间：只返回租户账户，不伪造一个 workspace 账户。"""
-    accounts = await billing.list_points_accounts(_request(None))
+    resp = await billing.list_points_accounts(_request(None), limit=50, cursor=None)
+    accounts = resp.items
 
     assert [account.scope_kind for account in accounts] == ["tenant"]
+    assert resp.next_cursor is None
     assert db.count("account_points_account") == 1
 
 
@@ -118,7 +127,7 @@ async def test_missing_capability_is_forbidden(db: SqliteDB) -> None:
     request.state.auth.actor.capabilities = ()
 
     with pytest.raises(Exception) as excinfo:
-        await billing.list_points_accounts(request)
+        await billing.list_points_accounts(request, limit=50, cursor=None)
     # ForbiddenError 是 AppError 子类（中间件统一转信封）
     assert "E0003" in str(getattr(excinfo.value, "code", "")) or getattr(
         excinfo.value, "http_status", 0

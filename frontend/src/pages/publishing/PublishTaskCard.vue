@@ -9,6 +9,7 @@ import { computed } from 'vue'
 
 import type { PublishTaskView } from '@/shared/api/types'
 import { describeOutcome, describeTask } from '@/features/schedule-publish'
+import { safePublishedUrl, taskStatusLabel } from '@/features/publish/rules'
 import Button from '@/shared/ui/Button/Button.vue'
 
 const props = withDefaults(
@@ -25,6 +26,8 @@ const emit = defineEmits<{ reconcile: []; export: [] }>()
 
 const outcome = computed(() => describeOutcome(props.task))
 const title = computed(() => describeTask(props.task))
+/** 只把通过安全校验的 http(s) 地址渲染成外链（拒绝 javascript:/data: 等）。 */
+const safeUrl = computed(() => safePublishedUrl(props.task))
 
 const reconcileReason = computed(() =>
   props.commandKnown ? undefined : '需要原命令号：查单对话框里可以补填',
@@ -41,14 +44,18 @@ const reconcileReason = computed(() =>
     <p class="sr-muted ptask__explain">{{ outcome.explanation }}</p>
 
     <p class="sr-muted ptask__meta">
-      任务 {{ props.task.publish_id }} · 工作流状态 {{ props.task.status }} ·
-      平台结果 {{ props.task.outcome_state }}
+      任务 {{ props.task.publish_id }} · 本地状态 {{ taskStatusLabel(props.task.status) }}
     </p>
 
     <p v-if="props.task.published_url" class="ptask__url">
-      平台地址：<a :href="props.task.published_url" target="_blank" rel="noopener noreferrer">{{
-        props.task.published_url
-      }}</a>
+      平台地址：
+      <a
+        v-if="safeUrl"
+        :href="safeUrl"
+        target="_blank"
+        rel="noopener noreferrer nofollow"
+      >{{ props.task.published_url }}</a>
+      <span v-else>{{ props.task.published_url }}（地址未通过安全校验，未渲染为链接）</span>
     </p>
 
     <div class="sr-row">

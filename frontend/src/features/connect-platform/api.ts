@@ -16,6 +16,7 @@ import type {
   PlatformAccountListResponse,
   PlatformAccountRevocationView,
   PlatformAccountView,
+  Revision,
   RevokePlatformAccountRequest,
   SyncPolicyRequest,
 } from '@/shared/api/types'
@@ -39,13 +40,13 @@ export function bindPlatformAccount(
 export function revokePlatformAccount(
   paId: string,
   body: RevokePlatformAccountRequest,
-  options: { revision: number; idempotencyKey: string },
+  options: { revision: Revision; idempotencyKey: string },
 ): Promise<PlatformAccountRevocationView> {
   return api.post<PlatformAccountRevocationView>(
     `${PLATFORM_ACCOUNTS_PATH}/${paId}/revocations`,
     body,
     {
-      headers: { 'If-Match': String(options.revision) },
+      headers: { 'If-Match': options.revision },
       idempotencyKey: options.idempotencyKey,
     },
   )
@@ -55,13 +56,13 @@ export function revokePlatformAccount(
 export function updateSyncPolicy(
   paId: string,
   body: SyncPolicyRequest,
-  options: { revision: number; idempotencyKey: string },
+  options: { revision: Revision; idempotencyKey: string },
 ): Promise<PlatformAccountView> {
   return api.patch<PlatformAccountView>(
     `${PLATFORM_ACCOUNTS_PATH}/${paId}/sync-policy`,
     body,
     {
-      headers: { 'If-Match': String(options.revision) },
+      headers: { 'If-Match': options.revision },
       idempotencyKey: options.idempotencyKey,
     },
   )

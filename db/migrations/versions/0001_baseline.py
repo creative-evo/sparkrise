@@ -8,8 +8,8 @@ from alembic import op
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
-revision = "0001_baseline"
-down_revision = None
+revision: str = "0001_baseline"
+down_revision: str | None = None
 branch_labels = None
 depends_on = None
 
@@ -23,6 +23,6 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError(
+    raise NotImplementedError(
         "Baseline downgrade refused; preserve current facts and use an approved isolated recovery plan"
     )

@@ -54,7 +54,7 @@ function brandView(brandId: string, overrides: Partial<BrandView> = {}): BrandVi
     logo_rules: {},
     auth_channels: [],
     industry: null,
-    revision: 1,
+    revision: '1',
     tree_revision: null,
     created_at: '2026-12-01T00:00:00+00:00',
     updated_at: '2026-12-02T00:00:00+00:00',
@@ -84,8 +84,8 @@ function nodesFixture(): BusinessNodeView[] {
     profile_kind: null,
     attributes: {},
     sort_order: index,
-    revision: 1,
-    tree_revision: 7,
+    revision: '1',
+    tree_revision: '7',
     ...node,
   })) as BusinessNodeView[]
 }
@@ -116,7 +116,7 @@ function assetView(index: number, businessNodeId: string): AssetView {
     degraded: false,
     error_code: null,
     current_version_id: null,
-    revision: 1,
+    revision: '1',
     created_at: '2026-12-13T00:00:00Z',
     updated_at: '2026-12-13T00:00:00Z',
   }
@@ -132,7 +132,11 @@ function primeApi(brandList: BrandView[] = BRANDS): void {
   getMock.mockImplementation(async (path: string, options?: { query?: Record<string, unknown> }) => {
     const query = options?.query ?? {}
     if (path === '/api/v1/asset/brands') {
-      return { items: brandList, next_cursor: null }
+      // 按 limit/cursor 返回分页（与后端 Page<BrandView> 一致），适配品牌有界游标加载
+      const limit = typeof query.limit === 'number' ? query.limit : 50
+      const start = typeof query.cursor === 'string' && query.cursor !== '' ? Number(query.cursor) : 0
+      const items = brandList.slice(start, start + limit)
+      return { items, next_cursor: start + limit < brandList.length ? String(start + limit) : null }
     }
     if (path === '/api/v1/asset/business-nodes') {
       return { items: nodesFixture(), next_cursor: null }
@@ -155,7 +159,7 @@ function primeApi(brandList: BrandView[] = BRANDS): void {
   postMock.mockImplementation(async (path: string, body?: Record<string, unknown>) => {
     if (path === '/api/v1/ai/brands') {
       const target = (brandList[0] ?? BRANDS[0])!
-      return { ...target, logo_rules: body?.logo_rules ?? {}, revision: target.revision + 1 }
+      return { ...target, logo_rules: body?.logo_rules ?? {}, revision: (BigInt(target.revision) + 1n).toString() }
     }
     throw new Error(`unexpected path ${path}`)
   })

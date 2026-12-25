@@ -29,8 +29,8 @@
  *
  * | 原型文案 | 真实情况 | 本页写法 |
  * | --- | --- | --- |
- * | 导入后「分析报告已生成」 | `IN-01` 只是 202 收下文件，解析在 worker；本环境 `insight.import` 端口未注册，解析会失败 | 「已导入文件：**文件名** · 批次已受理，解析完成后指标才会更新」+ run 真实状态/错误码 |
- * | 同步后「数据同步完成」 | `IN-03` 只受理，拉数在 worker；`insight.sync` 端口未注册，run 会失败 | 「同步已受理，受理时间：HH:MM」+ run 真实状态/错误码 |
+ * | 导入后「分析报告已生成」 | `IN-01` 只是 202 收下文件，解析在 worker；受理 ≠ 完成 | 「已导入文件：**文件名** · 批次已受理，解析完成后指标才会更新」+ run 真实状态/错误码 |
+ * | 同步后「数据同步完成」 | `IN-03` 只受理，拉数在 worker；受理 ≠ 完成 | 「同步已受理，受理时间：HH:MM」+ run 真实状态/错误码 |
  *
  * 这两条是原型自身的缺陷（把「受理」写成「完成」），照抄会让用户以为
  * 数据已经进来了 —— 所以保留原型的前半句，把后半句换成可核对的事实。
@@ -91,12 +91,14 @@ import {
 } from '@/features/insight'
 import type { ContentRow, Trend } from '@/features/insight'
 import {
+  BENCHMARK_RUN_KEY,
   createMetricSyncRequest,
   createReportRequest,
   getInsightRun,
   getReport,
   listMetricObservations,
 } from '@/features/insight'
+import BenchmarkPanel from '@/features/insight/BenchmarkPanel.vue'
 import { ImportPanel } from '@/features/import-metrics'
 import { authStatusLabel, platformLabel, usePlatformAccounts } from '@/features/connect-platform'
 import Dialog from '@/shared/ui/Dialog/Dialog.vue'
@@ -875,9 +877,6 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
               <p v-if="reportRunFailed" class="hint hint--error">
                 报告生成失败<template v-if="reportRun?.error_code">：<code>{{ errorCodeLabel(reportRun.error_code) }}</code></template>
                 <template v-if="reportRun">（run {{ statusLabel(reportRun.status) }}）</template>。
-                <template v-if="reportRun?.error_code === 'PortNotConfiguredError'">
-                  本环境未注册 insight.report 端口（未接入模型），结论不会被回填。
-                </template>
                 结论保持为空，不编造效果。
               </p>
               <p v-else-if="!report" class="small muted">正在读取报告…</p>
@@ -920,6 +919,28 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
               IN-07 目前只受理命令、不改计划（destination=plan 不可路由 + 无执行器），
               所以此按钮禁用：不给你一个「已应用到规划」的假回执。
             </p>
+          </section>
+
+          <!-- 5b. 右栏：行业对标（W4 独立区；内部状态自持，不影响上面的 AI 分析报告） -->
+          <section class="panel" data-testid="insight-benchmark">
+            <div class="panel-head">
+              <div>
+                <h3>行业对标</h3>
+                <div class="sub">两步式：先检查样本，再生成对标报告（热门样本参考，不做行业分位/排名）</div>
+              </div>
+            </div>
+            <BenchmarkPanel
+              :rows="rows"
+              :range="range"
+              :caliber-versions="caliberVersions"
+              :can-write="canWrite"
+              :write-reason="writeReason"
+              :library-id="session.libraryId"
+              :title-of="titleOf"
+              :poll-run="pollRun"
+              :run-snapshot="runSnapshots[BENCHMARK_RUN_KEY] ?? null"
+              :run-error="runErrors[BENCHMARK_RUN_KEY] ?? null"
+            />
           </section>
 
           <!-- 6. 右栏：授权与同步 -->
@@ -1031,8 +1052,8 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
           <button class="btn-ghost btn-sm" type="button" @click="closeMaterial">关闭</button>
         </div>
         <p class="small muted">
-          单素材的「AI 结论」来自 IN-05/IN-06；本环境 insight.report 端口未注册，
-          报告会停在失败态并显示真实错误码，不会被写成「已生成」。
+          单素材的「AI 结论」来自 IN-05/IN-06；报告未完成或证据不足时结论保持为空，
+          不编造效果（真实失败原因与错误码会在报告状态里如实显示）。
         </p>
         <p class="small muted">
           该素材本窗口合计：{{ formatInteger(materialTotals?.plays ?? null) }} 播放 ·

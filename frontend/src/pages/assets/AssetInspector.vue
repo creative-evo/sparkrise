@@ -29,6 +29,7 @@ import type {
   BrandView,
   CategoryView,
   Page,
+  Revision,
 } from '@/shared/api/types'
 import { formatBytes } from '@/features/upload-asset/validate'
 import { createAssetUploader, describeUploadError } from '@/features/upload-asset/uploader'
@@ -47,7 +48,7 @@ const props = defineProps<{
   /** 品牌真实名称（业务节点 `display_name`）：档案表没有 name 列，靠它兜底。 */
   brandName?: string
   brandUnavailableReason?: string
-  treeRevision?: number | null
+  treeRevision?: Revision | null
   /** 打开时先落在哪个 tab（原型 `?tab=brand` 别名）。 */
   initialTab?: 'detail' | 'brand'
   /** 可勾选的项目标签候选（来自本页已加载素材的汇总，不在前端编造词表）。 */
@@ -250,7 +251,7 @@ async function save(): Promise<void> {
   conflict.value = false
   try {
     const updated = await api.patch<AssetView>(`/api/v1/asset/assets/${asset.asset_id}`, patch, {
-      headers: { 'If-Match': String(asset.revision) },
+      headers: { 'If-Match': asset.revision },
       idempotencyKey: true,
     })
     emit('updated', updated)

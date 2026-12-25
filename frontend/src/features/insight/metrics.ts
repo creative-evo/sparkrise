@@ -15,7 +15,7 @@
  *    而不是拿本期跟 0 比出一个 +∞%。
  */
 
-import type { MetricObservationView } from '@/shared/api/types'
+import type { BenchmarkSampleSummary, MetricObservationView } from '@/shared/api/types'
 
 /** 缺失 / 不可计算时的统一占位符。**不是 0**。 */
 export const EMPTY_TEXT = '—'
@@ -596,5 +596,383 @@ export function extractReportSections(evidence: readonly unknown[]): Record<Repo
     }
   }
   return out
+}
+
+// ---------------------------------------------------------------------------
+// W4 行业对标：R5 观察时长分档 + 证据行解析 / 差异格式化 / 样本摘要 / 限制
+// ---------------------------------------------------------------------------
+
+/** 发布后观察时长分档（R5：展示型参数，缺省 `all`；不控制取数窗口）。 */
+export const OBSERVATION_AGE_VALUES = [
+  'all',
+  'le3d',
+  '4-7d',
+  '8-14d',
+  '15-30d',
+  'gt30d',
+] as const
+
+export type ObservationAge = (typeof OBSERVATION_AGE_VALUES)[number]
+
+const OBSERVATION_AGE_LABELS: Readonly<Record<ObservationAge, string>> = {
+  all: '全部（不按观察时长展示分档）',
+  le3d: '发布后 3 天以内',
+  '4-7d': '发布后 4–7 天',
+  '8-14d': '发布后 8–14 天',
+  '15-30d': '发布后 15–30 天',
+  gt30d: '发布后 30 天以上',
+}
+
+/** R5 观察时长编码 → 中文（未知值落固定文案，不回显原值）。 */
+export function observationAgeLabel(raw: string | null | undefined): string {
+  return raw && (OBSERVATION_AGE_VALUES as readonly string[]).includes(raw)
+    ? OBSERVATION_AGE_LABELS[raw as ObservationAge]
+    : '未识别分档'
+}
+
+const BENCHMARK_METRIC_LABELS: Readonly<Record<string, string>> = {
+  likes: '点赞',
+  comments: '评论',
+  shares: '分享',
+  views: '播放量',
+}
+
+/** 对标指标编码 → 中文标签（未知指标原样展示，不猜近义词）。 */
+export function benchmarkMetricLabel(metric: string): string {
+  return BENCHMARK_METRIC_LABELS[metric] ?? metric
+}
+
+export interface BenchmarkRow {
+  /** 指标编码（`likes` / `comments` / `shares`…） */
+  metric: string
+  /** 中文标签（点赞 / 评论 / 分享） */
+  metricLabel: string
+  /** 十进制字符串；`null` = 未提供/未下发（显示「—」，不是 0） */
+  selfValue: string | null
+  median: string | null
+  q1: string | null
+  q3: string | null
+  absDiff: string | null
+  relChange: string | null
+  nWorks: number | null
+  nAuthors: number | null
+  /** 逐指标剔除计数（固定键；未知键忽略） */
+  exclusions: Record<string, number>
+}
+
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function decimalField(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const text = value.trim()
+    return text.length > 0 ? text : null
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value)
+  }
+  return null
+}
+
+function countField(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.trunc(value)
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? Math.trunc(parsed) : null
+  }
+  return null
+}
+
+function exclusionRecord(value: unknown): Record<string, number> {
+  const record = recordOf(value)
+  if (!record) {
+    return {}
+  }
+  const out: Record<string, number> = {}
+  for (const [key, raw] of Object.entries(record)) {
+    const count = countField(raw)
+    if (count !== null && count >= 0) {
+      out[key] = count
+    }
+  }
+  return out
+}
+
+/**
+ * 从 `IN-06` 的 `evidence` 里解析确定性的对标指标行（防御式）。
+ *
+ * 服务端对 `industry_benchmark` 生成的 evidence 是固定数组：每个指标一条
+ * `{metric,self_value,median,q1,q3,abs_diff,rel_change,n_works,n_authors,exclusions}`
+ * 外加一条 `metric='sample'` 的样本摘要行——样本摘要行不是指标行，跳过；
+ * 非法/缺字段的条目忽略，绝不抛错。
+ */
+export function parseBenchmarkRows(evidence: readonly unknown[]): BenchmarkRow[] {
+  const rows: BenchmarkRow[] = []
+  for (const item of evidence ?? []) {
+    const record = recordOf(item)
+    if (!record) {
+      continue
+    }
+    const metric = typeof record.metric === 'string' ? record.metric.trim() : ''
+    if (!metric || metric === 'sample') {
+      continue
+    }
+    const hasStatField = [
+      'self_value',
+      'median',
+      'q1',
+      'q3',
+      'abs_diff',
+      'rel_change',
+      'n_works',
+      'n_authors',
+      'exclusions',
+    ].some((key) => key in record)
+    if (!hasStatField) {
+      continue
+    }
+    rows.push({
+      metric,
+      metricLabel: benchmarkMetricLabel(metric),
+      selfValue: decimalField(record.self_value),
+      median: decimalField(record.median),
+      q1: decimalField(record.q1),
+      q3: decimalField(record.q3),
+      absDiff: decimalField(record.abs_diff),
+      relChange: decimalField(record.rel_change),
+      nWorks: countField(record.n_works),
+      nAuthors: countField(record.n_authors),
+      exclusions: exclusionRecord(record.exclusions),
+    })
+  }
+  return rows
+}
+
+export interface BenchmarkDiff {
+  /** 相对差文本：`+100.0%` / `-12.5%`；缺失 → `—` */
+  relative: string
+  /** 绝对差文本：带符号的十进制字符串；缺失 → `—` */
+  absolute: string
+  /** 备注（零中位数时说明只显示绝对差） */
+  note: string | null
+}
+
+function stripLeadingZeros(text: string): string {
+  const trimmed = text.replace(/^0+(?=\d)/, '')
+  return trimmed.length > 0 ? trimmed : '0'
+}
+
+function incrementDigits(intPart: string): string {
+  const digits = intPart.split('')
+  let cursor = digits.length - 1
+  while (cursor >= 0) {
+    const value = Number(digits[cursor])
+    if (value < 9) {
+      digits[cursor] = String(value + 1)
+      return digits.join('')
+    }
+    digits[cursor] = '0'
+    cursor -= 1
+  }
+  return `1${digits.join('')}`
+}
+
+/**
+ * `rel_change`（如 `1` / `-0.125`，4 位十进制字符串）→ 百分比文本（1 位小数）。
+ *
+ * 纯字符串十进制移位 + ROUND_HALF_UP，不经过 `Number`（避免大数/浮点丢精度）。
+ */
+function relativePercentText(raw: string): string | null {
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(raw.trim())
+  if (!match) {
+    return null
+  }
+  const negative = match[1] === '-'
+  const intPart = match[2] ?? '0'
+  const fracPart = match[3] ?? ''
+  const digits = intPart + fracPart
+  const point = intPart.length + 2
+  let integer: string
+  let fraction: string
+  if (point <= digits.length) {
+    integer = digits.slice(0, point)
+    fraction = digits.slice(point)
+  } else {
+    integer = digits + '0'.repeat(point - digits.length)
+    fraction = ''
+  }
+  integer = stripLeadingZeros(integer)
+  let first = fraction[0] ?? '0'
+  const second = fraction[1] ?? '0'
+  if (second >= '5') {
+    if (first === '9') {
+      first = '0'
+      integer = incrementDigits(integer)
+    } else {
+      first = String(Number(first) + 1)
+    }
+  }
+  const zero = integer === '0' && first === '0'
+  const sign = zero ? '' : negative ? '-' : '+'
+  return `${sign}${integer}.${first}%`
+}
+
+function signedDecimal(raw: string | null): string {
+  if (raw === null) {
+    return EMPTY_TEXT
+  }
+  const text = raw.trim()
+  if (!text) {
+    return EMPTY_TEXT
+  }
+  if (text.startsWith('-') || text.startsWith('+')) {
+    return text
+  }
+  if (/^0+(\.0+)?$/.test(text)) {
+    return '0'
+  }
+  return `+${text}`
+}
+
+/**
+ * 差异列展示：相对差 + 绝对差 + 零中位数备注。
+ *
+ * `rel_change == null && median == '0'` → 相对差 `—` + 备注
+ * "样本中位数为 0，仅显示绝对差"（绝不算出一个 ÷0 的假百分比）。
+ */
+export function formatBenchmarkDiff(
+  row: Pick<BenchmarkRow, 'relChange' | 'absDiff' | 'median'>,
+): BenchmarkDiff {
+  const absolute = signedDecimal(row.absDiff)
+  if (row.relChange === null) {
+    return {
+      relative: EMPTY_TEXT,
+      absolute,
+      note: row.median === '0' ? '样本中位数为 0，仅显示绝对差' : null,
+    }
+  }
+  return {
+    relative: relativePercentText(row.relChange) ?? EMPTY_TEXT,
+    absolute,
+    note: null,
+  }
+}
+
+/**
+ * 样本摘要一句话：
+ * `有效作品 42 条 / 作者 15 位 · 窗口 2026-12-01~2026-12-07（Asia/Shanghai）· 来源：…`
+ * `sample_bias=true` 时追加「偏样本」标记。
+ */
+export function formatSampleSummary(summary: BenchmarkSampleSummary | null | undefined): string {
+  if (!summary) {
+    return ''
+  }
+  const nWorks = typeof summary.n_works === 'number' ? summary.n_works : EMPTY_TEXT
+  const nAuthors = typeof summary.n_authors === 'number' ? summary.n_authors : EMPTY_TEXT
+  const window = summary.window
+  const hasWindow = Boolean(window && window.start && window.end)
+  const windowText = hasWindow
+    ? `窗口 ${window!.start}~${window!.end}${window!.timezone ? `（${window!.timezone}）` : ''}`
+    : '窗口未提供'
+  const source = summary.source_label?.trim() ? summary.source_label.trim() : '未提供'
+  const tail = hasWindow ? `${windowText}· 来源：${source}` : `${windowText} · 来源：${source}`
+  const base = `有效作品 ${nWorks} 条 / 作者 ${nAuthors} 位 · ${tail}`
+  return summary.sample_bias ? `${base} · 偏样本` : base
+}
+
+/** 剔除类别的分组标签（insufficient/partial 汇总用；固定顺序）。 */
+const EXCLUSION_GROUPS: readonly { label: string; keys: readonly string[] }[] = [
+  { label: '缺失', keys: ['missing_value'] },
+  { label: '估算', keys: ['estimated'] },
+  { label: '重复快照', keys: ['duplicate_snapshot'] },
+  { label: '自身样本', keys: ['self_sample'] },
+  {
+    label: '不可比',
+    keys: [
+      'not_comparable_caliber',
+      'not_comparable_provider',
+      'not_comparable_window',
+      'cross_timezone',
+      'missing_author',
+    ],
+  },
+  { label: '非算术', keys: ['non_arithmetic'] },
+  { label: '作者权重截断', keys: ['author_cap'] },
+]
+
+function exclusionSummary(exclusions: Record<string, number>): string {
+  const parts: string[] = []
+  for (const group of EXCLUSION_GROUPS) {
+    const total = group.keys.reduce((sum, key) => sum + (exclusions[key] ?? 0), 0)
+    if (total > 0) {
+      parts.push(`${group.label} ${total}`)
+    }
+  }
+  return parts.join(' / ')
+}
+
+/** 单指标剔除原因文本（如 `缺失 3 / 估算 1 / 不可比 2`）；无剔除 → `''`。 */
+export function benchmarkExclusionsText(exclusions: Record<string, number>): string {
+  return exclusionSummary(exclusions ?? {})
+}
+
+/**
+ * 限制与剔除的可读行：
+ * - `summary.limitations[]`（去重）；
+ * - 状态原因：`insufficient` 汇总各指标 `exclusions` 成
+ *   "缺失 N / 估算 N / 重复快照 N / 自身样本 N / 不可比 N"；
+ * - `invalid` 明确写数字校验未通过、报告作废。
+ */
+export function benchmarkLimitations(
+  summary: BenchmarkSampleSummary | null | undefined,
+  status: string | null | undefined,
+  rows: readonly BenchmarkRow[] = [],
+): string[] {
+  const lines: string[] = []
+  const seen = new Set<string>()
+  const add = (text: string | null | undefined): void => {
+    const value = (text ?? '').trim()
+    if (value && !seen.has(value)) {
+      seen.add(value)
+      lines.push(value)
+    }
+  }
+  for (const item of summary?.limitations ?? []) {
+    if (typeof item === 'string') {
+      add(item)
+    }
+  }
+  if (status === 'invalid') {
+    add('数字校验未通过：模型输出与快照数字不一致，报告作废，不展示模型文字')
+  } else if (status === 'insufficient') {
+    add('样本不足（<30 条或 <10 位作者）：未下发中位数/四分位/差异，未调用模型')
+    for (const row of rows) {
+      const text = exclusionSummary(row.exclusions)
+      if (text) {
+        add(`${row.metricLabel}：${text}`)
+      }
+    }
+  } else if (status === 'partial') {
+    add('证据状态为「部分可比」：仅作样本参考，不做行业分位或排名')
+    for (const row of rows) {
+      const text = exclusionSummary(row.exclusions)
+      if (text) {
+        add(`${row.metricLabel} 剔除：${text}`)
+      }
+    }
+  } else {
+    for (const row of rows) {
+      const text = exclusionSummary(row.exclusions)
+      if (text) {
+        add(`${row.metricLabel} 剔除：${text}`)
+      }
+    }
+  }
+  return lines
 }
 

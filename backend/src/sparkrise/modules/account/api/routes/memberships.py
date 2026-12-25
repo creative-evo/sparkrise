@@ -40,6 +40,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.modules.account.api.routes.billing import current_scope
 from sparkrise.modules.account.api.routes.pagination import (
     Page,
@@ -90,7 +91,7 @@ class MembershipView(BaseModel):
     role_code: str
     status: str
     permission_version: int
-    revision: int
+    revision: RevisionInt
     grants: list[GrantSummary] = []
 
 
@@ -106,7 +107,7 @@ class MembershipPatchRequest(BaseModel):
     membership_id: str = Field(min_length=1, max_length=150)
     role_code: str | None = Field(default=None, max_length=64)
     status: str | None = Field(default=None, max_length=16)
-    expected_revision: int = Field(ge=1)
+    expected_revision: RevisionInt = Field(ge=1)
 
 
 # ---------------------------------------------------------------------------

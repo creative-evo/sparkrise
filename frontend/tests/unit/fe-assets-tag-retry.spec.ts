@@ -78,7 +78,7 @@ function makeAsset(overrides: Partial<AssetView> = {}): AssetView {
     degraded: false,
     error_code: null,
     current_version_id: 'ver-3',
-    revision: 4,
+    revision: '4',
     created_at: '2026-12-10T00:00:00Z',
     updated_at: '2026-12-10T00:00:00Z',
     ...overrides,
@@ -96,8 +96,8 @@ function makeNode(overrides: Partial<BusinessNodeView> = {}): BusinessNodeView {
     asset_count: 0,
     attributes: {},
     sort_order: 0,
-    revision: 1,
-    tree_revision: 9,
+    revision: '1',
+    tree_revision: '9',
     ...overrides,
   }
 }
@@ -110,9 +110,9 @@ function makeCategory(overrides: Partial<CategoryView> = {}): CategoryView {
     type_hint: null,
     sort_order: 0,
     depth: 0,
-    path_revision: 1,
+    path_revision: '1',
     business_node_id: 'node-proj',
-    revision: 2,
+    revision: '2',
     created_at: '2026-12-10T00:00:00Z',
     updated_at: '2026-12-10T00:00:00Z',
     ...overrides,
@@ -130,8 +130,8 @@ function makeVersion(overrides: Partial<AssetVersionView> = {}): AssetVersionVie
     mime: 'image/png',
     operator: 'acc-1',
     note: null,
-    source_revision: 4,
-    revision: 1,
+    source_revision: '4',
+    revision: '1',
     created_at: '2026-12-10T00:00:00Z',
     ...overrides,
   }
@@ -376,9 +376,9 @@ describe('标签树写操作', () => {
 
 describe('项目标签勾选', () => {
   it('勾选后 PATCH body 含 project_tags，If-Match 用当前 revision', async () => {
-    const asset = makeAsset({ project_tags: ['双十一'], revision: 4 })
+    const asset = makeAsset({ project_tags: ['双十一'], revision: '4' })
     primeApi({ assets: [asset], categories: [makeCategory()] })
-    patchMock.mockResolvedValue(makeAsset({ project_tags: ['双十一', '预售'], revision: 5 }))
+    patchMock.mockResolvedValue(makeAsset({ project_tags: ['双十一', '预售'], revision: '5' }))
     const { wrapper } = await mountAssetsPage()
 
     await findButton(wrapper, '查看').trigger('click')
@@ -416,7 +416,7 @@ describe('项目标签勾选', () => {
    * 想再选回来只能重新打字。
    */
   it('取消勾选后 chip 仍留在候选里（不选中 ≠ 不存在）', async () => {
-    const asset = makeAsset({ project_tags: ['双十一'], revision: 4 })
+    const asset = makeAsset({ project_tags: ['双十一'], revision: '4' })
     primeApi({ assets: [asset], categories: [makeCategory()] })
     const { wrapper } = await mountAssetsPage()
 

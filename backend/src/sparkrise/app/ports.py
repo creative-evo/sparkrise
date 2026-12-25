@@ -34,8 +34,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Mapping
 from sparkrise.common.contracts.observations import ObservationPort
 
+from sparkrise.modules.account.infrastructure.adapters.authorization_port import (
+    AccountAuthorizationAdapter,
+)
 from sparkrise.modules.account.infrastructure.adapters.points_port import (
     AccountPointsPort,
+)
+from sparkrise.modules.plan.infrastructure.adapters.suggestion_apply import (
+    PlanSuggestionApplyAdapter,
 )
 from sparkrise.modules.ai.infrastructure.adapters.model_catalog import (
     AiModelCatalogAdapter,
@@ -45,6 +51,9 @@ from sparkrise.modules.asset.infrastructure.adapters.business_node_lookup import
 )
 from sparkrise.modules.asset.infrastructure.adapters.export_records import (
     AssetExportRecordAdapter,
+)
+from sparkrise.modules.asset.infrastructure.adapters.render_media import (
+    AssetRenderMediaAdapter,
 )
 from sparkrise.modules.production.infrastructure.adapters.viral_handoff import (
     ProductionViralHandoffAdapter,
@@ -64,12 +73,21 @@ from sparkrise.modules.viral.application.queries.run_observation import build_ru
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
 
+    from sparkrise.modules.account.application.ports.authorization import (
+        AuthorizationPort,
+    )
     from sparkrise.modules.account.application.ports.points import PointsPort
     from sparkrise.modules.ai.application.ports.model_catalog import AiModelCatalogPort
     from sparkrise.modules.asset.application.ports.business_node_lookup import (
         BusinessNodeLookupPort,
     )
     from sparkrise.modules.plan.application.ports.export_records import ExportRecordPort
+    from sparkrise.modules.plan.application.ports.suggestion_apply import (
+        SuggestionApplyPort,
+    )
+    from sparkrise.modules.production.application.ports.render_media import (
+        RenderMediaPort,
+    )
     from sparkrise.modules.production.application.ports.viral_handoff import (
         ViralHandoffPort,
     )
@@ -87,9 +105,15 @@ class Ports:
     model_catalog: AiModelCatalogPort
     #: asset → plan：导出记录（`PL-08` 建/完成、`PL-11` 查）
     export_records: ExportRecordPort
+    #: account：当前授权只读复核（跨模块写前重验，不返回行/会话）
+    authorization: AuthorizationPort
+    #: plan：应用 insight 建议（`IN-07` 唯一写入口；plan 自开 UoW）
+    suggestion_apply: SuggestionApplyPort
     observation_scope: ObservationScopeProvider | None = None
     observations: Mapping[str, ObservationPort] = field(default_factory=dict)
     private_observations: PrivateRunObservation | None = None
+    #: asset → production：brandvault 出片的品牌 / 素材解析与结算前许可复核
+    render_media: RenderMediaPort | None = None
     #: asset → conversation：业务节点存在性只读复核（D-2 CH-01 建会话）
     business_node_lookup: BusinessNodeLookupPort | None = None
 
@@ -98,6 +122,7 @@ def build_ports(engine: AsyncEngine) -> Ports:
     """按 engine 构造全部跨模块端口。**engine 未就绪时不要调用**。"""
     points = AccountPointsPort(engine)
     private = PrivateRunObservation(engine)
+    authorization = AccountAuthorizationAdapter(engine)
     return Ports(
         points=points,
         # 交接必须能冻结点数，所以把 points 注入进去——
@@ -107,6 +132,10 @@ def build_ports(engine: AsyncEngine) -> Ports:
         model_catalog=AiModelCatalogAdapter(engine),
         # 导出记录端口同样自带 UoW（`AGENTS.md`：禁止跨模块共享 Session）
         export_records=AssetExportRecordAdapter(engine),
+        # 当前写权复核：plan 只认 Protocol，不查 account_* 表
+        authorization=authorization,
+        # 应用建议：注入 account 的授权端口（而非让 plan 自己找实现）
+        suggestion_apply=PlanSuggestionApplyAdapter(engine, authz=authorization),
         observation_scope=ObservationScopeProvider(AccountObservationScope(engine), AssetObservationScope(engine)),
         observations=MappingProxyType({
             "account": AccountRunObservation(engine), "asset": asset_reader(engine), "plan": plan_reader(engine),
@@ -114,5 +143,6 @@ def build_ports(engine: AsyncEngine) -> Ports:
             "insight": insight_reader(engine), "viral": viral_reader(engine), "conversation": private,
         }),
         private_observations=private,
+        render_media=AssetRenderMediaAdapter(engine),
         business_node_lookup=AssetBusinessNodeLookupAdapter(engine),
     )

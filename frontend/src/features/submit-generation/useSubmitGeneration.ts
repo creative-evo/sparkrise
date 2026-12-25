@@ -23,6 +23,7 @@
 
 import { computed, onScopeDispose, ref } from 'vue'
 
+import { openRunStream, type RunStreamHandle } from '@/app/providers/sse'
 import { toApiError } from '@/shared/api/errors'
 import type { ApiError } from '@/shared/api/errors'
 import { newIdempotencyKey } from '@/shared/api/idempotency'
@@ -181,7 +182,7 @@ export function useSubmitGeneration(options: UseSubmitGenerationOptions) {
     dialogOpen.value = false
     // 成功即清除：这一次业务意图已经落地，下一次生成必须是新键
     idempotencyKey.value = null
-    startPolling(result.status_url)
+    startStream(result.events_url, result.status_url)
   }
 
   /** 结果未知时再查一次（用户点「重新核对」）。 */
@@ -210,6 +211,7 @@ export function useSubmitGeneration(options: UseSubmitGenerationOptions) {
   const runError = ref<string | null>(null)
   let timer: ReturnType<typeof setInterval> | null = null
   let inflight: AbortController | null = null
+  let stream: RunStreamHandle | null = null
 
   function stopPolling(): void {
     if (timer !== null) {
@@ -220,10 +222,58 @@ export function useSubmitGeneration(options: UseSubmitGenerationOptions) {
     inflight = null
   }
 
+  function stopStream(): void {
+    stream?.close()
+    stream = null
+  }
+
+  function stopObserving(): void {
+    stopStream()
+    stopPolling()
+  }
+
   function startPolling(statusUrl: string): void {
     stopPolling()
     void pollOnce(statusUrl)
     timer = setInterval(() => void pollOnce(statusUrl), 4000)
+  }
+
+  /** W5：优先用 run SSE（`events_url`）拿真实进度；SSE 不可用则回退轮询。 */
+  function startStream(eventsUrl: string, statusUrl: string): void {
+    stopObserving()
+    let handle: RunStreamHandle | null = null
+    let fellBack = false
+    const fallback = (): void => {
+      if (fellBack) return
+      fellBack = true
+      handle?.close()
+      if (stream === handle) stream = null
+      startPolling(statusUrl)
+    }
+    try {
+      handle = openRunStream(eventsUrl, {
+        getEpoch: () => (accepted.value?.task_id === undefined ? -1 : 1),
+        onSnapshot: (snapshot) => {
+          runSnapshot.value = snapshot as unknown as RunSnapshot
+          runError.value = null
+          if (snapshot.terminal) {
+            handle?.close()
+            if (stream === handle) stream = null
+          }
+        },
+        onEvent: () => {
+          runError.value = null
+        },
+        onConnection: (connection) => {
+          // SSE 立刻断（网络/不支持）→ 回退 status_url 轮询（服务端快照仍是真值）
+          if (connection.state === 'reconnecting') fallback()
+        },
+        onFatal: fallback,
+      })
+      stream = handle
+    } catch {
+      fallback()
+    }
   }
 
   async function pollOnce(statusUrl: string): Promise<void> {
@@ -252,7 +302,7 @@ export function useSubmitGeneration(options: UseSubmitGenerationOptions) {
     }
   }
 
-  onScopeDispose(stopPolling)
+  onScopeDispose(stopObserving)
 
   // -------------------------------------------------------------------------
   // 收尾
@@ -280,7 +330,7 @@ export function useSubmitGeneration(options: UseSubmitGenerationOptions) {
 
   /** 受理后再生成一次：清掉上一轮报价与结果，等页面重新报价。 */
   function reset(): void {
-    stopPolling()
+    stopObserving()
     quote.value = null
     idempotencyKey.value = null
     accepted.value = null

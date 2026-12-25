@@ -38,6 +38,7 @@ from sparkrise.common.contracts.errors import (
     UnauthenticatedError,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.modules.account.application.admin_session_service import (
     admin_cookie_attrs,
@@ -166,7 +167,7 @@ class TenantSummary(BaseModel):
     tenant_id: str
     name: str
     status: str
-    revision: int
+    revision: RevisionInt
     settings_version: str
     created_at: str
     updated_at: str

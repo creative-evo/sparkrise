@@ -41,6 +41,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.contracts.run_refs import run_links
 from sparkrise.common.db import session_scope
 from sparkrise.common.workflow import WorkflowRunRepository
@@ -111,7 +112,7 @@ class EditVersionView(BaseModel):
     parent_edit_id: str | None
     artifact_id: str | None
     has_output: bool
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     updated_at: datetime
 
@@ -141,7 +142,7 @@ class ShotRegenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     shot_id: str = Field(min_length=1, max_length=150)
-    parent_edit_revision: int = Field(ge=1)
+    parent_edit_revision: RevisionInt = Field(ge=1)
     regen_prompt: str | None = Field(default=None, max_length=8000)
     model_version_id: str | None = Field(default=None, max_length=150)
     pricing_policy_id: str | None = Field(default=None, max_length=150)
@@ -155,7 +156,7 @@ class AudioRegenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: str = Field(pattern="^(voice|bgm)$")
-    expected_revision: int = Field(ge=1)
+    expected_revision: RevisionInt = Field(ge=1)
     voice: str | None = Field(default=None, max_length=512)
     bgm: str | None = Field(default=None, max_length=512)
     pricing_policy_id: str | None = Field(default=None, max_length=150)
@@ -361,6 +362,11 @@ async def confirm_edit_version(
     scope.require(Capability.CONTENT_EDIT)
     key = idempotency_key(request, body.command_id)
     expected = if_match_revision(request)
+
+    # BUG-07（66 §24.2）：本 run_type 还没有执行器时**受理前就拒绝**，
+    # 不能先建 run 再让它在「没人执行」的队列里滞留（建了 run 也永远不会
+    # 完成，状态停在 running，前端误以为在渲染）。
+    _reject_if_no_executor("production.render_confirm")
 
     runs = WorkflowRunRepository("production")
     async with session_scope(engine_of(request)) as db:
@@ -819,6 +825,25 @@ def _require_priced(policy_id: str | None, points: int, what: str) -> None:
         raise PolicyNotConfiguredError(
             message=f"{what}未配置动作定价，暂不发起供应商请求",
             reason=ReasonCode.POLICY_MISSING,
+        )
+
+
+def _reject_if_no_executor(run_type: str) -> None:
+    """BUG-07：该 run_type 没有登记执行器 → 受理前 503 拒绝。
+
+    不能先建 run 再让它滞留在「没人执行」的状态：run 永远 running，
+    前端误以为在渲染。等执行器真正落地后自动放行（同一函数无需改）。
+    """
+    from sparkrise.common.contracts.errors import DependencyUnavailableError
+    from sparkrise.runtime.task_handlers import RUN_EXECUTOR_MAP
+
+    if ("production", run_type) not in RUN_EXECUTOR_MAP:
+        raise DependencyUnavailableError(
+            message=(
+                f"该渲染操作暂不可用：执行器尚未上线，请联系运维开通后重试"
+                f"（需要：{run_type} 的执行器）"
+            ),
+            reason=ReasonCode.NOT_IMPLEMENTED,
         )
 
 

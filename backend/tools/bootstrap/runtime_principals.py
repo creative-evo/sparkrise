@@ -55,8 +55,9 @@ def inventory(db):
             if table in result:
                 raise ValueError("duplicate table")
             result[table] = set(re.findall(r"^  `([^`]+)` ", body, re.M))
-    if len(result) != 185 or any(not c for c in result.values()):
-        raise ValueError("expected 185 activated tables")
+    # CHG-013：W0 DBT-095~098 新增 4 张 insight_market_* 表（185 + 4 = 189）。
+    if len(result) != 189 or any(not c for c in result.values()):
+        raise ValueError("expected 189 activated tables")
     return result
 
 

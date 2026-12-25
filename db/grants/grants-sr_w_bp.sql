@@ -8,7 +8,7 @@
 --   - 43 §4.2：按实际 inventory 下发
 --
 -- **不授**：CREATE/ALTER/DROP（属 sr_migrate）、GRANT OPTION、FILE、SUPER
--- 表数：16 / 185
+-- 表数：16 / 189
 
 SET NAMES utf8mb4;
 USE `sparkrise`;

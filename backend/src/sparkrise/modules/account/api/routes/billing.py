@@ -35,10 +35,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from sparkrise.common.contracts.errors import (
@@ -48,6 +49,7 @@ from sparkrise.common.contracts.errors import (
     UnauthenticatedError,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.contracts.run_refs import run_refs
 from sparkrise.modules.account.api.routes.pagination import (
     Page,
@@ -170,7 +172,7 @@ class PointsAccountView(BaseModel):
     total_points: int
     reserved_points: int
     available_points: int
-    revision: int
+    revision: RevisionInt
 
 
 class BillingRecordView(BaseModel):
@@ -291,12 +293,48 @@ class RefundResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-@router.get("/points-accounts", response_model=list[PointsAccountView])
-async def list_points_accounts(request: Request) -> list[PointsAccountView]:
-    """`AC-11`：返回当前授权范围的积分账户。
+#: AC-11 的集合固定只有 tenant / workspace 两行，顺序按 scope_kind 名次（tenant 在前）。
+#: 仓储快照不返回 ``created_at``，所以游标第一位用固定纪元占位，真正的稳定次序
+#: 放在 ``f"{rank}:{points_account_id}"`` 里（名次消歧作用域，主键消歧同行）。
+_POINTS_CURSOR_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_POINTS_SCOPE_RANK = {"tenant": 0, "workspace": 1}
 
-    范围口径：``tenant`` 与（若已选）``workspace`` 两个作用域。
-    **不返回其它租户的账户**——``tenant_id`` 来自认证上下文。
+
+def _is_legacy_points_request(request: Any) -> bool:
+    """兼容期判据：HTTP 请求**未带** ``limit`` 且**未带** ``cursor`` 时走旧裸数组。
+
+    直接函数调用（单测/内部）没有 ``query_params``，按新契约走 ``Page``。
+    """
+    params = getattr(request, "query_params", None)
+    if params is None:
+        return False
+    return "limit" not in params and "cursor" not in params
+
+
+@router.get("/points-accounts", response_model=Page[PointsAccountView])
+async def list_points_accounts(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = Query(default=None, max_length=512),
+) -> Page[PointsAccountView] | JSONResponse:
+    """`AC-11`：返回当前授权范围的积分账户（**服务端分页**，`31:67`）。
+
+    范围口径：``tenant`` 与（若已选）``workspace`` 两个作用域，固定
+    **tenant 在前、workspace 在后**。**不返回其它租户的账户**——
+    ``tenant_id`` 来自认证上下文。
+
+    ## 游标为什么绑 ``tenant + workspace``
+
+    `31` §1「变过滤重置 cursor」：会话换了 workspace 还拿旧游标，会按旧作用域的
+    位置继续翻。指纹（``filter_fingerprint("points-accounts", ...)``）绑进游标，
+    换过滤或损坏/伪造游标一律 422 ``CURSOR_EXPIRED``，且校验先于任何写入。
+
+    ## 兼容期双形状（handoff H3；旧客户端归零后删除裸数组分支）
+
+    旧客户前端不带任何分页参数且按裸数组解析。仅当请求**未带** ``limit`` 且
+    **未带** ``cursor`` 时用显式 ``JSONResponse`` 返回旧数组（绕过
+    ``response_model=Page``）；带任一参数即返回 ``Page{items,next_cursor}``，
+    新前端始终带 ``limit``。
     """
     from sparkrise.common.db import session_scope
 
@@ -307,10 +345,17 @@ async def list_points_accounts(request: Request) -> list[PointsAccountView]:
     # 「能发起消耗任务」的写能力。viewer 两项都没有 → 403，符合契约。
     scope.require("data_view_export")
     scope.require_any("content_edit", "plan_manage")
+
+    # 游标校验先于建账户（get_or_create 会写行）：坏/过期游标不能留下副作用
+    filters = filter_fingerprint(
+        "points-accounts", scope.tenant_id, scope.workspace_id or ""
+    )
+    pos = decode_cursor(cursor, filters=filters)
+
     repo = PointsAccountRepository()
     state = request.app.state.sr
 
-    out: list[PointsAccountView] = []
+    rows: list[dict[str, Any]] = []
     async with session_scope(state.engine) as db:
         for kind, key in (
             ("tenant", scope.tenant_id),
@@ -337,19 +382,44 @@ async def list_points_accounts(request: Request) -> list[PointsAccountView]:
             )
             if snap is None:
                 continue
-            out.append(
-                PointsAccountView(
-                    points_account_id=str(snap["points_account_id"]),
-                    scope_kind=str(snap["scope_kind"]),
-                    scope_key=str(snap["scope_key"]),
-                    total_points=int(snap["total_points"]),
-                    reserved_points=int(snap["reserved_points"]),
-                    available_points=int(snap["available_points"]),
-                    revision=int(snap["revision"]),
-                )
+            rows.append(
+                {
+                    "created_at": _POINTS_CURSOR_EPOCH,
+                    "position": (
+                        f"{_POINTS_SCOPE_RANK.get(kind, 9)}:"
+                        f"{snap['points_account_id']}"
+                    ),
+                    "view": PointsAccountView(
+                        points_account_id=str(snap["points_account_id"]),
+                        scope_kind=str(snap["scope_kind"]),
+                        scope_key=str(snap["scope_key"]),
+                        total_points=int(snap["total_points"]),
+                        reserved_points=int(snap["reserved_points"]),
+                        available_points=int(snap["available_points"]),
+                        revision=int(snap["revision"]),
+                    ),
+                }
             )
         await db.commit()
-    return out
+
+    rows.sort(key=lambda r: (r["created_at"], r["position"]))
+    if pos is not None:
+        rows = [r for r in rows if (r["created_at"], r["position"]) > pos]
+
+    # 兼容期双形状：旧客户端继续拿裸数组；显式 JSONResponse 绕过
+    # response_model=Page 的校验，新客户端只可能出现 Page 一种形状。
+    if _is_legacy_points_request(request):
+        return JSONResponse(
+            content=[r["view"].model_dump(mode="json") for r in rows]
+        )
+
+    items, next_cursor = page_of(
+        rows, limit=limit, filters=filters,
+        key=lambda r: (r["created_at"], r["position"]),
+    )
+    return Page[PointsAccountView](
+        items=[r["view"] for r in items], next_cursor=next_cursor
+    )
 
 
 # ---------------------------------------------------------------------------

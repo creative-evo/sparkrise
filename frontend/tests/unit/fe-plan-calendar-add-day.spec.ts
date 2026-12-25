@@ -69,7 +69,7 @@ const PLAN: PlanView = {
   brand_constraints: null,
   custom_fields: {},
   workflow_run_id: null,
-  revision: 2,
+  revision: '2',
   confirmed_at: null,
   created_at: '2026-12-01T00:00:00+08:00',
   updated_at: '2026-12-02T00:00:00+08:00',
@@ -94,7 +94,7 @@ const ITEM: ContentItemView = {
   current_script_revision_id: null,
   confirmed_script_revision_id: null,
   requires_reconfirmation: false,
-  revision: 5,
+  revision: '5',
   updated_at: '2026-12-02T00:00:00+08:00',
 }
 

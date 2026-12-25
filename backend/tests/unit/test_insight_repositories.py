@@ -149,7 +149,8 @@ class TestReportReproducibility:
         assert '"ok"' in src
 
     def test_evidence_status_whitelist(self) -> None:
-        assert EVIDENCE_STATUS == {"sufficient", "insufficient", "partial"}
+        # `31:266` 四值：invalid 仅由复算失败 mark_invalid 写入
+        assert EVIDENCE_STATUS == {"sufficient", "insufficient", "invalid", "partial"}
 
     def test_complete_rejects_stale(self) -> None:
         """AI 回填必须防陈旧 worker。"""

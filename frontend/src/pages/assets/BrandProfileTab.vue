@@ -28,7 +28,7 @@ import { useContextStore } from '@/app/providers/context'
 import { useSessionStore } from '@/app/providers/session'
 import { ApiError } from '@/shared/api/errors'
 import { CAPABILITY } from '@/shared/api/types'
-import type { BrandView } from '@/shared/api/types'
+import type { BrandView, Revision } from '@/shared/api/types'
 import { upsertBrand } from '@/pages/brands/api'
 
 const props = defineProps<{
@@ -43,7 +43,7 @@ const props = defineProps<{
   brandName?: string
   /** 读不到品牌（无 `brand_profile` 能力或没有品牌档案）时的说明。 */
   unavailableReason?: string
-  treeRevision?: number | null
+  treeRevision?: Revision | null
 }>()
 
 const emit = defineEmits<{

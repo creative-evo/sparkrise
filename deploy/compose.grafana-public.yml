@@ -1,0 +1,128 @@
+# Explicit public Grafana overlay; requires Docker Compose >= 2.24.4 (!override).
+# Combine with compose.observability.yml. This file does not authorize deployment.
+services:
+  grafana:
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    user: "472:472"
+    profiles: !override ["grafana-public"]
+    # Never inherit a public SR_GRAFANA_BIND from the base interpolation file.
+    ports: !override ["127.0.0.1:3000:3000"]
+    environment:
+      GF_PATHS_CONFIG: /etc/grafana/grafana-public.ini
+      GF_SERVER_DOMAIN: "47.117.60.42"
+      GF_SERVER_ROOT_URL: "https://47.117.60.42:8444/"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_PROXY_ENABLED: "false"
+    # R: a dedicated externally prepared EMPTY volume; never attach the old live database.
+    volumes: !override
+      - type: bind
+        source: ./observability/grafana/provisioning
+        target: /etc/grafana/provisioning
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./observability/grafana/dashboards
+        target: /var/lib/grafana/dashboards
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: grafana-public-data
+        target: /var/lib/grafana
+      - type: bind
+        source: ./observability/grafana/grafana-public.ini
+        target: /etc/grafana/grafana-public.ini
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SR_GRAFANA_ADMIN_USER_FILE:?external initial-user file required}
+        target: /run/grafana/bootstrap/admin_user
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SR_GRAFANA_ADMIN_PASSWORD_FILE:?external initial-password file required}
+        target: /run/grafana/bootstrap/admin_password
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SR_GRAFANA_SECRET_KEY_FILE:?dedicated persistent random Grafana encryption key required}
+        target: /run/grafana/bootstrap/secret_key
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      default: {}
+      grafana-ingress:
+        aliases: ["grafana-ingress"]
+    cap_drop: ["ALL"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=472,gid=472,mode=0700
+    cpus: "1.0"
+    mem_limit: 768m
+    pids_limit: 128
+    stop_grace_period: 30s
+
+  grafana-entry:
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+    container_name: sr-grafana-entry
+    profiles: ["grafana-public"]
+    user: "101:101"
+    entrypoint: ["nginx"]
+    command: ["-c", "/etc/nginx/grafana-public.nginx.conf", "-g", "daemon off;"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    ports: ["0.0.0.0:8444:8443"]
+    volumes:
+      - type: bind
+        source: ./nginx/grafana-public.nginx.conf
+        target: /etc/nginx/grafana-public.nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SR_GRAFANA_TLS_DIR:?external IP-SAN TLS directory required}
+        target: /run/grafana/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: ["grafana-ingress"]
+    depends_on:
+      grafana:
+        condition: service_started
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,uid=101,gid=101,mode=0700
+    cpus: "0.5"
+    mem_limit: 128m
+    pids_limit: 32
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    labels:
+      sparkrise.managed: "true"
+      sparkrise.purpose: grafana-public-entry
+
+networks:
+  # Dedicated Docker bridge: only Grafana and this edge. Not the core obs/app bridge.
+  # External avoids creating/changing a host network merely by rendering this file.
+  grafana-ingress:
+    external: true
+    name: ${SR_GRAFANA_INGRESS_NETWORK:?approved dedicated ingress network required}
+
+volumes:
+  grafana-public-data:
+    external: true
+    name: ${SR_GRAFANA_PUBLIC_DATA_VOLUME:?approved independent fresh Grafana data volume required}

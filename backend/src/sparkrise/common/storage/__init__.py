@@ -125,6 +125,9 @@ ALLOWED_CONTENT_TYPES: frozenset[str] = frozenset(
         "application/pdf",
         # 压缩包（素材批量导入）
         "application/zip",
+        # 字幕（B10 渲染产物字幕文件）
+        "application/x-subrip",
+        "text/vtt",
     }
 )
 
@@ -186,6 +189,16 @@ class ObjectStoragePort(Protocol):
     async def presign_get(
         self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
     ) -> PresignedUrl: ...
+
+    async def presign_get_internal(
+        self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
+    ) -> PresignedUrl:
+        """给**内网服务**（brandvault）用的 GET：按 ``object_endpoint`` 签名。
+
+        ``presign_get`` 签的是浏览器可达的公网端点；服务到服务若也用它，会绕公网
+        再回来（还要信任自签证书），而且公网端点的 nginx 规则是给浏览器设计的。
+        """
+        ...
 
     async def head_object(
         self, *, bucket: str, object_key: str
@@ -651,6 +664,21 @@ class S3ObjectStorage:
             expires_at=_now_utc() + timedelta(seconds=ttl_seconds),
         )
 
+    async def presign_get_internal(
+        self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
+    ) -> PresignedUrl:
+        url = self._signer.presign(
+            method="GET",
+            bucket=self._bucket_name(bucket),
+            object_key=object_key,
+            expires_in=ttl_seconds,
+        )
+        return PresignedUrl(
+            url=url,
+            object_key=object_key,
+            expires_at=_now_utc() + timedelta(seconds=ttl_seconds),
+        )
+
     async def presign_delete(
         self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_DELETE
     ) -> PresignedUrl:
@@ -789,17 +817,20 @@ class S3ObjectStorage:
         assert_safe_object_key(object_key)
         assert_size(len(body))
 
-        presigned = await self.presign_put(
-            bucket=bucket,
+        # **服务端写走内网端点**（与 head_object / presign_delete 一致）。
+        # 以前复用 presign_put —— 那是给浏览器签的公网端点：容器里的 worker
+        # 要绕到公网 nginx 再回 MinIO，公网是自签证书时 httpx 校验直接失败。
+        presigned_url = self._signer.presign(
+            method="PUT",
+            bucket=self._bucket_name(bucket),
             object_key=object_key,
-            content_type=ct,
-            max_bytes=len(body),
-            ttl_seconds=TTL_PUT_SERVER,
+            expires_in=TTL_PUT_SERVER,
+            extra_headers={"content-type": ct, "content-length": str(len(body))},
         )
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.put(
-                    presigned.url,
+                    presigned_url,
                     content=body,
                     headers={
                         "Content-Type": ct,
@@ -836,6 +867,46 @@ class S3ObjectStorage:
             "对象已写入",
             extra=log_extra(event_name="storage.put.ok", operation_id=object_key),
         )
+
+    async def delete_object(self, *, bucket: str, object_key: str) -> None:
+        """物理删除对象（GC / 回收；66 §17.3）。**幂等**：不存在(404)也当成功。
+
+        与服务端写同一做法：签一个短时 DELETE URL 再发请求（签名逻辑只有一份）。
+        """
+        assert_safe_object_key(object_key)
+        presigned_url = self._signer.presign(
+            method="DELETE",
+            bucket=self._bucket_name(bucket),
+            object_key=object_key,
+            expires_in=TTL_DELETE,
+        )
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.delete(presigned_url)
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "删除对象网络失败",
+                extra=log_extra(
+                    event_name="storage.delete.network_error",
+                    operation_id=object_key,
+                    error_type=type(exc).__name__,
+                ),
+            )
+            raise ObjectWriteFailed(
+                message=f"对象存储删除失败（{type(exc).__name__}）",
+            ) from exc
+        if resp.status_code not in (200, 202, 204, 404):
+            log.warning(
+                "删除对象未成功",
+                extra=log_extra(
+                    event_name="storage.delete.unexpected_status",
+                    operation_id=object_key,
+                    http_status=resp.status_code,
+                ),
+            )
+            raise ObjectWriteFailed(
+                message=f"对象存储删除被拒绝（HTTP {resp.status_code}）",
+            )
 
 
 class InMemoryObjectStorage:
@@ -889,6 +960,16 @@ class InMemoryObjectStorage:
             expires_at=_now_utc() + timedelta(seconds=ttl_seconds),
         )
 
+    async def presign_get_internal(
+        self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_GET
+    ) -> PresignedUrl:
+        self.gets.append({"bucket": bucket, "object_key": object_key, "internal": True})
+        return PresignedUrl(
+            url=f"memory-internal://{bucket}/{object_key}?sig=get",
+            object_key=object_key,
+            expires_at=_now_utc() + timedelta(seconds=ttl_seconds),
+        )
+
     async def presign_delete(
         self, *, bucket: str, object_key: str, ttl_seconds: int = TTL_DELETE
     ) -> PresignedUrl:
@@ -931,6 +1012,11 @@ class InMemoryObjectStorage:
             "content_type": ct,
         }
 
+    async def delete_object(self, *, bucket: str, object_key: str) -> None:
+        """物理删除（GC / 回收；66 §17.3）。幂等：不存在也当成功。"""
+        self.objects.pop((bucket, object_key), None)
+        self.contents.pop((bucket, object_key), None)
+
 
 def build_object_storage(settings: Settings) -> ObjectStoragePort:
     """按配置构造实现。
@@ -941,12 +1027,22 @@ def build_object_storage(settings: Settings) -> ObjectStoragePort:
     的 asset/artifact 行仍在。所以生产必须在启动期失败，让人立刻发现漏配。
 
     非生产环境仍允许回落内存实现，便于本地开发与单测。
+
+    **驱动选择**（66 §8.1/§15.1）：``object_driver`` = ``oss`` 时用阿里云 OSS
+    原生适配器（虚拟托管寻址 + SDK 签名）；其余（默认 ``s3``）仍用 S3 兼容实现
+    服务旧 MinIO。两者都读同一组 ``object_*`` 凭据/桶别名。
     """
     secret = settings.object_secret_key
     has_secret = bool(
         secret.get_secret_value() if hasattr(secret, "get_secret_value") else secret
     )
-    if settings.object_access_key and has_secret:
+    has_creds = bool(settings.object_access_key and has_secret)
+    driver = (getattr(settings, "object_driver", "") or "s3").strip().lower()
+    if has_creds:
+        if driver == "oss":
+            from sparkrise.common.storage.oss import OSSObjectStorage
+
+            return OSSObjectStorage(settings)
         return S3ObjectStorage(settings)
     if settings.environment is Environment.PRODUCTION:
         raise RuntimeError(

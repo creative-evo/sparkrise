@@ -19,14 +19,18 @@
  *
  * ## CAS 版本号从哪来（契约已补齐）
  *
- * `points.*` 的 `expected_revision` 与 `payment.*` 的 `expected_account_revision`
- * 只有**一个**来源：MG-21 `GET /points-accounts/{id}` 的 `PointsSummary.revision`。
- * 不从 MG-08 取：那里一行是流水、账户 0 流水时返回空数组，而「第一次赠点」
- * 恰好就在那个场景（按账单行重复账户版本也只是把同一个值重复 N 次）。
- * 操作者**不能手填**：手填 CAS 版本号没有意义；取不到时对话框照常打开，
- * 但提交被禁用并显示原因。
+ * - `points.*` 的 `expected_revision` 与 `payment.confirm_receipt` /
+ *   `payment.authorize_refund` 的 `expected_account_revision`：账户版本来自
+ *   MG-21 `GET /points-accounts/{id}` 的 `PointsSummary.revision`，订单版本来自
+ *   订单行（MG-19）只读预填。
+ * - `payment.reconcile_refund` **不提交** `expected_account_revision`（`31` §194），
+ *   只用订单行 `revision`，因此不请求 MG-21，也不被账户摘要失败/慢响应阻塞。
+ * - 不从 MG-08 取账户版本：那里一行是流水、账户 0 流水时返回空数组，而「第一次
+ *   赠点」恰好就在那个场景（按账单行重复账户版本也只是把同一个值重复 N 次）。
+ * - 操作者**不能手填**：手填 CAS 版本号没有意义；取不到时对话框照常打开，
+ *   但提交被禁用并显示原因；慢响应按请求序号丢弃，不覆盖后来点开的目标。
  */
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useInfiniteQuery, useQuery } from '@tanstack/vue-query'
 
 import { useAdminSessionStore } from '@/app/providers/admin-session'
@@ -40,6 +44,7 @@ import type {
   Page,
   PointsSummary,
   RechargeOrderView,
+  Revision,
 } from '@/shared/api/types'
 import ApplyOperationDialog from '@/features/apply-operation/ApplyOperationDialog.vue'
 import type { ApplyTarget, FieldSpec } from '@/features/apply-operation/types'
@@ -145,17 +150,43 @@ const accountRevision = computed(() => account.value?.revision ?? null)
 /** 页级错误（例如取不到账户版本时阻止发起申请）。 */
 const pageError = ref<string | null>(null)
 
-/** 读取某个账户的当前 revision；失败返回 null（调用方负责提示，不猜数值）。 */
-async function fetchAccountRevision(tenantId: string, accountId: string): Promise<string | null> {
+/**
+ * 订单申请每次打开/切换的请求序号与在途控制器。
+ * 慢响应回包时若序号已变（关闭/切订单/切动作），直接丢弃：不写 pageError、不覆盖新目标。
+ */
+let applyRequestSeq = 0
+let applyAbort: AbortController | null = null
+
+function cancelPendingApply(): void {
+  applyRequestSeq += 1
+  applyAbort?.abort()
+  applyAbort = null
+}
+
+type AccountRevisionResult =
+  | { ok: true; revision: Revision }
+  | { ok: false; message: string }
+
+/**
+ * 读取某个账户的当前 revision（MG-21）；失败只返回原因，不猜数值。
+ * 刻意不直接写页面状态：由调用方按请求序号/当前目标决定是否采用。
+ */
+async function fetchAccountRevision(
+  tenantId: string,
+  accountId: string,
+  signal: AbortSignal,
+): Promise<AccountRevisionResult> {
   try {
     const summary = await api.get<PointsSummary>(ENDPOINTS.pointsAccount(accountId), {
       query: { tenant_id: tenantId },
+      signal,
     })
-    return summary.revision
+    return { ok: true, revision: summary.revision }
   } catch (error) {
-    pageError.value =
-      error instanceof ApiError ? describeAdminError(error) : '读取点数账户版本失败'
-    return null
+    return {
+      ok: false,
+      message: error instanceof ApiError ? describeAdminError(error) : '读取点数账户版本失败',
+    }
   }
 }
 
@@ -244,6 +275,8 @@ const applyTarget = ref<ApplyTarget | null>(null)
 const applyInitial = ref<Record<string, string>>({})
 /** 取不到 CAS 版本时置位：对话框仍打开（让人看到要做什么），但提交被禁用。 */
 const applyBlockedReason = ref<string | null>(null)
+/** 每次打开/切换动作递增，作为对话框 key 重建表单，避免上一个订单的只读预填残留。 */
+const applySession = ref(0)
 
 const ACCOUNT_REVISION_HINT = '来自服务端账户摘要（MG-21），不可手改。'
 
@@ -373,6 +406,8 @@ function openAccountApply(kind: 'grant' | 'adjustment') {
   if (!applied) {
     return
   }
+  cancelPendingApply()
+  applySession.value += 1
   applyKind.value = kind
   applyTarget.value = {
     resource_type: 'points_account',
@@ -393,35 +428,76 @@ function openAccountApply(kind: 'grant' | 'adjustment') {
   applyInitial.value = { expected_revision: revision ?? '', reason_code: '', evidence_ref: '' }
 }
 
+const ACCOUNT_REVISION_LOADING = '正在读取点数账户 revision（MG-21）…'
+const ACCOUNT_REVISION_BLOCKED =
+  '未能读取该订单所属点数账户的 revision（MG-21）：可能是 tenant_id/账户不匹配或无 ledger.read。已禁用提交，请核对后重试。'
+const ORDER_REVISION_BLOCKED = '订单缺少 revision（MG-19），已禁用提交；请刷新订单后重试。'
+
 async function openOrderApply(
   kind: 'confirm_receipt' | 'authorize_refund' | 'reconcile_refund',
   order: RechargeOrderView,
 ) {
+  cancelPendingApply()
+  const seq = applyRequestSeq
+  applySession.value += 1
   pageError.value = null
-  // 账户 revision 只能问服务端（MG-21）；订单行只带订单自己的 revision
-  const revision = await fetchAccountRevision(order.tenant_id, order.points_account_id)
-  applyBlockedReason.value =
-    revision === null
-      ? '未能读取该订单所属点数账户的 revision（MG-21）：可能是 tenant_id/账户不匹配或无 ledger.read。已禁用提交，请核对后重试。'
-      : null
   applyKind.value = kind
   applyTarget.value = {
     resource_type: 'recharge_order',
     resource_id: order.order_id,
     tenant_id: order.tenant_id,
   }
+  // 订单 revision 来自服务端行数据，只读预填（不手改）
+  const orderRevision = order.revision ?? ''
+  /**
+   * `reconcile_refund` 没有 `expected_account_revision` 参数（`31` §194）：
+   * 不请求 MG-21、不等账户版本，initial 也不写该键，只由订单数据决定能否提交。
+   */
   applyInitial.value = {
-    // 订单 revision 来自服务端行数据，只读预填（不手改）
-    expected_revision: order.revision,
-    // 注意：`reconcile_refund` **没有** expected_account_revision 这个参数，
-    // 这里无条件塞值之所以安全，是因为 buildParameters 只遍历 visibleFields
-    // （字段表里没有它就会被丢掉）。不要把 initial 当 payload 兜底。
-    expected_account_revision: revision ?? '',
+    expected_revision: orderRevision,
+    ...(kind === 'reconcile_refund' ? {} : { expected_account_revision: '' }),
     currency: order.currency,
     amount: order.cash_amount,
     reason_code: '',
   }
+  applyBlockedReason.value = orderRevision ? null : ORDER_REVISION_BLOCKED
+  if (kind === 'reconcile_refund' || !orderRevision) {
+    return
+  }
+  // confirm_receipt / authorize_refund：先开出对话框并清旧态，再异步取 MG-21 账户版本
+  const controller = new AbortController()
+  applyAbort = controller
+  applyBlockedReason.value = ACCOUNT_REVISION_LOADING
+  const result = await fetchAccountRevision(
+    order.tenant_id,
+    order.points_account_id,
+    controller.signal,
+  )
+  // 回包时用户已关闭对话框 / 切了订单或动作：序号或控制器不匹配 → 直接丢弃，不写任何状态
+  if (seq !== applyRequestSeq || applyAbort !== controller) {
+    return
+  }
+  applyAbort = null
+  if (!result.ok) {
+    applyBlockedReason.value = ACCOUNT_REVISION_BLOCKED
+    pageError.value = result.message
+    return
+  }
+  applyInitial.value = { ...applyInitial.value, expected_account_revision: result.revision }
+  applyBlockedReason.value = null
 }
+
+function closeApply(): void {
+  cancelPendingApply()
+  applyKind.value = null
+  applyTarget.value = null
+  applyInitial.value = {}
+  applyBlockedReason.value = null
+}
+
+onBeforeUnmount(() => {
+  cancelPendingApply()
+})
 
 function onApplied(_operation: OperationView) {
   void refreshCurrentTab()
@@ -748,6 +824,7 @@ function signedPoints(value: number): string {
     </template>
 
     <ApplyOperationDialog
+      :key="applySession"
       :open="applyKind !== null"
       :title="applyTitle"
       :action-key="applyActionKey"
@@ -756,7 +833,7 @@ function signedPoints(value: number): string {
       :initial="applyInitial"
       :blocked-reason="applyBlockedReason ?? undefined"
       intro="金额与点数原样提交（十进制字符串），不接受前端换算；实际生效需第二人审批。"
-      @update:open="(open) => { if (!open) { applyKind = null; applyBlockedReason = null } }"
+      @update:open="(open) => { if (!open) closeApply() }"
       @applied="onApplied"
       @conflict="onConflict"
     />

@@ -56,7 +56,7 @@ function assetView(overrides: Partial<AssetView> = {}): AssetView {
     degraded: false,
     error_code: null,
     current_version_id: null,
-    revision: 1,
+    revision: '1',
     created_at: '2026-12-12T00:00:00Z',
     updated_at: '2026-12-12T00:00:00Z',
     ...overrides,

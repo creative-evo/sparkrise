@@ -37,6 +37,14 @@ const form = reactive({
   caliberVersion: props.defaultCaliber,
 })
 
+/**
+ * 旧通用报告表单只保留旧 6 类：`industry_benchmark` 走 31:148 新字段
+ * （`target_ids/window_start/window_end/quote/cohort_ref`），旧表单提交
+ * `target_id/date_from/date_to` 会被后端 422 拒绝，所以这里过滤掉。
+ * 行业对标入口在数据页「行业对标」独立区（`BenchmarkPanel`）。
+ */
+const LEGACY_REPORT_TYPES = REPORT_TYPE_VALUES.filter((type) => type !== 'industry_benchmark')
+
 const submitting = ref(false)
 const error = ref<string | null>(null)
 const traceId = ref<string | null>(null)
@@ -118,7 +126,7 @@ async function submit(): Promise<void> {
       <label class="sr-field">
         <span class="sr-field__label">报告类型</span>
         <select v-model="form.reportType" class="sr-input">
-          <option v-for="type in REPORT_TYPE_VALUES" :key="type" :value="type">
+          <option v-for="type in LEGACY_REPORT_TYPES" :key="type" :value="type">
             {{ REPORT_TYPE_LABEL[type] }}（{{ type }}）
           </option>
         </select>

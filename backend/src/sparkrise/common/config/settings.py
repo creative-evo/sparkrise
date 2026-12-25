@@ -119,6 +119,9 @@ class Settings(BaseSettings):
     qdrant_api_key: SecretStr = SecretStr("")
 
     # ---- 6. 对象存储 ----
+    # 驱动：s3 = 现有 S3 兼容（MinIO / 旧对象）；oss = 阿里云 OSS 原生适配器（66 §8.1/§15.1）。
+    # 切换前保留 s3 读旧对象（按对象记录的后端路由见 common/storage 的选址）；默认 s3 不改旧行为。
+    object_driver: str = "s3"
     object_endpoint: str = "http://127.0.0.1:9000"
     # 浏览器侧预签名 URL 的对外端点（如 https://<host>/s3；留空 = 沿用 object_endpoint）。
     # 部署在容器网络里时 object_endpoint 是内网名（http://sr-minio:9000），浏览器解析不了；
@@ -130,6 +133,20 @@ class Settings(BaseSettings):
     object_bucket_asset: str = "sparkrise-assets"
     object_bucket_artifact: str = "sparkrise-artifacts"
     object_bucket_public: str = "sparkrise-public"
+    # ---- 6b. 阿里云 OSS 原生适配（object_driver=oss 时使用；66 §8.1/§18.1）----
+    # 地域固定 cn-shanghai；服务端默认走内网 endpoint（同地域 ECS），
+    # 公网/自定义域名（浏览器直传、播放）通过 object_oss_public_endpoint 单独配置；
+    # 签名时就使用最终域名，禁止签后替换主机。
+    object_oss_endpoint: str = "https://oss-cn-shanghai-internal.aliyuncs.com"
+    object_oss_public_endpoint: str = ""
+    # 桶（物理名）：与 MinIO 逻辑别名 asset/artifact/public 一一对应，
+    # OSS 侧默认用同名的两个私有桶 + 旧 public（盘点到用途前不新写）。
+    object_oss_bucket_asset: str = "sparkrise-assets"
+    object_oss_bucket_artifact: str = "sparkrise-artifacts"
+    object_oss_bucket_public: str = "sparkrise-public"
+    #: 新写驱动灰度（空 = 全量按 object_driver）；租户前缀灰度见 66 §20.1 试点阈值。
+    object_oss_pilot_tenants: str = ""
+
 
     # ---- 7. Secret / Key 挂载 ----
     secret_root: str = ""
@@ -173,6 +190,30 @@ class Settings(BaseSettings):
     metrics_proxy_header_value: SecretStr = SecretStr("")
     #: 受审 Nginx 的来源地址白名单（逗号分隔 IP/CIDR）；留空 = 拒绝一切来源
     metrics_trusted_proxy_cidrs: str = ""
+
+    # ---- 9.2 IN-07 建议应用受控开关（默认关闭）----
+    #
+    # 客户入口（InsightPage.vue）在真实 MySQL/浏览器端到端验收前保持禁用；
+    # 后端入口也默认 503（E0011），仅测试/受控环境显式设
+    # SPARKRISE_IN07_APPLY_ENABLED=true 才允许进入路由主体（不建 run、不写表）。
+    in07_apply_enabled: bool = False
+
+    # ---- 9.3 市场数据（外部供应商，CHG-013；默认全关）----
+    #
+    # 三个开关全默认 False：总开关 → 供应商装配 → 真实外呼闸。真实外呼闸
+    # 本轮不开放（用户裁决：不发真实调用）；凭据 cmm_api_key 走 bootstrap v2
+    # 只读挂载，**不在此用 SecretStr 明文 ENV 注入**（31 §29.12）。
+    # 币种/预算均为「供应商积分」口径，与客户点数分开（bill_to=platform）。
+    market_data_enabled: bool = False
+    market_chanmama_enabled: bool = False
+    market_chanmama_real_calls_enabled: bool = False
+    market_pilot_tenant_ids: str = ""
+    market_pilot_purposes: str = "discovery,benchmark,assistant"
+    market_pilot_total_credits: str = "0"
+    market_pilot_tenant_daily_credits: str = "0"
+    market_pilot_query_max_credits: str = "0"
+    market_max_execute_per_query: int = 1
+    market_max_polls: int = 10
 
     # ---- 10. 外部依赖 ----
     provider_alias_llm: str = ""
@@ -220,6 +261,11 @@ class Settings(BaseSettings):
     #: 平台发布（抖音/小红书/视频号 …）网关基址
     distribution_base_url: str = ""
     distribution_api_key: SecretStr = SecretStr("")
+    #: 抖音官方开放平台直连 token（63 号 D4，env:
+    #: ``SPARKRISE_DISTRIBUTION_DOUYIN_ACCESS_TOKEN``）。**默认 None = 不配置**：
+    #: 官方直连适配器构造即抛 PortNotConfiguredError（fail-closed，不发任何请求）。
+    #: 配置后分配器优先注册官方直连，**不再注册网关适配器**（禁止双路同发）。
+    distribution_douyin_access_token: SecretStr | None = None
     #: 平台指标拉取网关基址
     insight_sync_base_url: str = ""
     insight_sync_api_key: SecretStr = SecretStr("")
@@ -231,6 +277,23 @@ class Settings(BaseSettings):
     #: 适配器 HTTP 超时（秒）。**必须有上限**：没有超时的外部调用会把
     #: worker 的子进程池占死，一个挂住的供应商就是一次全站生成停滞。
     adapter_http_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+
+    # ---- 11b. brandvault AI 服务（镜头级入库 / 检索 / 实拍混剪出片）----
+    #
+    # 内网服务（`content-marketing-agent` 仓库），接口见其 `docs/sparkrise-integration.md`。
+    # **基址 + 令牌都非空才启用**；任一为空 = 不启用，行为与接入前一致：
+    # AS-15 仍 503、production.render 仍走本机 ffmpeg、素材不同步。
+    brandvault_base_url: str = ""  # 如 http://brandvault:8080（不带路径）
+    brandvault_api_token: SecretStr = SecretStr("")
+    #: 单次 HTTP 调用超时（秒）；渲染是异步的，这里不是渲染时长
+    brandvault_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    #: 出片轮询间隔与总上限（秒）。超时 = 可重试失败（同 request_id 重投不会重复渲染）
+    brandvault_render_poll_seconds: float = Field(default=2.0, gt=0, le=60)
+    #: 上限 780：一次端口调用同步等出片，必须短于 Celery 软时限 840 秒，
+    #: 否则软超时打断事件循环，失败分支（退点）可能来不及执行
+    brandvault_render_timeout_seconds: float = Field(default=600.0, gt=0, le=780)
+    #: 给 brandvault 拉素材用的预签名 GET 有效期（秒）。brandvault 排队后才下载，不能太短
+    brandvault_source_url_ttl_seconds: int = Field(default=3600, ge=300, le=43200)
 
     # ---- 12. 平台 OIDC（console realm；`03` §9.3 / `27` §5）----
     #

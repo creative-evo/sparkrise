@@ -12,6 +12,8 @@
  *    所以非 2xx 一律走信封解析，**不按 HTTP 状态猜语义**。
  * 3. 支持 `AbortSignal`——切范围/离开页面必须能真正取消在途请求，
  *    否则旧响应会回写到新上下文。
+ * 4. **任何方法都不在这里重试**：纯读重试只有 `readRetry.ts` 一个入口，
+ *    写请求超时后必须先查原单（`03` §19）。
  */
 
 import { ApiError, fromErrorEnvelope } from './errors'
@@ -82,38 +84,23 @@ export async function send<T>(request: TransportRequest): Promise<TransportRespo
   }
 
   const url = buildUrl(request.path, request.query)
-  const doFetch = () =>
-    fetch(url, {
+
+  let response: Response
+  try {
+    response = await fetch(url, {
       method: request.method,
       headers,
       body: payload,
       credentials: 'include',
       signal: request.signal ?? null,
     })
-
-  let response: Response
-  try {
-    response = await doFetch()
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') {
       throw new ApiError({ kind: 'abort', message: '请求已取消', cause })
     }
-    // 纯读请求遇到浏览器层网络瞬断（连接被重置 / HTTP/2 GOAWAY / 冷连接超时）
-    // 就地重试一次再判定失败：用户「隔一会儿再用」时最常见的正是这种一次性抖动。
-    // 写请求绝不自动重放（03 §19：超时后必须先查原单）。
-    if (request.method === 'GET' && !request.signal?.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, 400))
-      try {
-        response = await doFetch()
-      } catch (retryCause) {
-        if (retryCause instanceof DOMException && retryCause.name === 'AbortError') {
-          throw new ApiError({ kind: 'abort', message: '请求已取消', cause: retryCause })
-        }
-        throw new ApiError({ kind: 'network', message: '网络异常，请检查连接后重试', cause: retryCause })
-      }
-    } else {
-      throw new ApiError({ kind: 'network', message: '网络异常，请检查连接后重试', cause })
-    }
+    // 这里只判定失败、不重试：GET 的受控重试统一在 readRetry.ts（单入口 + 预算），
+    // 写请求绝不自动重放（`03` §19：超时后必须先查原单）。
+    throw new ApiError({ kind: 'network', message: '网络异常，请检查连接后重试', cause })
   }
 
   const body = await readBody(response)

@@ -6,7 +6,9 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { queryClient } from '@/app/providers/query'
 import { createApiClient } from '@/shared/api/client'
+import { ApiError } from '@/shared/api/errors'
 
 interface Captured {
   url: string
@@ -29,6 +31,8 @@ function stubFetch(body: unknown = { ok: true }, status = 200): Captured[] {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
+  queryClient.clear()
   vi.unstubAllGlobals()
 })
 
@@ -93,5 +97,55 @@ describe('admin api client', () => {
 
     await expect(api.get('/sessions/current')).rejects.toMatchObject({ httpStatus: 401 })
     expect(seen).toEqual(['AUTH_REALM_MISMATCH'])
+  })
+})
+
+/**
+ * C5 / R3：客户前端把纯读重试收敛到 `readRetry` 单入口；管理端**不改实现**，
+ * 保持「query 最多 1 次重试（300ms）+ transport 0 重试」的单层策略并钉住不叠加：
+ * 一次用户读最多 2 次 fetch（不是 2×2=4 次），且 mutation 永不重试。
+ *
+ * 变异验证：若给管理端 transport 加回 GET 重试或把 query retry 调大，下面会红。
+ */
+describe('管理端保持单层重试（与客户 readRetry 入口互不影响）', () => {
+  it('transport 对 GET 网络失败只 fetch 1 次', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', fetchMock)
+    const api = createApiClient({ getCsrfToken: () => null })
+
+    await expect(api.get('/runtime/status')).rejects.toMatchObject({ kind: 'network' })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('query 默认最多 1 次重试（300ms）、只放行 network/E0007；mutation retry=false', () => {
+    const defaults = queryClient.getDefaultOptions()
+    const retry = defaults.queries?.retry
+    expect(typeof retry).toBe('function')
+    const decide = retry as (failureCount: number, error: unknown) => boolean
+    const network = new ApiError({ kind: 'network' })
+    expect(decide(0, network)).toBe(true)
+    expect(decide(1, network)).toBe(false) // 总尝试 ≤ 2
+    expect(decide(0, new ApiError({ kind: 'http', httpStatus: 503, code: 'E0007' }))).toBe(true)
+    expect(decide(0, new ApiError({ kind: 'http', httpStatus: 401, code: 'E0002' }))).toBe(false)
+    expect(decide(0, new ApiError({ kind: 'http', httpStatus: 403, code: 'E0003' }))).toBe(false)
+    expect(defaults.queries?.retryDelay).toBe(300)
+    expect(defaults.mutations?.retry).toBe(false)
+  })
+
+  it('一次管理端读失败最多 2 次 fetch（query 1 次 + transport 0 次，不叠加）', async () => {
+    vi.useFakeTimers()
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', fetchMock)
+    const api = createApiClient({ getCsrfToken: () => null })
+
+    const pending = queryClient.fetchQuery({
+      queryKey: ['admin-single-layer-retry'],
+      queryFn: () => api.get('/runtime/status'),
+    })
+    const assertion = expect(pending).rejects.toMatchObject({ kind: 'network' })
+    await vi.advanceTimersByTimeAsync(300)
+    await assertion
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

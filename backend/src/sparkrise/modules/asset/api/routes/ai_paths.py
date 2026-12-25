@@ -5,7 +5,7 @@
 | AI-03 | ``GET /api/v1/ai/tasks/{task_id}`` | ✅ |
 | AI-05 | ``GET /api/v1/ai/assets/{asset_uid}`` | ✅（安全结果缺列举能力，见下） |
 | AI-06 | ``POST /api/v1/ai/compliance/check`` | ✅ 202（异步受理；缺服务端定价时 503 ``E0011``） |
-| AS-15 | ``POST /api/v1/ai/search`` | ⚠️ 503（缺检索索引与 RRF 融合） |
+| AS-15 | ``POST /api/v1/ai/search`` | ✅ 配置 brandvault 时转调其混合检索（镜头级，带时间坐标）；未配置仍 503 |
 | AS-16 | ``POST /api/v1/ai/assets/ingest`` | ✅（202 接单 + 投递 ``asset.parse`` 队列） |
 
 ## 路径口径：这五个都是「原六个 /ai 绝对路径」
@@ -86,7 +86,6 @@ from sparkrise.modules.asset.infrastructure.persistence.processing_repository im
     ParseTaskRepository,
 )
 from sparkrise.modules.asset.infrastructure.persistence.repositories import (
-    AssetVersion,
     AssetRepository,
     AssetVersionRepository,
     BusinessNodeRepository,
@@ -135,6 +134,28 @@ COMPLIANCE_STEP_KEY = "compliance_input"
 _INGEST_MAX_STEPS = 100
 _INGEST_MAX_TOKENS = 100_000
 
+#: BUG-10（66 §24.2）AS-16 的服务端定价键（对齐 account points_quote 的 action 键）。
+INGEST_PRICING_ACTION = "asset.ingest"
+INGEST_PRICING_VERSION = "asset-ingest-pricing.v1"
+
+#: 服务端解析 AS-16 的单价（**空 = 未开通，不是免费**）。
+#: 66 BUG-10 / §24.2：缺价、价过期、额度不足时**零付费调用**；
+#: 不能把创建 run 的 ``max_cost`` 记成 0 就放行受理，也不能用客户端 ``quote`` 定价。
+#: 与 AI-06 的 ``SERVER_ACTION_POINTS`` 同口径：未配置 → 503 ``E0011``。
+#: 等 account 下发「解析动作」定价并补齐只读端口后，把这里换成按策略解析即可。
+INGEST_ACTION_POINTS: dict[str, int] = {}
+
+
+def _require_ingest_price() -> int:
+    """服务端解析 AS-16 的价格；没价或 0 价一律 503 ``E0011``（不伪造免费）。"""
+    points = INGEST_ACTION_POINTS.get(INGEST_PRICING_ACTION)
+    if points is None or points <= 0:
+        raise PolicyNotConfiguredError(
+            message="此能力的策略或定价尚未开通，暂不受理解析请求",
+            reason=ReasonCode.POLICY_MISSING,
+        )
+    return int(points)
+
 # ---------------------------------------------------------------------------
 # 模型
 # ---------------------------------------------------------------------------
@@ -169,6 +190,12 @@ class SearchHitView(BaseModel):
     asset_version_id: str | None
     score: float
     matched_by: str
+    # ---- 镜头级字段（brandvault 检索时给出；可选，旧调用方不受影响）----
+    chunk_id: str | None = None
+    kind: str | None = None
+    start_ts: float | None = Field(default=None, description="秒，浮点；图片为 null")
+    end_ts: float | None = None
+    text: str | None = None
 
 
 class SearchResponse(BaseModel):
@@ -671,6 +698,17 @@ async def get_asset_parse_detail(
             db, tenant_id=scope.tenant_id, asset_id=asset_uid
         )
         target_version = version_id or asset.current_version_id
+        # BUG-01：指定版本必须真的属于这个素材——否则传别的素材的 version_id
+        # 会在共享索引里读到别人的分块（越权）。无合法版本 → 422，不回退整库。
+        if target_version and not any(
+            str(v.version_id) == str(target_version) for v in rows
+        ):
+            await db.commit()
+            raise ValidationError(
+                message="指定的版本不属于该素材",
+                reason=ReasonCode.VALIDATION_FAILED,
+                http_status=422,
+            )
         index = await indexes.get_active(
             db,
             tenant_id=scope.tenant_id,
@@ -685,6 +723,7 @@ async def get_asset_parse_detail(
                 tenant_id=scope.tenant_id,
                 index_version_id=str(index["index_version_id"]),
                 limit=chunk_limit + 1,
+                asset_version_id=str(target_version) if target_version else None,
             )
             if index is not None
             else []
@@ -1083,10 +1122,104 @@ async def search_assets(body: SearchRequest, request: Request) -> SearchResponse
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
-    raise not_implemented(
-        "素材检索",
-        "检索索引（文本 + 向量双路召回）与 RRF 融合实现",
+    from sparkrise.common.config.settings import get_settings
+    from sparkrise.common.providers.brandvault import BrandvaultClient, brandvault_config_problem
+
+    settings = get_settings()
+    if brandvault_config_problem(settings) is not None:
+        raise not_implemented(
+            "素材检索",
+            "检索索引（文本 + 向量双路召回）与 RRF 融合实现；配置 brandvault 后启用",
+        )
+    return await _search_via_brandvault(body, request, scope, BrandvaultClient(settings))
+
+
+#: AS-15 ``asset_type`` → brandvault 检索单元 ``kind``
+_KIND_BY_ASSET_TYPE = {"video": "shot", "image": "image", "logo": "image", "audio": "audio"}
+
+
+async def _search_via_brandvault(
+    body: SearchRequest, request: Request, scope: Scope, client: Any
+) -> SearchResponse:
+    """brandvault 混合检索（向量 + BM25，RRF；授权在排序前过滤）→ 映射回本库素材版本。
+
+    - **必须给 ``brand_id``**：可以是品牌节点或其下任意项目节点，按「最近的带品牌档案的祖先」
+      换算成品牌；节点必须属于当前租户 / 当前库（防拿别家品牌 ID 来搜）。不给就是跨品牌检索，拒绝。
+    - **HTTP 调用期间不占 DB 连接**：先查品牌、关会话，再调 brandvault，最后一条查询回映射。
+    - 命中按 sha256 前缀在**该品牌子树**内反查版本；查不到（已删除 / 别的库）就丢弃。
+    - 以图搜图、按标签 / 日期过滤暂不支持：显式报错，不静默忽略条件。
+    """
+    import time as _time
+
+    from sparkrise.modules.asset.application.brandvault_sync import (
+        brand_for_node,
+        map_hits_to_versions,
     )
+
+    t0 = _time.monotonic()
+    if not body.query:
+        raise not_implemented("以图搜图", "brandvault 目前只支持文本检索")
+    if body.tags or body.date_from or body.date_to:
+        raise ValidationError(
+            message="素材检索暂不支持按标签或日期过滤，请去掉这两个条件",
+            reason=ReasonCode.VALIDATION_FAILED,
+            http_status=422,
+        )
+    if not body.brand_id:
+        raise ValidationError(
+            message="请先选择品牌（brand_id）再检索",
+            reason=ReasonCode.VALIDATION_FAILED,
+            http_status=422,
+        )
+    req: dict[str, Any] = {"query": body.query, "top_k": min(body.limit, 100)}
+    if body.channel:
+        req["channel"] = body.channel
+    if body.asset_type:
+        kind = _KIND_BY_ASSET_TYPE.get(body.asset_type)
+        if kind is None:
+            raise ValidationError(
+                message=f"不支持按素材类型 {body.asset_type} 检索",
+                reason=ReasonCode.VALIDATION_FAILED,
+                http_status=422,
+            )
+        req["kind"] = kind
+    lib = resolve_library(None, scope)
+    async with session_scope(engine_of(request)) as db:
+        brand = await brand_for_node(
+            db, tenant_id=scope.tenant_id, library_id=lib, node_id=body.brand_id
+        )
+    if brand is None:
+        raise NotFoundError(message="品牌不存在，或该节点不在任何品牌下")
+    req["brand_id"] = brand
+    hits = (await client.search(req)).get("hits") or []
+    if not hits:
+        return SearchResponse(items=[], took_ms=int((_time.monotonic() - t0) * 1000))
+    async with session_scope(engine_of(request)) as db:
+        versions = await map_hits_to_versions(
+            db,
+            tenant_id=scope.tenant_id,
+            library_id=lib,
+            brand_id=brand,
+            asset_uids=[str(h.get("asset_uid") or "") for h in hits],
+        )
+    items: list[SearchHitView] = []
+    for h in hits:
+        for v in versions.get(str(h.get("asset_uid") or ""), []):
+            dense, bm25 = h.get("dense_rank"), h.get("bm25_rank")
+            items.append(
+                SearchHitView(
+                    asset_id=str(v["asset_id"]),
+                    asset_version_id=str(v["version_id"]),
+                    score=float(h.get("score") or 0.0),
+                    matched_by="dense+bm25" if dense and bm25 else ("dense" if dense else "bm25"),
+                    chunk_id=h.get("chunk_id"),
+                    kind=h.get("kind"),
+                    start_ts=h.get("start_ts"),
+                    end_ts=h.get("end_ts"),
+                    text=(h.get("text") or None),
+                )
+            )
+    return SearchResponse(items=items[: body.limit], took_ms=int((_time.monotonic() - t0) * 1000))
 
 
 @router.post("/assets/ingest", response_model=IngestAcceptedView, status_code=202)
@@ -1129,17 +1262,18 @@ async def ingest_asset(
     部分重算由 ``asset_stage_cache`` 按 (版本, 阶段, stage_version, input_hash)
     决定，客户端说了不算。绕过 ``compliance`` 就是「不审就上」。
 
-    ## 报价 / guard 的边界（已知缺口，不假装做了）
+    ## 报价 / guard 的边界（BUG-10 整改）
 
-    `31` §13.2 要求「接受前价格/当前 guard/预算齐备」。这三件事都归 account 域
-    （``account_business_policy`` / CFG-031 runtime guard / 积分账户），
-    asset 侧既没有本地 typed port，也不允许跨模块读表（`AGENTS.md`）。
-    所以本接口**不校验价格、也不做报价签名验证**——它把请求里的 ``quote``
-    原样记进 run 的输入快照（参与幂等 hash），价格校验留给 account 侧
-    的统一拦截。**不在这里编一个 0 点或本地价格表**：那是算错钱。
+    `31` §13.2 要求「接受前价格/当前 guard/预算齐备」，66 §24.2 BUG-10 要求
+    「缺价、价过期、额度不足时零付费调用」。本接口先取**服务端定价**
+    （``_require_ingest_price``，定价表空 = 未开通 → 503 ``E0011``），
+    不再把 ``max_cost`` 记成 0 就放行受理；客户端 ``quote`` 只入快照参与
+    幂等 hash，**不能当定价**。
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
+    # BUG-10：缺价 → 零付费调用（503 E0011），不建 run / 不写 Outbox / 不预留
+    _require_ingest_price()
     key = idempotency_key(request, body.command_id)
     stages = _ingest_stages(body.stages)
     lib = resolve_library(None, scope)
@@ -1161,29 +1295,27 @@ async def ingest_asset(
 
     async with session_scope(engine_of(request)) as db:
         # 1) 主档 + 版本：ingest 只解析**已登记**的不可变版本，不建素材
-        asset = await assets.find_by_file_key(
+        # BUG-05：换版后主档 file_key 仍是旧键，按主档键找不到新版本 →
+        # 必须先按**版本表 file_key** 定位（跨版本），再用版本里登记的 asset_id
+        # 取主档。同一 (asset, version_no) 唯一，不猜最新。
+        matched_versions = await versions.find_by_file_key(
             db, tenant_id=scope.tenant_id, library_id=lib, file_key=body.object_key
         )
-        if asset is None:
+        asset = None
+        version = None
+        for v in matched_versions:
+            if int(v.version_no) == int(body.asset_version_no):
+                version = v
+                break
+        if version is not None:
+            asset = await assets.get(db, tenant_id=scope.tenant_id, asset_id=version.asset_id)
+        if asset is None or version is None:
             await db.commit()
             raise ValidationError(
                 message=(
                     "object_key 未映射到本素材库已登记的素材（需先 AS-40 建档、"
                     "AS-12 登记版本）"
                 ),
-                reason=ReasonCode.VALIDATION_FAILED,
-                http_status=422,
-            )
-        version = _pick_version(
-            await versions.list_for_asset(
-                db, tenant_id=scope.tenant_id, asset_id=asset.asset_id
-            ),
-            body.asset_version_no,
-        )
-        if version is None:
-            await db.commit()
-            raise ValidationError(
-                message=f"素材没有版本 {body.asset_version_no}（需先 AS-12 登记）",
                 reason=ReasonCode.VALIDATION_FAILED,
                 http_status=422,
             )
@@ -1360,14 +1492,6 @@ def _ingest_stages(given: list[str]) -> tuple[str, ...]:
             http_status=422,
         )
     return INGEST_STAGES
-
-
-def _pick_version(rows: list[AssetVersion], version_no: int) -> AssetVersion | None:
-    """按版本号精确取版本（**不拿「最新」顶替**）。"""
-    for row in rows:
-        if int(row.version_no) == int(version_no):
-            return row
-    return None
 
 
 def _canonical(value: Any) -> str:

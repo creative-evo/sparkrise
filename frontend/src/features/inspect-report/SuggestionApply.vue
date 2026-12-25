@@ -11,6 +11,7 @@ import { computed, ref, watch } from 'vue'
 import { api } from '@/app/providers/http'
 import { ApiError } from '@/shared/api/errors'
 import { newIdempotencyKey } from '@/shared/api/idempotency'
+import { parseRevisionOrNull } from '@/shared/api/revision'
 import type { SuggestionApplyView } from '@/shared/api/types'
 import Button from '@/shared/ui/Button/Button.vue'
 
@@ -23,8 +24,11 @@ const props = defineProps<{
 
 const suggestionId = ref(props.presetSuggestionId ?? '')
 const targetPlanId = ref('')
-const expectedRevision = ref('1')
-const reason = ref('')
+const targetPlanRevision = ref('1')
+const confirmed = ref(false)
+
+// 一条业务意图一个幂等键：网络失败重试复用同一个键，成功后换新键
+let applyCommandKey = newIdempotencyKey()
 
 const submitting = ref(false)
 const error = ref<string | null>(null)
@@ -56,24 +60,31 @@ async function submit(): Promise<void> {
     error.value = '建议 ID 与目标计划 ID 都是必填'
     return
   }
-  const revision = Number(expectedRevision.value)
-  if (!Number.isInteger(revision) || revision < 1) {
-    error.value = '目标计划版本必须是 ≥ 1 的整数'
+  // 正十进制字符串（不 Number() 丢精度；31 §1 / 31:27），校验通过后原样提交
+  const revisionText = parseRevisionOrNull(targetPlanRevision.value.trim())
+  if (revisionText === null) {
+    error.value = '目标计划版本必须是 ≥ 1 的正十进制整数'
+    return
+  }
+  if (!confirmed.value) {
+    error.value = '请先确认要把该建议应用到目标计划'
     return
   }
   submitting.value = true
   try {
-    // 一条命令一个幂等键：重试复用同一个，避免「同一条建议被应用两次」
+    // 合同 `31:149`：body 仅 target_plan_id / target_plan_revision / confirmed；
+    // 幂等键放 Idempotency-Key 头（client 负责写入该 header）。
     const view = await api.post<SuggestionApplyView>(
       `/api/v1/insight/suggestions/${encodeURIComponent(suggestionId.value.trim())}/application-requests`,
       {
         target_plan_id: targetPlanId.value.trim(),
-        expected_plan_revision: revision,
-        command_id: newIdempotencyKey(),
-        reason: reason.value.trim() || null,
+        target_plan_revision: revisionText,
+        confirmed: true,
       },
+      { idempotencyKey: applyCommandKey },
     )
     result.value = view
+    applyCommandKey = newIdempotencyKey()
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '采纳请求未提交'
     if (caught instanceof ApiError) {
@@ -104,18 +115,26 @@ async function submit(): Promise<void> {
       </label>
       <label class="sr-field">
         <span class="sr-field__label">目标计划当前版本</span>
-        <input v-model="expectedRevision" class="sr-input" type="number" min="1" />
-      </label>
-      <label class="sr-field">
-        <span class="sr-field__label">理由（可选）</span>
-        <input v-model="reason" class="sr-input" type="text" />
+        <input
+          v-model="targetPlanRevision"
+          class="sr-input"
+          type="text"
+          inputmode="numeric"
+          pattern="[1-9][0-9]*"
+          placeholder="1"
+        />
       </label>
     </div>
+
+    <label class="apply__confirm">
+      <input v-model="confirmed" type="checkbox" />
+      <span>我确认把该建议应用到目标计划（plan 模块确认后才算已应用）</span>
+    </label>
 
     <Button
       variant="primary"
       :loading="submitting"
-      :disabled="Boolean(disabledReason)"
+      :disabled="Boolean(disabledReason) || !confirmed"
       :disabled-reason="disabledReason"
       @click="submit()"
     >
@@ -152,5 +171,12 @@ async function submit(): Promise<void> {
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: var(--sr-space-3);
   width: 100%;
+}
+
+.apply__confirm {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--sr-space-2);
+  font-size: 13px;
 }
 </style>

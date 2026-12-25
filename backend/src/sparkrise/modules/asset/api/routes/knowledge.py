@@ -37,6 +37,7 @@ from sparkrise.common.contracts.errors import (
     RevisionMismatchError,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.common.jsoncol import json_list
 from sparkrise.modules.asset.api.routes.shared import (
@@ -81,7 +82,7 @@ class KnowledgeView(BaseModel):
     title: str
     source_type: str
     content: str
-    source_revision: int
+    source_revision: RevisionInt
     source_hash: str | None
     parse_status: str
     index_status: str
@@ -89,7 +90,7 @@ class KnowledgeView(BaseModel):
     license_evidence_object_id: str | None
     tags: list[str]
     error_code: str | None
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     updated_at: datetime
 

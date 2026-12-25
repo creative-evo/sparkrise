@@ -29,7 +29,7 @@ const TENANT = {
   tenant_id: 't_1',
   name: '示例租户',
   status: 'active',
-  revision: 5,
+  revision: '5',
   settings_version: '3',
   created_at: '2026-12-01T00:00:00+00:00',
   updated_at: '2026-12-10T00:00:00+00:00',

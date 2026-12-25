@@ -8,6 +8,7 @@ from __future__ import annotations
 import inspect
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 from sparkrise.modules.production.infrastructure.persistence.repositories import (
     AUDIT_STATUS,
@@ -78,6 +79,70 @@ class TestPointsThreePhase:
         ):
             src = inspect.getsource(fn)
             assert "不能为负" in src
+
+
+class TestFailSettlementSql:
+    """``fail()`` 实际执行 SQL 的回归（用记录型假 session 抓取 ``CasSpec.build`` 结果）。
+
+    回归：旧实现在 ``fail()`` 顶部构造了一份从未接入 ``CasSpec`` 的局部
+    ``assignments`` 死字典（含 ``retry_count: 0``），容易误读为它生效。
+    """
+
+    class _RecordingSession:
+        def __init__(self) -> None:
+            self.sql = ""
+            self.params: dict[str, object] = {}
+
+        async def execute(self, stmt, params):  # type: ignore[no-untyped-def]
+            self.sql = str(stmt)
+            self.params = dict(params)
+            return SimpleNamespace(rowcount=1)
+
+    async def test_fail_sql_keeps_retry_finished_stale_guard(self) -> None:
+        session = self._RecordingSession()
+        await GenerateTaskRepository().fail(
+            session,
+            tenant_id="t1",
+            task_id="task1",
+            expected_revision=3,
+            expected_run_version=2,
+            error_code="WORKER_CRASH",
+        )
+        sql = session.sql
+        assert "retry_count = retry_count + 1" in sql
+        assert "finished_at = :__now" in sql
+        assert "last_run_version = :__rv" in sql
+        assert "status = 'generating'" in sql
+        # 赋值走 CasSpec 绑定参数，值在 params 里而非 SQL 字面量
+        assert "status = :" in sql
+        assert "failed" in session.params.values()
+        assert "error_code = :" in sql
+        assert "cost_points = :" in sql
+        assert "points_reservation_id = :" in sql
+        assert "revision = :__rev" in sql
+        assert "billing_command_id" not in sql
+        assert session.params["__rv"] == 2
+        assert session.params["__rev"] == 3
+        assert "WORKER_CRASH" in session.params.values()
+
+    async def test_fail_without_release_omits_points_columns(self) -> None:
+        session = self._RecordingSession()
+        await GenerateTaskRepository().fail(
+            session,
+            tenant_id="t1",
+            task_id="task1",
+            expected_revision=1,
+            expected_run_version=1,
+            error_code="E",
+            release_points=False,
+        )
+        assert "cost_points" not in session.sql
+        assert "points_reservation_id" not in session.sql
+        assert "billing_command_id" not in session.sql
+
+    def test_fail_has_no_unused_assignments_dict(self) -> None:
+        src = inspect.getsource(GenerateTaskRepository.fail)
+        assert "assignments: dict[str, Any] = {" not in src
 
 
 class TestIdempotencyKeyNoUniqueIndex:

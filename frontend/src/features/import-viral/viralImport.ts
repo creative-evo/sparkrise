@@ -19,8 +19,23 @@
 
 import type { ImportViralItemRequest, ViralImportType } from '@/shared/api/types'
 
-/** 三种导入方式。`object`（对象存储 ID）只在下拉里出现，不走本页表单。 */
+/** 三种导入方式。`file` 走 `source_object_id`（已上传对象），`text` 走 `source_text`。 */
 export type ImportMode = 'url' | 'text' | 'file'
+
+/**
+ * `VR-01` 请求里 `model_version_id` 的最小合法占位。
+ *
+ * 本站尚未开放「爆款导入」的模型选择与 `viral.import` 报价流程（D3：试点先不
+ * 向客户扣点），但 `31:155` 已把两者列入必填。待 AC-12 报价/模型目录接入后，
+ * 这里换成页面真实选择，不在前端编造点数。
+ */
+// TODO(W2)：AC-12 模型目录/报价流接入前的最小占位（D1 试点）；接入后由
+export const VIRAL_IMPORT_MODEL_VERSION_ID = 'viral-analyze-default'
+
+/** `VR-01` 的 `quote` 最小形状（试点 0 点；服务端验签接入后替换）。 */
+export function viralImportQuote(): Record<string, unknown> {
+  return { quote_id: 'viral-import', action: 'viral.import', cost_points: 0 }
+}
 
 /** 授权依据：后端只校验「非空」，语义由前端固定这几个值，便于审计检索。 */
 export type RightsBasis = '' | 'self_owned' | 'licensed' | 'public'
@@ -29,6 +44,8 @@ export interface ImportDraft {
   mode: ImportMode
   sourceUrl: string
   sourceText: string
+  /** 已上传对象的 `object_id`（`mode='file'` 时必填，对应 `source_object_id`）。 */
+  sourceObjectId: string
   /** 上传的本地文件名（作为 source_key，帮后端识别同一份文件重复导入）。 */
   fileName: string
   businessNodeId: string
@@ -48,6 +65,7 @@ export function emptyImportDraft(): ImportDraft {
     mode: 'url',
     sourceUrl: '',
     sourceText: '',
+    sourceObjectId: '',
     fileName: '',
     businessNodeId: '',
     rightsBasis: '',
@@ -71,6 +89,7 @@ const IMPORT_TYPE_LABELS: Record<string, string> = {
   url: '链接',
   text: '文本',
   object: '上传对象',
+  file: '上传文件',
 }
 
 export function importTypeLabel(importType: string): string {
@@ -126,10 +145,14 @@ export function validateImportDraft(draft: ImportDraft): ImportErrors {
     } else if (!isHttpUrl(url)) {
       errors.sourceUrl = '链接必须是 http(s) 地址'
     }
-  } else if (draft.mode === 'text' || draft.mode === 'file') {
+  } else if (draft.mode === 'text') {
     if (!draft.sourceText.trim()) {
-      errors.sourceText =
-        draft.mode === 'file' ? '文件内容为空，请换一个文本文件' : '请粘贴爆款文本内容'
+      errors.sourceText = '请粘贴爆款文本内容'
+    }
+  } else if (draft.mode === 'file') {
+    // `31:155`：file 类型走 `source_object_id`（先上传对象，再登记素材）
+    if (!(draft.sourceObjectId ?? '').trim()) {
+      errors.sourceObjectId = '请先上传文件并取得对象 ID'
     }
   }
 
@@ -157,14 +180,15 @@ export function hasErrors(errors: ImportErrors): boolean {
 }
 
 /**
- * 组请求体。
+ * 组请求体（`31:155`）。
  *
  * `rights_declaration` 是**结构化声明**而不是一个布尔：后端只存不解析，
  * 但审计时要能说清「凭什么说有权」——依据 + 授权方 + 声明时间 + 声明入口。
  * `compliance_confirmed` 来自用户的改写许可勾选：后端 VR-03 会用它挡改写。
+ * `model_version_id` / `quote` 为合同必填：这里用试点最小占位（见文件上方常量）。
  */
 export function buildImportRequest(draft: ImportDraft): ImportViralItemRequest {
-  const importType: ViralImportType = draft.mode === 'url' ? 'url' : 'text'
+  const importType: ViralImportType = draft.mode
   const body: ImportViralItemRequest = {
     import_type: importType,
     business_node_id: (draft.businessNodeId ?? '').trim(),
@@ -174,16 +198,20 @@ export function buildImportRequest(draft: ImportDraft): ImportViralItemRequest {
       declared_via: 'customer_ui',
       declared_at: new Date().toISOString(),
     },
+    model_version_id: VIRAL_IMPORT_MODEL_VERSION_ID,
+    quote: viralImportQuote(),
     compliance_confirmed: draft.rewritePermitted,
   }
   if (draft.mode === 'url') {
     body.source_url = draft.sourceUrl.trim()
-  } else {
-    body.source_text = draft.sourceText.trim()
+  } else if (draft.mode === 'file') {
+    body.source_object_id = draft.sourceObjectId.trim()
     // 上传的文件带上文件名，帮后端按「同一份来源」做幂等
-    if (draft.mode === 'file' && draft.fileName) {
+    if (draft.fileName) {
       body.source_key = draft.fileName
     }
+  } else {
+    body.source_text = draft.sourceText.trim()
   }
   return body
 }

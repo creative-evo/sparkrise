@@ -48,6 +48,7 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.contracts.run_refs import run_refs
 from sparkrise.common.db import session_scope
 from sparkrise.common.jsoncol import json_dict, json_list
@@ -141,7 +142,7 @@ class GenerationTaskAccepted(BaseModel):
     status: str
     cost_points: int
     points_reservation_id: str | None
-    revision: int
+    revision: RevisionInt
     accepted: bool
     note: str
     owner_service: str
@@ -171,7 +172,7 @@ class GenerationTaskSummary(BaseModel):
     error_code: str | None
     created_at: datetime
     finished_at: datetime | None
-    revision: int
+    revision: RevisionInt
 
 
 class GenerationTaskListResponse(BaseModel):
@@ -214,7 +215,7 @@ class GenerationTaskDetail(BaseModel):
     model_version_id: str | None
     script_snapshot: dict[str, Any]
     source_snapshot: dict[str, Any]
-    revision: int
+    revision: RevisionInt
     created_at: datetime
     finished_at: datetime | None
 

@@ -220,6 +220,9 @@ async def handle_run_dispatch(
 
     executor = _EXECUTORS.get((module, str(run.get("run_type"))))
     if executor is None:
+        from sparkrise.common.observability.signals import run_no_executor
+
+        run_no_executor()
         log.warning(
             "run 已领取但没有执行器（该 run_type 尚无人实现）",
             extra=log_extra(

@@ -5,7 +5,7 @@
 | 缺陷 | 症状 | 守它的测试 |
 | --- | --- | --- |
 | 点数预约空转 | 生成任务不冻结点数就能跑，余额不足永远不拒 | ``TestPointsPort`` / ``TestGenerationRouteFreezes`` |
-| IN-07 空 202 | 只回「已受理」，没有 run、没有 outbox | ``TestSuggestionApplyDelivers`` |
+| IN-07 假受理/毒事件 | 预检失败仍建 run，或写 ``destination="plan"`` 的不可路由 outbox | ``TestSuggestionApplyRoute`` |
 | VR-05 死链 | ``task_id`` 恒 ``None``，``status_url`` 指向不存在的 run | ``TestViralHandoffCreatesTask`` |
 
 ## 怎么在没 MySQL 的环境里真调
@@ -481,18 +481,129 @@ class TestGenerationRouteFreezes:
 
 
 # ---------------------------------------------------------------------------
-# 三、IN-07：必须真建 run + 真写 outbox（缺陷 C 的回归守卫）
+# 三、IN-07：预检通过才建 run + 置 applying（不再写 destination="plan" 的 outbox）
 # ---------------------------------------------------------------------------
 
+_APPLY_TABLES = (
+    "insight_iteration_suggestion",
+    "insight_report",
+    "insight_workflow_run",
+    "insight_outbox_event",
+)
 
-def _seed_suggestion(db: SqliteDB, *, status: str = "ready", applied: int = 0) -> None:
+_OUTCOME_CODES = {
+    "forbidden": "E0003",
+    "plan_not_found": "E0004",
+    "plan_state_conflict": "E0005",
+    "plan_revision_conflict": "E0009",
+    "duplicate_conflict": "E0010",
+}
+
+
+class _StubSuggestionApplyPort:
+    """可控的 C3 端口替身：记录收到的命令并返回预设 outcome。"""
+
+    def __init__(
+        self, *, precheck_outcome: str = "applied", apply_outcome: str = "applied"
+    ) -> None:
+        self.precheck_outcome = precheck_outcome
+        self.apply_outcome = apply_outcome
+        self.precheck_calls: list[Any] = []
+        self.apply_calls: list[Any] = []
+
+    async def precheck_apply(self, command: Any) -> Any:
+        from sparkrise.modules.plan.application.ports.suggestion_apply import (
+            SuggestionApplyReceipt,
+        )
+
+        self.precheck_calls.append(command)
+        outcome = self.precheck_outcome
+        if outcome == "applied":
+            return SuggestionApplyReceipt(
+                outcome="applied",
+                plan_id=command.target_plan_id,
+                plan_revision_after=None,
+                applied_plan_id=None,
+                detail="预检通过（只读）",
+            )
+        return SuggestionApplyReceipt(
+            outcome=outcome, error_code=_OUTCOME_CODES.get(outcome), detail="stub"
+        )
+
+    async def apply_suggestion(self, command: Any) -> Any:
+        from sparkrise.modules.plan.application.ports.suggestion_apply import (
+            SuggestionApplyReceipt,
+        )
+
+        self.apply_calls.append(command)
+        outcome = self.apply_outcome
+        if outcome in {"applied", "replayed"}:
+            return SuggestionApplyReceipt(
+                outcome=outcome,
+                plan_id=command.target_plan_id,
+                plan_revision_after=command.target_plan_revision + 1,
+                applied_plan_id=command.target_plan_id,
+            )
+        return SuggestionApplyReceipt(
+            outcome=outcome, error_code=_OUTCOME_CODES.get(outcome), detail="stub"
+        )
+
+
+def _seed_report(
+    db: SqliteDB,
+    *,
+    report_id: str = "rep_1",
+    revision: int = 1,
+    workspace_id: str = WORKSPACE,
+    library_id: str = LIBRARY,
+    business_node_id: str = LIBRARY,
+) -> None:
+    db.seed(
+        "insight_report",
+        tenant_id=TENANT,
+        workspace_id=workspace_id,
+        report_id=report_id,
+        library_id=library_id,
+        report_type="content_performance",
+        target_id="c1",
+        conclusion="结论",
+        evidence="[]",
+        detail="{}",
+        created_at=NOW,
+        updated_at=NOW,
+        revision=revision,
+        model_version_id=None,
+        model_snapshot="{}",
+        data_snapshot="{}",
+        data_hash=b"\x01" * 32,
+        prompt_version_id=None,
+        workflow_version_id=None,
+        result_schema_version="v1",
+        evidence_status="sufficient",
+        workflow_run_id=None,
+        last_run_version=1,
+        business_node_id=business_node_id,
+    )
+
+
+def _seed_suggestion(
+    db: SqliteDB,
+    *,
+    status: str = "ready",
+    applied: int = 0,
+    report_id: str | None = "rep_1",
+    source_report_revision: int = 1,
+    revision: int = 1,
+    apply_command_id: str | None = None,
+    target_plan_revision: int | None = None,
+) -> None:
     db.seed(
         "insight_iteration_suggestion",
         tenant_id=TENANT,
         workspace_id=WORKSPACE,
         suggestion_id="sug_1",
         library_id=LIBRARY,
-        report_id="rep_1",
+        report_id=report_id,
         feature_json="{}",
         suggestion="把开场改成提问",
         applied=applied,
@@ -500,118 +611,227 @@ def _seed_suggestion(db: SqliteDB, *, status: str = "ready", applied: int = 0) -
         applied_plan_id=None,
         created_at=NOW,
         updated_at=NOW,
-        revision=1,
-        source_report_revision=1,
+        revision=revision,
+        source_report_revision=source_report_revision,
         strategy_version="v1",
-        apply_command_id=None,
+        apply_command_id=apply_command_id,
         status=status,
-        target_plan_revision=None,
+        target_plan_revision=target_plan_revision,
         business_node_id=LIBRARY,
     )
     db.conn.commit()
 
 
-class TestSuggestionApplyDelivers:
-    """IN-07 不能只回一句「已受理」。"""
+def _apply_request(stub: _StubSuggestionApplyPort, *caps: str) -> SimpleNamespace:
+    request = _request(*caps)
+    request.app.state.sr = SimpleNamespace(
+        engine=object(),
+        settings=SimpleNamespace(in07_apply_enabled=True),
+        ports=SimpleNamespace(suggestion_apply=stub),
+    )
+    return request
 
-    def test_apply_writes_run_and_outbox(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+def _apply_body(**over: Any) -> Any:
+    base: dict[str, Any] = dict(
+        target_plan_id="pln_1", target_plan_revision=3, confirmed=True
+    )
+    base.update(over)
+    return reports_route.ApplyRequest(**base)
+
+
+class TestSuggestionApplyRoute:
+    """IN-07：不能只回一句「已受理」；预检通过才建 run + applying。"""
+
+    def test_precheck_then_run_and_applying_with_no_plan_outbox(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from sparkrise.common import db as common_db
 
-        db = _db(
-            "insight_iteration_suggestion",
-            "insight_workflow_run",
-            "insight_outbox_event",
-        )
+        db = _db(*_APPLY_TABLES)
         _patch(monkeypatch, db, common_db)
+        _seed_report(db)
         _seed_suggestion(db)
-        request = _request("plan_manage")
-        request.app.state.sr = SimpleNamespace(engine=object())
+        stub = _StubSuggestionApplyPort()
+        request = _apply_request(stub, "data_view_export", "plan_manage")
+        response = Response()
 
         view = _run(
             reports_route.request_suggestion_application(
                 "sug_1",
-                reports_route.ApplyRequest(
-                    target_plan_id="pln_1",
-                    expected_plan_revision=3,
-                    command_id="cmd-apply-1",
-                ),
+                _apply_body(),
                 request,
-                Response(),
-                idempotency_key=None,
+                response,
+                idempotency_key="cmd-apply-1",
                 if_match="1",
             )
         )
 
-        # 1) 真实存在、可轮询的 run
+        # 1) 预检真的调了 C3 端口，且命令带的是建议行的真实 business_node_id
+        assert len(stub.precheck_calls) == 1
+        cmd = stub.precheck_calls[0]
+        assert cmd.business_node_id == LIBRARY
+        assert cmd.workspace_id == WORKSPACE
+        assert cmd.target_plan_id == "pln_1"
+        assert cmd.target_plan_revision == 3
+        assert cmd.command_id == "cmd-apply-1"
+        assert cmd.report_id == "rep_1"
+        assert cmd.report_revision == 1
+        assert stub.apply_calls == [], "路由只预检，写入归 worker 执行器"
+
+        # 2) 真实存在、可轮询的 run；冻结载荷在 input_ref（无 input_payload 列）
         assert view.applied is False
+        assert view.status == "applying"
+        assert response.status_code == 202
         assert view.run_id is not None
         run = db.fetch("insight_workflow_run", tenant_id=TENANT, run_id=view.run_id)
         assert run is not None
         assert run["run_type"] == "insight.suggestion.apply"
         assert run["status"] == "queued"
+        assert run["business_node_id"] == LIBRARY, "不得用 scope.library_id 顶替节点"
         assert view.status_url == f"/api/v1/insight/runs/{view.run_id}"
+        import json as _json
 
-        # 2) 跨域命令真的进了 outbox（destination=plan）
-        #
-        # 注意：run 进 queued 时**还会**写一条 RunStateChanged 派发事件
-        # （common/workflow.enqueue_dispatch），所以这里按 event_type 挑，
-        # 不能"取第一行"——那会把派发事件误当成跨域命令。
-        event = db.fetch(
-            "insight_outbox_event",
-            tenant_id=TENANT,
-            event_type="insight.suggestion.apply.requested",
+        frozen = _json.loads(run["input_ref"])
+        assert frozen["business_node_id"] == LIBRARY
+        assert frozen["report_id"] == "rep_1"
+        assert frozen["report_revision"] == 1
+        assert frozen["command_id"] == "cmd-apply-1"
+        assert frozen["target_plan_id"] == "pln_1"
+        assert frozen["target_plan_revision"] == 3
+        assert frozen["suggestion_revision"] == 1
+
+        # 3) suggestion 被 CAS 置 applying（applied 仍为 0）
+        sug = db.fetch("insight_iteration_suggestion", tenant_id=TENANT, suggestion_id="sug_1")
+        assert sug is not None
+        assert sug["status"] == "applying"
+        assert sug["applied"] == 0
+        assert sug["apply_command_id"] == "cmd-apply-1"
+        assert sug["target_plan_revision"] == 3
+        assert sug["revision"] == 2
+
+        # 4) 不再写 destination="plan" 的毒事件；只有 run 派发事件
+        assert (
+            db.count("insight_outbox_event", event_type="insight.suggestion.apply.requested")
+            == 0
         )
-        assert event is not None
-        assert event["destination"] == "plan"
-        assert view.run_id in str(event["payload"])
-
-        # 3) 「可以领了」这条也必须真的写下去（否则 run 永远停在 queued）
+        assert db.count("insight_outbox_event", destination="plan") == 0
         dispatch = db.fetch(
             "insight_outbox_event", tenant_id=TENANT, event_type="RunStateChanged"
         )
         assert dispatch is not None
         assert dispatch["destination"] == "sr.run.dispatch.insight"
-        assert view.run_id in str(dispatch["payload"])
+        assert db.count("insight_outbox_event") == 1
 
-    def test_replay_does_not_duplicate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_replay_same_idempotency_key_returns_same_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from sparkrise.common import db as common_db
 
-        db = _db(
-            "insight_iteration_suggestion",
-            "insight_workflow_run",
-            "insight_outbox_event",
-        )
+        db = _db(*_APPLY_TABLES)
         _patch(monkeypatch, db, common_db)
+        _seed_report(db)
         _seed_suggestion(db)
-        request = _request("plan_manage")
-        request.app.state.sr = SimpleNamespace(engine=object())
-        body = reports_route.ApplyRequest(
-            target_plan_id="pln_1",
-            expected_plan_revision=3,
-            command_id="cmd-apply-1",
-        )
+        stub = _StubSuggestionApplyPort()
+        request = _apply_request(stub, "data_view_export", "plan_manage")
 
         first = _run(
             reports_route.request_suggestion_application(
-                "sug_1", body, request, Response(), idempotency_key=None, if_match="1"
+                "sug_1", _apply_body(), request, Response(),
+                idempotency_key="cmd-apply-1", if_match="1",
             )
         )
         response = Response()
         second = _run(
             reports_route.request_suggestion_application(
-                "sug_1", body, request, response, idempotency_key=None, if_match="1"
+                "sug_1", _apply_body(), request, response,
+                idempotency_key="cmd-apply-1", if_match=None,
             )
         )
 
         assert second.run_id == first.run_id
         assert response.status_code == 200
+        assert second.applied is False
         assert db.count("insight_workflow_run") == 1
-        # 重放不产生新事件：两类各一条（跨域命令 + run 派发），不是 2+2
-        assert db.count("insight_outbox_event") == 2
-        assert db.count(
-            "insight_outbox_event", event_type="insight.suggestion.apply.requested"
-        ) == 1
-        assert db.count("insight_outbox_event", event_type="RunStateChanged") == 1
+        assert db.count("insight_outbox_event") == 1
+        # 重放不再调预检、不再改 suggestion 的 revision
+        assert len(stub.precheck_calls) == 1
+        sug = db.fetch("insight_iteration_suggestion", tenant_id=TENANT, suggestion_id="sug_1")
+        assert sug is not None and sug["revision"] == 2
+
+    def test_applied_suggestion_replays_200_without_new_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from sparkrise.common import db as common_db
+
+        db = _db(*_APPLY_TABLES)
+        _patch(monkeypatch, db, common_db)
+        _seed_report(db)
+        _seed_suggestion(db, status="applied", applied=1)
+        stub = _StubSuggestionApplyPort()
+        request = _apply_request(stub, "data_view_export", "plan_manage")
+        response = Response()
+
+        view = _run(
+            reports_route.request_suggestion_application(
+                "sug_1", _apply_body(), request, response,
+                idempotency_key="cmd-apply-1", if_match=None,
+            )
+        )
+
+        assert response.status_code == 200
+        assert view.applied is True
+        assert view.accepted is False
+        assert view.run_id is None
+        assert stub.precheck_calls == []
+        assert db.count("insight_workflow_run") == 0
+
+    @pytest.mark.parametrize(
+        ("outcome", "error_cls", "code", "status"),
+        [
+            ("forbidden", "ForbiddenError", "E0003", 403),
+            ("plan_not_found", "NotFoundError", "E0004", 404),
+            ("plan_revision_conflict", "RevisionMismatchError", "E0009", 409),
+            ("plan_state_conflict", "ConflictError", "E0005", 409),
+        ],
+    )
+    def test_precheck_failure_writes_nothing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        outcome: str,
+        error_cls: str,
+        code: str,
+        status: int,
+    ) -> None:
+        from sparkrise.common import db as common_db
+        from sparkrise.common.contracts import errors as err_mod
+
+        db = _db(*_APPLY_TABLES)
+        _patch(monkeypatch, db, common_db)
+        _seed_report(db)
+        _seed_suggestion(db)
+        stub = _StubSuggestionApplyPort(precheck_outcome=outcome)
+        request = _apply_request(stub, "data_view_export", "plan_manage")
+
+        with pytest.raises(getattr(err_mod, error_cls)) as err:
+            _run(
+                reports_route.request_suggestion_application(
+                    "sug_1", _apply_body(), request, Response(),
+                    idempotency_key="cmd-apply-1", if_match=None,
+                )
+            )
+
+        assert err.value.code.value == code
+        assert err.value.http_status == status
+        # 预检失败：无 run、无 outbox、suggestion 原样（仍 ready / revision=1）
+        assert db.count("insight_workflow_run") == 0
+        assert db.count("insight_outbox_event") == 0
+        sug = db.fetch("insight_iteration_suggestion", tenant_id=TENANT, suggestion_id="sug_1")
+        assert sug is not None
+        assert sug["status"] == "ready"
+        assert sug["applied"] == 0
+        assert sug["apply_command_id"] is None
+        assert sug["revision"] == 1
 
 
 # ---------------------------------------------------------------------------
