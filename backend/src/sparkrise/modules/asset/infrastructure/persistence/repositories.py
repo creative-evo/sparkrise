@@ -1918,8 +1918,8 @@ class AssetRepository:
         asset_id: str,
         expected_revision: int,
         fields: dict[str, object],
-    ) -> None:
-        """只改元数据列（`AS-10` PATCH），**不重插主档**。
+    ) -> int:
+        """只改元数据列（`AS-10` PATCH），**不重插主档**；返回更新后的 ``revision``。
 
         ## 为什么不是「重新 create 一遍」
 
@@ -1989,6 +1989,8 @@ class AssetRepository:
         )
         if (result.rowcount or 0) != 1:
             raise ConflictError(message="素材已被修改或不存在，请刷新后重试")
+        # 调用方（AS-40 首建同事务续做 set_current_version）需要新修订号做 CAS
+        return expected_revision + 1
 
     async def find_by_file_key(
         self,

@@ -452,14 +452,59 @@ async def create_asset(
             "channels": body.channels,
         }
         metadata = {k: v for k, v in metadata.items() if v not in (None, [], "")}
+        # 元数据写入会让 revision +1；继续沿用 created.revision 去 CAS
+        # set_current_version 必然失配 → 409。取仓储返回的新修订号续做。
+        revision = created.revision
         if metadata:
-            await repo.update_metadata(
+            revision = await repo.update_metadata(
                 db,
                 tenant_id=scope.tenant_id,
                 asset_id=created.asset_id,
-                expected_revision=created.revision,
+                expected_revision=revision,
                 fields=metadata,
             )
+
+        # BUG-04（66 §27.3）：首次登记同事务建立 v1 并回填当前版本指针，
+        # 否则主档 current_version_id 为空，后续 AS-16 解析会 422。
+        versions = AssetVersionRepository()
+        try:
+            first = await versions.create(
+                db,
+                tenant_id=scope.tenant_id,
+                workspace_id=str(manifest["workspace_id"]),
+                library_id=library_id,
+                asset_id=created.asset_id,
+                file_key=file_key,
+                sha256=sha256,
+                operator=scope.account_id,
+                object_id=str(manifest["object_id"]),
+                mime=str(manifest["mime"] or "application/octet-stream"),
+                business_node_id=body.business_node_id,
+                size_bytes=int(manifest["size_bytes"] or 0),
+                note="首版（AS-40 同事务登记）",
+            )
+        except TypeError:  # 旧仓储签名（无 note 参数）兼容
+            first = await versions.create(
+                db,
+                tenant_id=scope.tenant_id,
+                workspace_id=str(manifest["workspace_id"]),
+                library_id=library_id,
+                asset_id=created.asset_id,
+                file_key=file_key,
+                sha256=sha256,
+                operator=scope.account_id,
+                object_id=str(manifest["object_id"]),
+                mime=str(manifest["mime"] or "application/octet-stream"),
+                business_node_id=body.business_node_id,
+                size_bytes=int(manifest["size_bytes"] or 0),
+            )
+        await repo.set_current_version(
+            db,
+            tenant_id=scope.tenant_id,
+            asset_id=created.asset_id,
+            version_id=first.version_id,
+            expected_revision=revision,
+        )
 
         stored = await repo.get(db, tenant_id=scope.tenant_id, asset_id=created.asset_id)
         await db.commit()

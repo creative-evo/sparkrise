@@ -70,6 +70,7 @@ import type {
   CategoryView,
   IngestAcceptedView,
   Page,
+  Revision,
 } from '@/shared/api/types'
 import { UploadPanel, formatBytes, useUploadQueue } from '@/features/upload-asset'
 import { listAllBusinessNodes } from '@/features/manage-business-tree/api'
@@ -1011,7 +1012,7 @@ const avatarError = ref<{ message: string; code: string } | null>(null)
  */
 const avatarEditingId = ref<string | null>(null)
 const avatarEditingName = ref('')
-const avatarEditingRevision = ref<number | null>(null)
+const avatarEditingRevision = ref<Revision | null>(null)
 /** 原 `params`：配置时只覆盖表单里的四个键，本页不认识的键原样带回（不丢已有参数）。 */
 const avatarEditingParams = ref<Record<string, unknown>>({})
 const avatarForm = reactive({
