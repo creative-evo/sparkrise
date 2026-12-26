@@ -104,7 +104,10 @@ class HttpAsrAdapter:
             # 没有媒体解析器就取不到字节；必须显式失败而不是返回空文本
             raise PortNotConfiguredError(CAP_ASSET_TRANSCRIBE, task_name=TASK_NAME_PARSE)
 
-        url = await self._resolver(asset_id, asset_version_id)
+        if getattr(self._resolver, "requires_tenant", False):
+            url = await self._resolver(asset_id, asset_version_id, tenant_id=(payload or {}).get("_tenant_id"))
+        else:
+            url = await self._resolver(asset_id, asset_version_id)
         if not url:
             raise DependencyUnavailableError(
                 message="素材下载地址解析为空：无法转写",

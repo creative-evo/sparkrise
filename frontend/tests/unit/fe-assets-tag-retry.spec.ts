@@ -442,7 +442,7 @@ describe('项目标签勾选', () => {
 // ---------------------------------------------------------------------------
 
 describe('解析重试', () => {
-  it('行内「重试」先取版本行、再重放 AS-16，body 用版本行的 sha 而不是素材行的', async () => {
+  it('行内重试仅提交已绑定版本 ID，不猜测最新版本或使用客户摘要', async () => {
     const asset = makeAsset({ asset_id: 'asset-9', status: 'failed', version: 3, error_code: 'E0500' })
     primeApi({ assets: [asset], versions: [makeVersion()] })
     postMock.mockResolvedValue({
@@ -467,17 +467,12 @@ describe('解析重试', () => {
     const versionCall = getMock.mock.calls.find((call) =>
       String(call[0]).endsWith('/assets/asset-9/versions'),
     )
-    expect(versionCall, '必须重新取版本行').toBeTruthy()
+    expect(versionCall).toBeUndefined()
 
     expect(postMock).toHaveBeenCalledTimes(1)
     const [path, body] = postMock.mock.calls[0] as [string, Record<string, unknown>]
     expect(path).toBe('/api/v1/ai/assets/ingest')
-    expect(body.object_key).toBe('asset/lib-1/v3.png')
-    // 版本行的 sha（c*64），不是素材行上的 b*64：替换过版本时后者是旧值，会被 409
-    expect(body.sha256).toBe('c'.repeat(64))
-    expect(body.asset_version_no).toBe(3)
-    expect(typeof body.command_id).toBe('string')
-
+    expect(body).toEqual({ asset_version_id: 'ver-3' })
     await flushPromises()
     expect(wrapper.find('[data-testid="retry-summary"]').text()).toContain('受理 1 条')
     expect(wrapper.text()).toContain('par_new')

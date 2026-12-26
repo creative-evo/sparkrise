@@ -284,6 +284,10 @@ class Settings(BaseSettings):
     # **基址 + 令牌都非空才启用**；任一为空 = 不启用，行为与接入前一致：
     # AS-15 仍 503、production.render 仍走本机 ffmpeg、素材不同步。
     brandvault_base_url: str = ""  # 如 http://brandvault:8080（不带路径）
+    # 精确 HTTPS 对象前缀，未配置时禁用跳转下载。
+    brandvault_namespace_id: str = Field(default="", max_length=150)
+    brandvault_config_version_id: str = Field(default="", max_length=150)
+    brandvault_download_prefix: str = ""
     brandvault_api_token: SecretStr = SecretStr("")
     #: 单次 HTTP 调用超时（秒）；渲染是异步的，这里不是渲染时长
     brandvault_timeout_seconds: float = Field(default=30.0, gt=0, le=300)

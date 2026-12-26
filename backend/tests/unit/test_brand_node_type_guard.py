@@ -96,7 +96,7 @@ class _Scope:
 
 def _request() -> Any:
     # 幂等键是写接口前置条件；If-Match 不传 = 不做树版本 CAS
-    return SimpleNamespace(headers={"idempotency-key": "cmd_bg"})
+    return SimpleNamespace(headers={"idempotency-key": "cmd_bg"}, query_params={})
 
 
 def _seed_node(

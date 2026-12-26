@@ -40,7 +40,7 @@ export const api: ApiClient = createApiClient({
  * 页面里不再手写字符串，改契约时只改一处。
  */
 export const ENDPOINTS = {
-  login: '/api/v1/account/auth/login',
+  login: '/api/v1/account/sessions',
   logout: '/api/v1/account/auth/logout',
   currentSession: '/api/v1/account/sessions/current',
   context: '/api/v1/account/context',

@@ -44,7 +44,7 @@ UID = "ast_" + SHA[:32]
 
 
 def _settings(**kw: Any) -> Any:
-    base = dict(brandvault_base_url="http://brandvault:8080", brandvault_api_token="tok",
+    base = dict(brandvault_download_prefix="https://oss.example/approved/", brandvault_base_url="http://brandvault:8080", brandvault_api_token="tok",
                 brandvault_timeout_seconds=5.0, brandvault_render_poll_seconds=0.01,
                 brandvault_render_timeout_seconds=5.0, brandvault_source_url_ttl_seconds=3600)
     base.update(kw)
@@ -116,7 +116,7 @@ class TestClient:
         def h(req: httpx.Request) -> httpx.Response:
             seen.append((req.url.host, req.headers.get("authorization")))
             if req.url.host == "brandvault":
-                return httpx.Response(307, headers={"location": "https://oss.example/v.mp4?sig=1"})
+                return httpx.Response(307, headers={"location": "https://oss.example/approved/v.mp4?sig=1"})
             return httpx.Response(200, content=b"mp4-bytes")
 
         path = await _client(h).download_edit_video("edt_1")
@@ -224,7 +224,10 @@ class FakeBrandvault:
                 "edit_id": "edt_1", "progress": 100, **self.final,
                 "timeline": [{"index": 0, "asset_uid": UID, "chunk_id": "chk_1", "kind": "video",
                               "source_start": 1.0, "source_end": 4.0, "out_start": 0.0, "out_end": 3.0,
-                              "caption": "清晨的门店", "matched_by": "query", "license_id": "lic_1"}],
+                              "caption": "清晨的门店", "matched_by": "query", "license_id": "lic_1"},
+                             {"index": 1, "asset_uid": UID, "chunk_id": "chk_2", "kind": "video",
+                              "source_start": 4.0, "source_end": 8.0, "out_start": 3.0, "out_end": 7.0,
+                              "caption": "现磨现做", "matched_by": "query", "license_id": "lic_1"}],
                 "manifest": {"manifest_version": 1, "sources": [{"asset_uid": UID, "sha256": SHA}]},
             })
         if path == "/ai/edits/edt_1/video":
@@ -428,7 +431,7 @@ class TestRegistry:
 # ---------------------------------------------------------------------------
 
 TABLES = ("asset_asset", "asset_asset_version", "asset_object_manifest", "asset_asset_license",
-          "asset_brand_profile", "asset_business_node", "asset_business_node_closure")
+          "asset_bv_brand_binding", "asset_brand_profile", "asset_business_node", "asset_business_node_closure")
 
 
 def _fill(db: SqliteDB, table: str, **values: Any) -> None:
@@ -458,12 +461,18 @@ def seeded() -> Any:
     for anc, desc, depth in ((BRAND, BRAND, 0), (PROJECT, PROJECT, 0), (BRAND, PROJECT, 1)):
         _fill(db, "asset_business_node_closure", tenant_id=TENANT, workspace_id=WS, library_id=LIB,
               ancestor_node_id=anc, descendant_node_id=desc, depth=depth, created_at=NOW)
-    _fill(db, "asset_brand_profile", tenant_id=TENANT, workspace_id=WS, library_id=LIB, brand_id=BRAND,
+    _fill(db, "asset_brand_profile", revision=1, tenant_id=TENANT, workspace_id=WS, library_id=LIB, brand_id=BRAND,
           banned_words=json.dumps({"zh": ["最"], "en": ["best"]}), brand_colors=json.dumps(["#6C4CF6", "bad"]),
           tone_tags=json.dumps(["温暖"]), target_audience="白领", slogan="慢一点", deleted_at=None,
           created_at=NOW, updated_at=NOW)
+    profile = db.fetch("asset_brand_profile", brand_id=BRAND)
+    _fill(db, "asset_bv_brand_binding", binding_id="id", tenant_id=TENANT, workspace_id=WS,
+          library_id=LIB, business_node_id=BRAND, namespace_id="ns", config_version_id="cfg",
+          brand_id=BRAND, bv_brand_id=BRAND, desired_revision=1, confirmed_revision=1,
+          snapshot_hash=sync.snapshot_digest({**profile, "display_name": "拾光咖啡"}), status="synced")
     _fill(db, "asset_object_manifest", object_id="obj_1", tenant_id=TENANT, workspace_id=WS, library_id=LIB,
           bucket_alias="asset", object_key="assets/t1/2026/12/abc.mp4", status="active", created_at=NOW,
+          owner_service="asset", purpose="asset", sha256=bytes.fromhex(SHA), business_node_id=PROJECT,
           updated_at=NOW)
     _fill(db, "asset_asset", tenant_id=TENANT, workspace_id=WS, asset_id="a1", library_id=LIB, asset_type="video",
           file_key="assets/t1/2026/12/abc.mp4", sha256=bytes.fromhex(SHA), tags=json.dumps(["门店"]),
@@ -495,17 +504,16 @@ class RecordingClient:
 
 
 class TestAssetSync:
-    async def test_sync_sends_brand_then_ingest_with_internal_url_and_license(self, seeded: SqliteDB) -> None:
+    async def test_sync_uses_confirmed_brand_then_ingest_with_internal_url_and_license(self, seeded: SqliteDB) -> None:
         client, storage = RecordingClient(), InMemoryObjectStorage()
         async with seeded.session_factory()() as session:
-            out = await sync.sync_version(session, client=client, storage=storage, tenant_id=TENANT,
+            out = await sync.sync_version(session, namespace="ns", config="cfg", client=client, storage=storage, tenant_id=TENANT,
                                           asset_version_id="v1", ttl_seconds=3600)
         assert out == {"brandvault": "accepted", "brandvault_task_id": "tsk_1", "brandvault_asset_uid": UID,
-                       "brandvault_licensed": True}
-        (k1, brand), (k2, ingest) = client.calls
-        assert (k1, k2) == ("brand", "ingest")
-        assert brand["brand_id"] == BRAND and brand["name"] == "拾光咖啡"
-        assert brand["banned_words"] == ["best", "最"] and brand["palette_hex"] == ["#6c4cf6"]
+                       "brandvault_licensed": True, "brandvault_namespace": "ns",
+                       "brandvault_config": "cfg", "brandvault_binding": "id", "brandvault_revision": 1}
+        [(kind, ingest)] = client.calls
+        assert kind == "ingest"
         assert ingest["brand_id"] == BRAND and ingest["sha256"] == SHA
         assert ingest["object_key"] == "sr/t1/a1/v1.mp4"
         assert ingest["source_url"].startswith("memory-internal://asset/")  # 内网端点签名，不是浏览器那份
@@ -516,9 +524,17 @@ class TestAssetSync:
     async def _ingested(self, db: SqliteDB) -> dict:
         client = RecordingClient()
         async with db.session_factory()() as session:
-            await sync.sync_version(session, client=client, storage=InMemoryObjectStorage(),
+            await sync.sync_version(session, namespace="ns", config="cfg", client=client, storage=InMemoryObjectStorage(),
                                     tenant_id=TENANT, asset_version_id="v1", ttl_seconds=3600)
-        return client.calls[1][1]
+        return client.calls[0][1] if client.calls else {}
+
+    async def test_manifest_mismatch_prevents_ingest(self, seeded: SqliteDB) -> None:
+        seeded.conn.execute("UPDATE asset_object_manifest SET object_key='wrong'")
+        assert await self._ingested(seeded) == {}
+
+    async def test_outdated_confirmation_prevents_ingest(self, seeded: SqliteDB) -> None:
+        seeded.conn.execute("UPDATE asset_brand_profile SET revision=2")
+        assert await self._ingested(seeded) == {}
 
     async def test_license_status_variants(self, seeded: SqliteDB) -> None:
         """审查项 4：仓库里写许可的代码用 active，数据字典写 valid —— 两者都认。"""
@@ -527,11 +543,11 @@ class TestAssetSync:
         seeded.conn.execute("UPDATE asset_asset_license SET status = 'revoked'")
         seeded.conn.execute("UPDATE asset_asset SET rights_status = 'cleared'")
         # 有许可行但已撤销：就是不可用，不回落到主档的「已确认」
-        assert "license" not in await self._ingested(seeded)
+        assert await self._ingested(seeded) == {}
 
     async def test_falls_back_to_asset_rights_when_no_license_row(self, seeded: SqliteDB) -> None:
         seeded.conn.execute("DELETE FROM asset_asset_license")
-        assert "license" not in await self._ingested(seeded)  # rights_status=unknown
+        assert await self._ingested(seeded) == {}  # rights_status=unknown
         seeded.conn.execute("UPDATE asset_asset SET rights_status = 'cleared', channels = '[\"xhs\"]', "
                             "auth_expire = '2027-06-30T00:00:00'")
         assert (await self._ingested(seeded))["license"] == {
@@ -541,7 +557,7 @@ class TestAssetSync:
         seeded.conn.execute("DELETE FROM asset_brand_profile")
         client = RecordingClient()
         async with seeded.session_factory()() as session:
-            out = await sync.sync_version(session, client=client, storage=InMemoryObjectStorage(),
+            out = await sync.sync_version(session, namespace="ns", config="cfg", client=client, storage=InMemoryObjectStorage(),
                                           tenant_id=TENANT, asset_version_id="v1", ttl_seconds=3600)
         assert out == {"brandvault": "skipped:no_brand_profile"} and client.calls == []
 
@@ -666,3 +682,61 @@ class TestSearchRoute:
         monkeypatch.setattr(settings_mod, "get_settings", lambda: _settings(brandvault_base_url=""))
         with pytest.raises(DependencyUnavailableError):
             await ai_paths.search_assets(ai_paths.SearchRequest(query="门店", brand_id=BRAND), request)
+
+
+@pytest.mark.parametrize("case", ["complete", "wrong_domain", "partial", "warning", "repeat_chunk", "revoked"])
+async def test_ingest_receipt_must_match_current_evidence(case, seeded, monkeypatch):
+    from unittest.mock import AsyncMock
+    from sparkrise.modules.asset.application import tasks
+
+    settings = _settings(brandvault_namespace_id="ns", brandvault_config_version_id="cfg")
+    monkeypatch.setattr("sparkrise.common.config.settings.get_settings", lambda: settings)
+    stages = ["probe", "chunk", "transcribe", "tag", "embed", "compliance", "index"]
+    if case == "partial":
+        stages.pop()
+    client = RecordingClient()
+    client.get_task = AsyncMock(return_value={
+        "task_id": "tsk_1", "status": "done", "asset_uid": UID,
+        "stages": [{"name": name, "status": "done"} for name in stages],
+        "warnings": ["partial"] if case == "warning" else [],
+    })
+    monkeypatch.setattr("sparkrise.common.providers.brandvault.BrandvaultClient", lambda _: client)
+    async with seeded.session_factory()() as session:
+        receipt = await sync.sync_version(
+            session, namespace="ns", config="cfg", client=client, storage=InMemoryObjectStorage(),
+            tenant_id=TENANT, asset_version_id="v1", ttl_seconds=3600,
+        )
+        client.get_asset = AsyncMock(return_value={
+            "asset_uid": UID, "status": "ready", "brand_id": BRAND, "sha256": SHA,
+            "license": client.calls[0][1]["license"],
+            "chunks": [{"chunk_id": "one"}] * (2 if case == "repeat_chunk" else 1),
+        })
+        if case == "wrong_domain":
+            receipt["brandvault_namespace"] = "other"
+        if case == "revoked":
+            seeded.conn.execute("UPDATE asset_asset_license SET status='revoked'")
+        result = await tasks._query_brandvault_task(
+            task_id="tsk_1", asset_uid=UID, session=session, tenant_id=TENANT,
+            asset_version_id="v1", receipt=receipt,
+        )
+    assert bool(result.get("brandvault_adopted")) == (case == "complete")
+    if case == "wrong_domain":
+        client.get_task.assert_not_awaited()
+    if case in {"wrong_domain", "partial", "warning", "revoked"}:
+        client.get_asset.assert_not_awaited()
+
+
+@pytest.mark.parametrize("code,body", [(404, b""), (200, b"not a subtitle")])
+async def test_bad_subtitles_leave_no_partial_video(code, body):
+    class BrokenSubtitles(FakeBrandvault):
+        def __call__(self, req):
+            if req.url.path.endswith("/subtitles"):
+                return httpx.Response(code, content=body)
+            return super().__call__(req)
+
+    storage = InMemoryObjectStorage()
+    with pytest.raises(ValidationError):
+        await _adapter(BrokenSubtitles(), storage)(
+            task_id="gtk_1", tenant_id=TENANT, stage="render", source_snapshot=_snapshot(),
+        )
+    assert not storage.contents

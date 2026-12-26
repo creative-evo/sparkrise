@@ -172,7 +172,7 @@ async def execute_render_run(
 
 
 async def _task_id_for_edit(
-    session: Any, *, tenant_id: str, edit_id: str
+    session: Any, *, tenant_id: str, edit_id: str, run: dict[str, Any]
 ) -> str:
     """按 ``edit_id`` 取该编辑版本的 ``task_id``（PR-06 run 的 aggregate_id 是 edit_id）。"""
     from sqlalchemy import text
@@ -180,7 +180,8 @@ async def _task_id_for_edit(
     row = (
         await session.execute(
             text(
-                "SELECT task_id FROM production_edit_version"
+                "SELECT task_id,render_run_id,workspace_id,library_id,business_node_id,timeline_hash,status "
+                "FROM production_edit_version"
                 " WHERE tenant_id = :t AND edit_id = :eid LIMIT 1"
             ),
             {"t": tenant_id, "eid": edit_id},
@@ -188,6 +189,12 @@ async def _task_id_for_edit(
     ).mappings().first()
     if row is None or not row.get("task_id"):
         raise NotFoundError(message=f"编辑版本 {edit_id} 不存在或缺少 task_id")
+    snapshot = run.get("scope_snapshot") or {}
+    if (row["render_run_id"] != run["run_id"] or row["status"] not in {"rendering", "ready"}
+            or any(run.get(k) != row[k] for k in ("workspace_id", "library_id", "business_node_id"))
+            or row["task_id"] != snapshot.get("task_id") or not row["timeline_hash"]
+            or bytes(row["timeline_hash"]).hex() != snapshot.get("timeline_hash")):
+        raise ValueError("确认任务与当前编辑版本不一致")
     return str(row["task_id"])
 
 
@@ -212,21 +219,21 @@ async def execute_render_confirm_run(
     tenant_id = str(run["tenant_id"])
     run_id = str(run["run_id"])
     edit_id = str(run.get("aggregate_id") or "")
-    task_id = await _task_id_for_edit(session, tenant_id=tenant_id, edit_id=edit_id)
+    task_id = await _task_id_for_edit(session, tenant_id=tenant_id, edit_id=edit_id, run=run)
     result = await handle_render(
         session, _InnerEnvelope(scope=envelope.scope, payload={"task_id": task_id}), ctx
     )
     # W4 采纳：渲染完成（task ready）后把编辑版本置 ready 并登记 output_key
     # （66 §13.1「确认渲染 → 实际渲染的唯一交接 + 登记正式版本」）。
     if str(result.get("status") or "") == "ready":
-        await _adopt_render(session, tenant_id=tenant_id, edit_id=edit_id, task_id=task_id)
+        await _adopt_render(session, tenant_id=tenant_id, edit_id=edit_id, task_id=task_id, run=run)
     return await _finish_if_done(
         session, tenant_id=tenant_id, run_id=run_id, lease=lease, result=result
     )
 
 
 async def _adopt_render(
-    session: Any, *, tenant_id: str, edit_id: str, task_id: str
+    session: Any, *, tenant_id: str, edit_id: str, task_id: str, run: dict[str, Any]
 ) -> None:
     """把渲染完成的产物登记到编辑版本（``status=ready``，``output_key`` 落库）。
 
@@ -237,42 +244,47 @@ async def _adopt_render(
     task_row = (
         await session.execute(
             _sql_text(
-                "SELECT output_key, artifact_id FROM production_generate_task"
-                " WHERE tenant_id = :t AND task_id = :tid LIMIT 1"
+                "SELECT output_key, artifact_id FROM production_generate_task WHERE status='ready'"
+                " AND tenant_id = :t AND task_id = :tid LIMIT 1"
             ),
             {"t": tenant_id, "tid": task_id},
         )
     ).mappings().first()
     output_key = str((task_row or {}).get("output_key") or "")
     if not output_key:
-        return
+        raise NotFoundError(message="渲染任务缺少结果，不能完成采纳")
     edit_row = (
         await session.execute(
             _sql_text(
-                "SELECT revision, last_run_version FROM production_edit_version"
+                "SELECT revision, last_run_version, status, output_key, artifact_id, render_run_id, "
+                "timeline_hash, task_id FROM production_edit_version"
                 " WHERE tenant_id = :t AND edit_id = :eid LIMIT 1"
             ),
             {"t": tenant_id, "eid": edit_id},
         )
     ).mappings().first()
-    if edit_row is None:
-        return
+    if (edit_row is None or edit_row["render_run_id"] != run["run_id"]
+            or edit_row["task_id"] != task_id or not edit_row["timeline_hash"]
+            or bytes(edit_row["timeline_hash"]).hex() != run["scope_snapshot"]["timeline_hash"]):
+        raise NotFoundError(message="待采纳的编辑版本不存在")
     from sparkrise.modules.production.infrastructure.persistence.repositories import (
         EditVersionRepository,
     )
 
-    try:
-        await EditVersionRepository().mark_ready(
-            session,
-            tenant_id=tenant_id,
-            edit_id=edit_id,
-            expected_revision=int(edit_row["revision"]),
-            expected_run_version=int(edit_row.get("last_run_version") or 0),
-            output_key=output_key,
-            artifact_id=(task_row or {}).get("artifact_id") or None,
-        )
-    except Exception:  # noqa: BLE001 - 已 ready/过期（重复投递）不算失败
-        pass
+    artifact_id = task_row.get("artifact_id") or None
+    if edit_row["status"] == "ready":
+        if edit_row["output_key"] == output_key and edit_row["artifact_id"] == artifact_id:
+            return
+        raise ValueError("已采纳的产物与本次回执冲突")
+    await EditVersionRepository().mark_ready(
+        session,
+        tenant_id=tenant_id,
+        edit_id=edit_id,
+        expected_revision=int(edit_row["revision"]),
+        expected_run_version=int(edit_row.get("last_run_version") or 0),
+        output_key=output_key,
+        artifact_id=artifact_id,
+    )
 
 
 async def execute_viral_handoff_run(

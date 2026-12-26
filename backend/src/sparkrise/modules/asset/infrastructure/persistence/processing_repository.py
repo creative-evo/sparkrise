@@ -573,6 +573,9 @@ class ChunkRepository:
         index_version_id: str,
         limit: int = 1000,
         asset_version_id: str | None = None,
+        library_id: str | None = None,
+        business_node_id: str | None = None,
+        asset_id: str | None = None,
     ) -> list[dict]:
         """按索引版本取分块。
 
@@ -589,9 +592,15 @@ class ChunkRepository:
                      WHERE tenant_id = :t AND index_version_id = :ivid
         """
         params: dict[str, Any] = {"t": tenant_id, "ivid": index_version_id, "lim": limit}
-        if asset_version_id is not None:
-            sql += " AND asset_version_id = :avid"
-            params["avid"] = asset_version_id
+        if not asset_version_id:
+            return []
+        sql += " AND asset_version_id = :avid AND source_type = 'asset'"
+        params["avid"] = asset_version_id
+        for column, value in (("library_id", library_id), ("business_node_id", business_node_id),
+                              ("asset_uid", asset_id)):
+            if value is not None:
+                sql += f" AND {column} = :{column}"
+                params[column] = value
         sql += " ORDER BY point_id LIMIT :lim"
         rows = (await session.execute(text(sql), params)).mappings().all()
         return [

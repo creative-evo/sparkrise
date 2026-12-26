@@ -1080,12 +1080,10 @@ class TestUploadChain:
         assert "tenant_id=scope.tenant_id" in src
         assert "NotFoundError" in src
 
-    def test_as09_compares_declaration(self) -> None:
-        """上报的大小/hash 必须与申请时登记的一致（防换文件复用意图）。"""
-        src = _code_of(uploads._assert_declaration_matches)
-        assert "size_bytes" in src
-        assert "sha256_hex" in src
-        assert "ValidationError" in src
+    def test_as09_uses_registered_digest(self) -> None:
+        from sparkrise.modules.asset.application.upload_verify import execute_upload_verify
+        assert "sha256_hex" in _code_of(execute_upload_verify)
+        assert "sha256" not in uploads.UploadCompletionRequest.model_fields
 
     def test_as09_head_none_means_unknown_not_missing(self) -> None:
         """``head_object`` 返回 None 是「无法确认」，**不是「不存在」**。
@@ -1093,7 +1091,8 @@ class TestUploadChain:
         ``common/storage`` 的契约原文：调用方必须当作未知处理。
         当不存在处理会让线上所有上传都失败。
         """
-        src = _code_of(uploads._verify_object)
+        from sparkrise.modules.asset.application.upload_verify import _verify_object
+        src = _code_of(_verify_object)
         assert "head is None" in src
         assert _has(src, 'return "unknown"')
         # 不得因为 head 为空就 ConflictError
@@ -1108,7 +1107,8 @@ class TestUploadChain:
     def test_as09_repeat_completion_conflicts(self) -> None:
         """重复完成上报 409：``mark_ready`` 的 CAS 条件含 ``status='pending'``。"""
         src = _code_of(uploads.complete_upload)
-        assert "mark_ready(" in src
+        assert "mark_ready(" not in src
+        assert "runs.start(" in src
         from sparkrise.modules.asset.infrastructure.persistence.repositories import (
             ObjectManifestRepository,
         )
@@ -1359,7 +1359,7 @@ class TestAssetCreate:
         """返回库里那行（含回填后的元数据/revision），不是内存里的构造值。"""
         src = _code_of(assets.create_asset)
         assert "stored" in src
-        assert src.index("update_metadata(") < src.index("repo.get(")
+        assert src.index("update_metadata(") < src.index("stored = await repo.get(")
         assert "return _asset_view(stored)" in src
 
 

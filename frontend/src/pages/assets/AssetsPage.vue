@@ -61,7 +61,6 @@ import { newIdempotencyKey } from '@/shared/api/idempotency'
 import { CAPABILITY } from '@/shared/api/types'
 import type {
   AssetDeletedView,
-  AssetVersionView,
   AssetView,
   AvatarView,
   BrandView,
@@ -420,18 +419,36 @@ const categories = computed<CategoryView[]>(() => categoriesQuery.data.value ?? 
 // 品牌 / 项目
 // ---------------------------------------------------------------------------
 
+const BRAND_PAGE_LIMIT = 200
+const BRAND_MAX_PAGES = 25
+const brandPageError = `品牌超过 ${BRAND_MAX_PAGES} 页仍未取完，请缩小范围后重试`
+
+async function fetchLibraryBrands(signal: AbortSignal): Promise<BrandView[]> {
+  const items: BrandView[] = []
+  const libraryId = session.libraryId
+  let cursor: string | null = null
+  for (let i = 0; i < BRAND_MAX_PAGES; i++) {
+    signal.throwIfAborted()
+    const page: Page<BrandView> = await api.get<Page<BrandView>>('/api/v1/asset/brands', {
+      query: { library_id: libraryId, cursor, limit: BRAND_PAGE_LIMIT },
+      signal,
+    })
+    signal.throwIfAborted()
+    items.push(...page.items)
+    cursor = page.next_cursor
+    if (!cursor) return items
+  }
+  throw new Error(brandPageError)
+}
+
 const brandsQuery = useQuery({
   queryKey: computed(() => scopedQueryKey(context.scopeKey, 'asset', 'brands', session.libraryId)),
-  queryFn: ({ signal }) =>
-    api.get<Page<BrandView>>('/api/v1/asset/brands', {
-      query: { library_id: session.libraryId, limit: 50 },
-      signal,
-    }),
+  queryFn: ({ signal }) => fetchLibraryBrands(signal),
   // 品牌档案是独立能力：没 brand_profile 就不发请求（否则 403 被误读成「没有品牌」）
   enabled: computed(() => scopeReady.value && canBrand.value),
 })
 
-const brands = computed<BrandView[]>(() => brandsQuery.data.value?.items ?? [])
+const brands = computed<BrandView[]>(() => brandsQuery.data.value ?? [])
 
 
 
@@ -451,6 +468,7 @@ const selectedBrandId = computed({
 watch(
   brands,
   (list) => {
+    if (!brandsQuery.data.value) return
     if (list.some((brand) => brand.brand_id === selectedBrandId.value)) {
       return
     }
@@ -528,7 +546,9 @@ const brandUnavailableReason = computed(() => {
     return '当前角色没有品牌档案能力，无法读取 / 保存品牌档案。'
   }
   if (brandsQuery.error.value) {
-    return '读取品牌档案失败，请稍后重试。'
+    return brandsQuery.error.value.message === brandPageError
+      ? `读取品牌档案失败：${brandPageError}`
+      : '读取品牌档案失败，请稍后重试。'
   }
   if (brands.value.length === 0) {
     return '当前素材库还没有品牌档案，可去「品牌」页新建。'
@@ -1704,26 +1724,7 @@ function tryExtract(): void {
 //
 // ## 为什么「重试」等于「再发一次入库接单」
 //
-// `AS-16`（`POST /api/v1/ai/assets/ingest`，202）就是解析链路的唯一入口：
-// 它校验「object_key 属于本库某素材主档的 file_key + 该素材有这个版本号 +
-// 该版本的对象在 `asset_object_manifest` 里是 `active`」，然后在同一事务里建
-// run + 解析任务 + Outbox，交执行器去跑七阶段。
-//
-// 所以重试不需要新接口，也不需要伪造状态：拿**当前版本行**的
-// `file_key` / `sha256_hex` / `version_no` 再发一次，配一个新的
-// `Idempotency-Key`（= 一次新的业务意图），服务端就建一条新的解析任务；
-// 已完成的阶段由 `asset_stage_cache` 短路，不会重复烧 ASR 的钱。
-//
-// ## 三个必须说清的边界（写在界面上，不藏在注释里）
-//
-// 1. **不能用素材行的 `sha256_hex`**：`set_current_version` 只改
-//    `current_version_id` 指针，素材行的 sha/大小不跟着变。替换过版本的素材
-//    拿素材行 sha 重放会被 `AS-16` 判成「换了文件」（409）。
-// 2. **受理 ≠ 解析完成**：202 只说明任务入队，`status` 是 `queued`。
-// 3. **同一次重试不能被重复点击**：同一个幂等键重复发只会回原回执，
-//    所以每次点击都生成新键，并在请求期间禁用按钮（避免连点建出多个任务）。
-// ---------------------------------------------------------------------------
-
+// AS-16 按不可变版本 ID 重试，版本缺失时不猜测。202 仅代表受理。
 const RETRY_MECHANISM = '重新解析：按素材当前版本重新提交解析，等待多久以任务状态为准'
 
 interface RetryOutcome {
@@ -1770,16 +1771,7 @@ async function requestParseRetry(asset: AssetView): Promise<RetryOutcome> {
   const name = assetName(asset)
   const assetId = asset.asset_id
   try {
-    const versions = await api.get<Page<AssetVersionView>>(
-      `/api/v1/asset/assets/${encodeURIComponent(assetId)}/versions`,
-      { query: { library_id: session.libraryId, limit: 50 } },
-    )
-    const items = versions.items ?? []
-    // 取「素材当前版本号」那一行；找不到就退到最大版本号（仍取自版本行，
-    // 不用素材行上的 sha——见本节开头的边界 1）。
-    const version =
-      items.find((item) => item.version_no === asset.version) ??
-      items.slice().sort((a, b) => b.version_no - a.version_no)[0]
+    const version = asset.current_version_id
     if (!version) {
       return {
         assetId,
@@ -1793,10 +1785,7 @@ async function requestParseRetry(asset: AssetView): Promise<RetryOutcome> {
     const accepted = await api.post<IngestAcceptedView>(
       '/api/v1/ai/assets/ingest',
       {
-        object_key: version.file_key,
-        sha256: version.sha256_hex,
-        asset_version_no: version.version_no,
-        command_id: commandId,
+        asset_version_id: version,
       },
       { idempotencyKey: commandId },
     )
@@ -1986,7 +1975,8 @@ onBeforeUnmount(() => {
                 {{ brandLabel(brand, index) }}
               </option>
             </select>
-            <span v-if="brands.length === 0" class="small muted">暂无品牌档案</span>
+            <span v-if="brandsQuery.error.value" class="small muted">{{ brandUnavailableReason }}</span>
+            <span v-else-if="brands.length === 0" class="small muted">暂无品牌档案</span>
           </template>
         </div>
         <span class="bb-div" aria-hidden="true"></span>

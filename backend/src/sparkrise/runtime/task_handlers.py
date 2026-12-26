@@ -210,6 +210,10 @@ RUN_EXECUTOR_MAP: dict[tuple[str, str], tuple[str, str]] = {
         "execute_suggestion_apply_run",
     ),
     # ---- asset ----
+    ("asset", "asset.upload_verify"): (
+        "sparkrise.modules.asset.application.upload_verify",
+        "execute_upload_verify",
+    ),
     ("asset", "asset.parse"): (
         "sparkrise.modules.asset.application.run_executor",
         "execute_asset_parse_run",

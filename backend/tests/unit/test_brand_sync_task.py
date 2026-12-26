@@ -20,7 +20,7 @@ TENANT, WS, LIB = "t1", "w1", "lib1"
 BRAND = "nod_brand"
 NOW = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
 
-TABLES = ("asset_business_node", "asset_brand_profile", "asset_outbox_event", "asset_inbox_receipt")
+TABLES = ("asset_bv_brand_binding", "asset_business_node", "asset_brand_profile", "asset_outbox_event", "asset_inbox_receipt")
 
 
 def _fill(db: SqliteDB, table: str, **values: Any) -> None:
@@ -50,7 +50,7 @@ def _db() -> SqliteDB:
     _fill(
         db, "asset_brand_profile",
         tenant_id=TENANT, workspace_id=WS, library_id=LIB, brand_id=BRAND,
-        banned_words=json.dumps({"zh": ["最"], "en": ["best"]}),
+        revision=1, banned_words=json.dumps({"zh": ["最"], "en": ["best"]}),
         brand_colors=json.dumps(["#6C4CF6"]),
         tone_tags=json.dumps(["温暖"]), target_audience="白领", slogan="慢一点",
         deleted_at=None, created_at=NOW, updated_at=NOW,
@@ -73,7 +73,7 @@ class _FakeClient:
 
     async def upsert_brand(self, brand: dict[str, Any]) -> dict[str, Any]:
         self.calls.append(brand)
-        return self.reply
+        return {**brand, **self.reply}
 
 
 class TestBrandSyncHandler:
@@ -83,11 +83,15 @@ class TestBrandSyncHandler:
         monkeypatch.setattr("sparkrise.common.providers.brandvault.BrandvaultClient", lambda *a, **k: fake)
         monkeypatch.setattr(
             "sparkrise.common.config.settings.get_settings",
-            lambda: SimpleNamespace(brandvault_base_url="http://bv:8080", brandvault_api_token="tok"),
+            lambda: SimpleNamespace(brandvault_base_url="http://bv:8080", brandvault_api_token="tok", brandvault_namespace_id="ns", brandvault_config_version_id="cfg"),
         )
         # brandvault_config_problem 用真实函数判定：配置齐 → None（启用）
         async with db.session_factory()() as session:
+            await task.stage_brand_sync(session, tenant_id=TENANT, library_id=LIB, brand_id=BRAND)
+            assert db.fetch("asset_bv_brand_binding", brand_id=BRAND)["status"] == "pending"
             out = await task.handle_brand_sync(session, _envelope())
+            binding = db.fetch("asset_bv_brand_binding", brand_id=BRAND)
+            assert binding["status"] == "synced" and binding["confirmed_revision"] == 1
         assert out["status"] == "synced"
         assert fake.calls and fake.calls[0]["brand_id"] == BRAND
         # 请求体包含核心字段
@@ -111,7 +115,7 @@ class TestBrandSyncHandler:
         monkeypatch.setattr("sparkrise.common.providers.brandvault.BrandvaultClient", lambda *a, **k: fake)
         monkeypatch.setattr(
             "sparkrise.common.config.settings.get_settings",
-            lambda: SimpleNamespace(brandvault_base_url="http://bv:8080", brandvault_api_token="tok"),
+            lambda: SimpleNamespace(brandvault_base_url="http://bv:8080", brandvault_api_token="tok", brandvault_namespace_id="ns", brandvault_config_version_id="cfg"),
         )
         async with db.session_factory()() as session:
             first = await task.handle_brand_sync(session, _envelope())
@@ -127,7 +131,7 @@ class TestBrandSyncHandler:
         monkeypatch.setattr("sparkrise.common.providers.brandvault.BrandvaultClient", lambda *a, **k: fake)
         monkeypatch.setattr(
             "sparkrise.common.config.settings.get_settings",
-            lambda: SimpleNamespace(brandvault_base_url="http://bv:8080", brandvault_api_token="tok"),
+            lambda: SimpleNamespace(brandvault_base_url="http://bv:8080", brandvault_api_token="tok", brandvault_namespace_id="ns", brandvault_config_version_id="cfg"),
         )
         async with db.session_factory()() as session:
             with pytest.raises(ValueError):

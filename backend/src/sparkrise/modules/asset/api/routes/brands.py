@@ -57,6 +57,7 @@ from sparkrise.modules.asset.infrastructure.persistence.artifact_repository impo
     AssetReferenceRepository,
 )
 from sparkrise.modules.asset.infrastructure.persistence.hierarchy_repository import (
+    ClosureRepository,
     HierarchyRepository,
 )
 from sparkrise.modules.asset.infrastructure.persistence.profile_repository import (
@@ -90,6 +91,10 @@ class BrandView(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     brand_id: str
+    node_id: str
+    name: str | None
+    banned_words: dict[str, list[str]]
+    colors: list[Any]
     slogan: str | None
     tone_tags: list[str]
     target_audience: str | None
@@ -115,7 +120,12 @@ class BrandUpsertRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    brand_id: str = Field(min_length=1, max_length=150)
+    brand_id: str | None = Field(default=None, min_length=1, max_length=150)
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    parent_node_id: str | None = Field(default=None, max_length=150)
+    expected_tree_revision: RevisionInt | None = None
+    banned_words: dict[str, list[str]] | None = None
+    colors: list[str] | None = Field(default=None, max_length=12)
     slogan: str | None = Field(default=None, max_length=512)
     tone_tags: list[str] = Field(default_factory=list)
     target_audience: str | None = Field(default=None, max_length=512)
@@ -212,24 +222,35 @@ async def upsert_brand(
     response: Response,
     library_id: str | None = Query(default=None, max_length=150),
 ) -> BrandView:
-    """`AS-01` POST：品牌 upsert（新建 201 / 覆写 200）。
+    """Create node and profile atomically. Updates use the profile revision."""
+    from sparkrise.common.db_cas import lock_row
+    from sparkrise.common.contracts.errors import ValidationError
+    import re
+    import unicodedata
 
-    ## If-Match 承载的是 ``tree_revision``
-
-    改品牌资料不改树结构，但**树版本仍要递增**：读端（`AS-38` 业务上下文）
-    用树版本判断「我手里的品牌语义是不是过期了」。若这里不递增，
-    改名后前端仍拿旧树版本，展示的就是旧品牌资料。
-
-    ## 幂等
-
-    幂等键由 ``Idempotency-Key`` 头或 body 的 ``command_id`` 提供，
-    与档案 revision 一起保证重复提交不会把 revision 推高两次——
-    ``upsert`` 内部按 brand_id 定位，重复写只是把同样的值再写一遍。
-    """
     scope = current_scope(request)
     scope.require(Capability.BRAND_PROFILE)
     lib = resolve_library(library_id, scope)
-    expected_tree = if_match_optional(request)
+    expected_profile = if_match_optional(request)
+    expected_tree = body.expected_tree_revision
+    nodes = BusinessNodeRepository()
+    name = (body.name or "").strip()
+    if not body.brand_id and (not name or not body.parent_node_id or expected_tree is None):
+        raise ValidationError(message="新品牌需要名称、父节点和树版本", reason=ReasonCode.VALIDATION_FAILED)
+    if body.brand_id and body.parent_node_id:
+        raise ValidationError(message="不可通过品牌更新移动节点", reason=ReasonCode.VALIDATION_FAILED)
+    if body.colors is not None:
+        if any(not re.fullmatch("#[a-fA-F0-9]{6}", c) for c in body.colors):
+            raise ValidationError(message="品牌颜色格式无效", reason=ReasonCode.VALIDATION_FAILED)
+        body.brand_colors = body.colors
+    if body.banned_words is not None:
+        if set(body.banned_words) != {"zh", "en"}:
+            raise ValidationError(message="禁用词需要 zh 和 en 两组", reason=ReasonCode.VALIDATION_FAILED)
+        for lang, values in body.banned_words.items():
+            words = list(dict.fromkeys(unicodedata.normalize("NFC", w).strip() for w in values))
+            if len(words) > 1000 or any(not w or len(w) > 128 for w in words):
+                raise ValidationError(message="禁用词超限", reason=ReasonCode.VALIDATION_FAILED)
+            setattr(body, "banned_words_" + lang, words)
     idempotency_key(request, body.command_id)
 
     profiles = BrandProfileRepository()
@@ -249,6 +270,40 @@ async def upsert_brand(
                 reason=ReasonCode.REVISION_CONFLICT,
             )
 
+        selected = request.query_params.get("business_node_id")
+        if selected and selected != (body.brand_id or body.parent_node_id):
+            raise NotFoundError(message="品牌范围不一致")
+        if not body.brand_id:
+            parent = await nodes.get(db, tenant_id=scope.tenant_id, library_id=lib,
+                                     node_id=body.parent_node_id)
+            if not parent or parent["deleted_at"] or parent["node_type_code"] != "company":
+                raise NotFoundError(message="品牌父公司不存在")
+            body.brand_id = await nodes.create(
+                db, tenant_id=scope.tenant_id, workspace_id=workspace_of(scope), library_id=lib,
+                node_type_code=BRAND_NODE_TYPE, display_name=name, parent_node_id=body.parent_node_id,
+            )
+            await ClosureRepository().add_node(
+                db, tenant_id=scope.tenant_id, workspace_id=workspace_of(scope), library_id=lib,
+                node_id=body.brand_id, parent_node_id=body.parent_node_id, max_depth=int(container["max_depth"]),
+            )
+        else:
+            node = await nodes.get(db, tenant_id=scope.tenant_id, library_id=lib, node_id=body.brand_id)
+            if not node or node["deleted_at"]:
+                raise NotFoundError(message="品牌节点不存在")
+            if node["node_type_code"] != BRAND_NODE_TYPE:
+                raise ValidationError(message="品牌档案只能挂在品牌节点上", reason=ReasonCode.VALIDATION_FAILED)
+            current = await lock_row(db, table="asset_brand_profile",
+                                     scope={"tenant_id": scope.tenant_id, "brand_id": body.brand_id})
+            if current and current["library_id"] != lib:
+                raise NotFoundError(message="品牌节点不存在")
+            if current and current["deleted_at"]:
+                raise ConflictError(message="品牌档案已退役，请先恢复")
+            if current and int(current["revision"]) != expected_profile:
+                raise RevisionMismatchError(message="品牌档案已变化，请刷新", reason=ReasonCode.REVISION_CONFLICT)
+            if name and name != node["display_name"]:
+                await nodes.update_meta(db, tenant_id=scope.tenant_id, library_id=lib, node_id=body.brand_id,
+                                        display_name=name, sort_order=None, expected_revision=int(node["revision"]))
+            name = name or str(node["display_name"])
         written = await profiles.upsert(
             db,
             tenant_id=scope.tenant_id,
@@ -279,6 +334,9 @@ async def upsert_brand(
         # 66 §1.2（GAP-01）：品牌档案与「同步到 BrandVault」事件**同一事务**写入。
         # 事务回滚则事件不落（零推送）；提交后由 control 的 OutboxPump 投递
         # 到 sr.asset.brand.sync 任务，由后台串行 POST /ai/brands。
+        from sparkrise.modules.asset.application.brand_sync_task import stage_brand_sync
+
+        await stage_brand_sync(db, tenant_id=scope.tenant_id, library_id=lib, brand_id=body.brand_id)
         await OutboxRepository("asset").append(
             db,
             aggregate_type="asset_brand_profile",
@@ -312,7 +370,7 @@ async def upsert_brand(
         raise NotFoundError(message="品牌档案不存在")
     if not written["created"]:
         response.status_code = 200
-    return _brand_view(row, tree_revision)
+    return _brand_view({**row, "display_name": name}, tree_revision)
 
 
 # ---------------------------------------------------------------------------
@@ -465,6 +523,10 @@ def _brand_view(row: dict[str, Any], tree_revision: int | None) -> BrandView:
             banned = {"zh": [str(x) for x in legacy], "en": []}
     return BrandView(
         brand_id=str(row["brand_id"]),
+        node_id=str(row["brand_id"]),
+        name=row.get("display_name"),
+        banned_words={"zh": banned.get("zh", []), "en": banned.get("en", [])},
+        colors=json_list(row.get("brand_colors"), column="asset_brand_profile.brand_colors"),
         slogan=row.get("slogan"),
         tone_tags=[
             str(t)

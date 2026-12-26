@@ -871,6 +871,7 @@ class TestCleanupHandler:
     def test_gc_handler_deletes_objects_and_marks_deleted(
         self, env: _Env, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        from types import SimpleNamespace
         from sparkrise.common.storage import InMemoryObjectStorage
         from sparkrise.modules.asset.application import cleanup as cleanup_mod
 
@@ -883,7 +884,7 @@ class TestCleanupHandler:
         )
         storage = InMemoryObjectStorage()
         monkeypatch.setattr(
-            "sparkrise.common.config.settings.get_settings", lambda: object()
+            "sparkrise.common.config.settings.get_settings", lambda: SimpleNamespace(object_driver="s3")
         )
         monkeypatch.setattr(
             "sparkrise.common.storage.build_object_storage", lambda _s: storage

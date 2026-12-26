@@ -92,6 +92,7 @@ class BrandvaultClient:
         self._token = _secret(settings.brandvault_api_token)
         self._timeout = float(settings.brandvault_timeout_seconds)
         self._transport = transport
+        self._download_prefix = getattr(settings, "brandvault_download_prefix", "")
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -187,9 +188,9 @@ class BrandvaultClient:
             async with self._client() as client:
                 url = f"/ai/edits/{edit_id}/{kind}"
                 async with client.stream("GET", url) as resp:
-                    if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                    if resp.status_code == 307 and resp.headers.get("location"):
                         target = resp.headers["location"]
-                        _check_redirect_target(target)
+                        _check_redirect_target(target, self._download_prefix)
                         async with httpx.AsyncClient(timeout=httpx.Timeout(self._timeout),
                                                      transport=self._transport,
                                                      follow_redirects=False) as plain, \
@@ -208,18 +209,30 @@ class BrandvaultClient:
                 os.unlink(path)
 
 
-def _check_redirect_target(target: str) -> None:
-    """校验 307/302 跳转目标（66 §23.3）：只允许 HTTPS、不收 query 凭证泄漏到日志。
+def _check_redirect_target(target: str, prefix: str = "") -> None:
+    """Only one 307 to the provisioned HTTPS bucket and directory is permitted."""
+    from urllib.parse import urlsplit, unquote
+    from ipaddress import ip_address
 
-    禁止跳到内网/未授权主机；目标必须是 https 且非空主机。跟随重定向时不带 Bearer
-    （由调用方用独立 AsyncClient 实现）。
-    """
-    from urllib.parse import urlparse
-
-    parsed = urlparse(str(target))
-    if parsed.scheme != "https" or not parsed.hostname:
-        raise ValidationError(message="成片下载重定向目标必须是 HTTPS 地址",
-                              reason=ReasonCode.VALIDATION_FAILED, http_status=422)
+    try:
+        dest, allowed = urlsplit(target), urlsplit(prefix)
+        path = unquote(dest.path, errors="strict")
+        if (dest.scheme == allowed.scheme == "https" and dest.hostname
+                and dest.hostname == allowed.hostname and dest.port in (None, 443)
+                and allowed.port in (None, 443) and not dest.username and not dest.password
+                and not dest.fragment and not allowed.query and not allowed.fragment
+                and allowed.path.endswith("/") and path.startswith(allowed.path)
+                and len(path) > len(allowed.path) and "%" not in path and chr(92) not in path
+                and not set(path.split("/")).intersection({".", ".."})
+                and "." in dest.hostname and not dest.hostname.endswith((".local", ".localhost"))):
+            try:
+                ip_address(dest.hostname)
+            except ValueError:
+                return
+    except (ValueError, UnicodeError):
+        pass
+    raise ValidationError(message="未获准的成片下载地址",
+                          reason=ReasonCode.VALIDATION_FAILED, http_status=422)
 
 
 async def _save(resp: httpx.Response, path: str, path_for_log: str) -> None:

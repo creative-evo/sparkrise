@@ -67,9 +67,13 @@ def _tls_query(ca):
     return {"charset": "utf8mb4", "ssl_ca": str(ca), "ssl_check_hostname": flag}
 
 
-def expected_schema(db):
+def expected_schema(db, *, expanded=False):
     result = {}
     sql = "\n".join(p.read_text(encoding="utf-8") for p in sorted(db.glob("ddl-*.sql")))
+    extension = ""
+    if expanded:
+        extension = (db / "migrations" / "66-expand.sql").read_text(encoding="utf-8")
+        sql += "\n" + extension
     columns_pattern = r"^  `([^`]+)` ([A-Z]+(?:\([^)]*\))?(?: UNSIGNED)?)([^\n]*)"
     for table, body in re.findall(
         r"CREATE TABLE IF NOT EXISTS `([^`]+)` \((.*?)\) ENGINE=", sql, re.S
@@ -82,7 +86,7 @@ def expected_schema(db):
         }
         pk = re.search(r"PRIMARY KEY \(([^)]+)\)", body)
         indexes = {
-            n: (tuple(re.findall(r"`([^`]+)`", c)), bool(u))
+            n: (tuple(col.strip().strip("`") for col in c.split(",")), bool(u))
             for u, n, c in re.findall(r"(UNIQUE )?KEY `([^`]+)` \(([^)]+)\)", body)
         }
         result[table] = {
@@ -110,7 +114,18 @@ def expected_schema(db):
             tuple(re.findall(r"`([^`]+)`", rc)),
         )
     # CHG-013：W0 DBT-095~098 新增 4 张 insight_market_* 表（185 + 4 = 189）。
-    if len(result) != 189 or any(not v["columns"] for v in result.values()):
+    if expanded:
+        changed = set()
+        for table, changes in re.findall(r"ALTER TABLE \x60(\w+)\x60 ([^;]+);", extension):
+            spec = result[table]
+            for col, dtype in re.findall(r"ADD COLUMN \x60(\w+)\x60 ([A-Z]+\(\d+\))", changes):
+                spec["columns"][col] = (dtype, True)
+                changed.add((table, col))
+            for unique, idx, cols in re.findall(r"ADD (UNIQUE )?KEY (\w+) \(([^)]+)\)", changes):
+                spec["indexes"][idx] = (tuple(c.strip() for c in cols.split(",")), bool(unique))
+        if len(changed) != 4:
+            raise RuntimeError("Incomplete 66 column inventory")
+    if len(result) != (195 if expanded else 189) or any(not v["columns"] for v in result.values()):
         raise RuntimeError("Invalid activated baseline inventory")
     return result
 
@@ -175,10 +190,19 @@ def verify_schema(inspector, expected):
             raise RuntimeError("Baseline FK inventory differs: " + table)
 
 
-def verify_baseline(connection):
+def verify_baseline(connection, *, expanded=False):
     if connection.dialect.name != "mysql":
         raise RuntimeError("Baseline requires MySQL")
-    verify_schema(inspect(connection), expected_schema(ROOT / "db"))
+    inspector = inspect(connection)
+    verify_schema(inspector, expected_schema(ROOT / "db", expanded=expanded))
+    if expanded:
+        for table, rule in (
+            ("asset_bv_brand_binding", "confirmed_revisionisnullorconfirmed_revision<=desired_revision"),
+            ("asset_chunk", "bv_source_idisnull=bv_chunk_idisnull"),
+        ):
+            checks = inspector.get_check_constraints(table)
+            if not any(re.sub(r"[\s()`]", "", c["sqltext"].lower()) == rule for c in checks):
+                raise RuntimeError("Missing 66 check constraint: " + table)
 
 
 def run():
@@ -187,9 +211,20 @@ def run():
     engine = create_engine(_build_url(), poolclass=pool.NullPool, hide_parameters=True)
     try:
         with engine.connect() as connection:
-            verify_baseline(
-                connection
-            )  # also protects alembic stamp, which skips upgrade()
+            # Both upgrade and stamp must verify the requested inventory before version writes.
+            try:
+                target = context.get_revision_argument()
+            except KeyError:
+                # Read-only Alembic commands (current/history) have no destination.
+                target = ("0002_66_expand" if inspect(connection).has_table("asset_object_location")
+                          else "0001_baseline")
+            if isinstance(target, (list, tuple)):
+                if len(target) != 1:
+                    raise RuntimeError("Require one schema target")
+                target = target[0]
+            if target not in {"0001_baseline", "0002_66_expand"}:
+                raise RuntimeError("Unsupported schema target")
+            verify_baseline(connection, expanded=target == "0002_66_expand")
             connection.rollback()  # end inspection's implicit read transaction
             context.configure(connection=connection, target_metadata=None)
             with context.begin_transaction():

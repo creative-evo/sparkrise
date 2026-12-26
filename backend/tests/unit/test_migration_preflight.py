@@ -189,3 +189,20 @@ def test_same_table_name_in_other_database_is_not_equivalent():
     ]
     with pytest.raises(RuntimeError, match="database boundary"):
         baseline.verify_schema(inspector, expected)
+
+
+def test_66_expansion_is_a_separate_verified_inventory():
+    expected = baseline.expected_schema(ROOT / "db", expanded=True)
+    assert len(expected) == 195
+    assert expected["asset_bv_source"]["indexes"]["idx_bv02_0"] == (
+        ("tenant_id", "parse_id", "namespace_id"), True
+    )
+    assert expected["asset_asset_version"]["indexes"]["uk_asset_first_intent"] == (
+        ("tenant_id", "first_intent_id"), True
+    )
+    assert expected["asset_object_manifest"]["columns"]["active_location_id"] == ("VARCHAR(150)", True)
+    baseline.verify_schema(Inspector(expected), expected)
+    broken = copy.deepcopy(expected)
+    del broken["asset_chunk"]["columns"]["bv_source_id"]
+    with pytest.raises(RuntimeError, match="column"):
+        baseline.verify_schema(Inspector(broken), expected)

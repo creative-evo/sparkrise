@@ -125,11 +125,30 @@ async def execute_asset_parse_run(
     if task is None:
         raise NotFoundError(message=f"run {run_id} 对应的解析任务不存在")
 
+    from datetime import UTC, datetime
+    from random import uniform
+
+    runs = WorkflowRunRepository("asset")
+    if lease["deadline_at"] <= datetime.now(UTC):
+        status = await runs.defer_external(
+            session, tenant_id=tenant_id, run_id=run_id, lease_epoch=int(lease["lease_epoch"]),
+            deadline_at=lease["deadline_at"], delay_seconds=1, reconcile=True,
+        )
+        return {"parse_id": task["parse_id"], "run_status": status}
+
     result = await handle_parse(
         session,
         _InnerEnvelope(scope=envelope.scope, payload={"parse_id": str(task["parse_id"])}),
     )
-
+    if result.get("status") == "parsing":
+        attempt = int(lease["attempt_no"])
+        interval = 3 if attempt == 1 else min(60, 15 * max(1, attempt - 1))
+        status = await runs.defer_external(
+            session, tenant_id=tenant_id, run_id=run_id, lease_epoch=int(lease["lease_epoch"]),
+            deadline_at=lease["deadline_at"], delay_seconds=round(interval * uniform(0.8, 1.2)),
+            reconcile=bool(result.get("reconcile")),
+        )
+        return {**result, "run_status": status}
     target = _STATUS_TO_RUN.get(str(result.get("status") or ""))
     if target is not None:
         error_code = result.get("error_code")

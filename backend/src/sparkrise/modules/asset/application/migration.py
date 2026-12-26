@@ -6,13 +6,13 @@
   ``deleting``/``deleted`` 的对象不搬（回收责任归 GC，见 ``cleanup.py``）。
 - **跳过未完成上传**：清单还没有 ``sha256``（未知内容）的对象列入 ``skipped``，
   不猜、不冒充已验证。
-- **目标拒绝覆盖**：SSH 目标端已有相同键但字节不同 → 隔离（``conflict``），不覆盖。
-- **逐对象完整 SHA-256**：源读流式计算 + 目标 ``head_object`` 核对；不一致不换指针。
-- **换指针**：全部通过后把清单 ``bucket_alias`` 更新到目标驱动（同一 object_key），
+- **目标拒绝覆盖**：OSS 目标端已有相同键但字节不同 → 隔离（``conflict``），不覆盖。
+- **逐对象完整 SHA-256**：源和目标均读回计算，前后两次 HEAD 核对；不一致不换指针。
+- **换指针**：全部通过后保留逻辑桶别名，更新清单活动位置（同一 object_key），
   并 ``object_etag`` 刷新为目标读回值（ETag 不可跨桶沿用，66 §16.2）。
 - **可重复执行**：已是目标驱动的行不再搬（``skipped``），重复跑零副作用。
 
-每个对象独立事务提交（单对象失败不拖垮整批）；结果里只带脱敏摘要，不带密钥/URL。
+由调用方统一提交，数据库异常向上抛出；结果里只带脱敏摘要，不带密钥/URL。
 """
 
 from __future__ import annotations
@@ -99,8 +99,10 @@ async def handle_migrate_objects(session: Any, envelope: Any) -> dict[str, Any]:
     payload = getattr(envelope, "payload", None) or {}
     limit = int(payload.get("limit") or DEFAULT_MIGRATION_LIMIT)
     dry_run = bool(payload.get("dry_run"))
-    tenant_id = str(payload.get("tenant_id") or getattr(envelope.scope, "tenant_id", "") or "")
-
+    tenant_id = str(getattr(envelope.scope, "tenant_id", "") or "")
+    pilots = {v.strip() for v in getattr(settings, "object_oss_pilot_tenants", "").split(",") if v.strip()}
+    if not tenant_id or payload.get("tenant_id", tenant_id) != tenant_id or (pilots and tenant_id not in pilots):
+        raise ValueError("迁移租户与授权范围不符")
     repo = ObjectManifestRepository()
     rows = await repo.list_migratable_objects(session, tenant_id=tenant_id, limit=limit)
     if dry_run:
@@ -136,6 +138,14 @@ async def handle_migrate_objects(session: Any, envelope: Any) -> dict[str, Any]:
             details.append({"object_id": object_id, "reason": "no_sha256"})
             continue
         try:
+            if r.get("active_location_id"):
+                from sparkrise.modules.asset.application.object_location import select_storage
+
+                location = await repo.location(session, manifest=r)
+                if not location or location["driver"] != "minio":
+                    raise ValueError("迁移源未核实")
+                # Validate the configured source before any read or write.
+                select_storage(settings, bucket, location, default=source)
             body, reason = await _read_source_bytes(source, bucket=bucket, object_key=object_key)
             if body is None:
                 failed += 1
@@ -147,55 +157,49 @@ async def handle_migrate_objects(session: Any, envelope: Any) -> dict[str, Any]:
                 failed += 1
                 details.append({"object_id": object_id, "reason": "source_sha_mismatch"})
                 continue
+            from sparkrise.common.storage import ObjectNotFound
+
             try:
                 existing = await target.head_object(bucket=bucket, object_key=object_key)
-            except Exception:  # noqa: BLE001 - ObjectNotFound = 目标尚无
-                existing = None
-            if existing is not None:
-                # 目标已存在：与期望同字节复用；否则隔离冲突（不覆盖）
-                same = (
-                    int(existing.get("size") or -1) == len(body)
-                    and actual_hex == expected_hex
+            except ObjectNotFound:
+                await target.put_object(
+                    bucket=bucket, object_key=object_key, body=body,
+                    content_type=str(r.get("mime") or "application/octet-stream"),
                 )
-                if same:
-                    await repo.switch_object_driver(
-                        session,
-                        tenant_id=tenant_id,
-                        object_id=object_id,
-                        expected_revision=int(r["revision"]),
-                        object_etag=existing.get("etag"),
-                        size_bytes=int(existing.get("size") or len(body)),
-                    )
-                    migrated += 1
-                    details.append({"object_id": object_id, "reason": "already_on_target"})
-                    continue
+                existing = await target.head_object(bucket=bucket, object_key=object_key)
+            if not existing:
+                raise ValueError("目标状态未知")
+            if int(existing.get("size") or -1) != len(body):
                 conflict += 1
                 details.append({"object_id": object_id, "reason": "target_conflict"})
                 continue
-            await target.put_object(
-                bucket=bucket,
-                object_key=object_key,
-                body=body,
-                content_type=str(r.get("mime") or "application/octet-stream"),
-            )
-            # 目标读回核对（大小 + 摘要）
-            readback = await target.head_object(bucket=bucket, object_key=object_key)
-            if readback is None or int(readback.get("size") or -1) != len(body):
-                # 写成功但读回不符：不换指针（目标副本留存，下次按「已存在」分支核对）
-                failed += 1
-                details.append({"object_id": object_id, "reason": "target_readback_mismatch"})
+            dest, reason = await _read_source_bytes(target, bucket=bucket, object_key=object_key)
+            if dest is None:
+                raise ValueError("目标读取失败")
+            if _sha256_hex(dest) != expected_hex or len(dest) != len(body):
+                conflict += 1
+                details.append({"object_id": object_id, "reason": "target_digest_conflict"})
+                continue
+            after = await target.head_object(bucket=bucket, object_key=object_key)
+            if not after or any(after.get(k) != existing.get(k) for k in ("size", "version_id", "etag")):
+                conflict += 1
+                details.append({"object_id": object_id, "reason": "target_changed_during_verification"})
                 continue
             await repo.switch_object_driver(
-                session,
-                tenant_id=tenant_id,
-                object_id=object_id,
-                expected_revision=int(r["revision"]),
-                object_etag=readback.get("etag"),
-                size_bytes=len(body),
+                session, tenant_id=tenant_id, object_id=object_id,
+                expected_revision=int(r["revision"]), object_etag=existing.get("etag"),
+                size_bytes=len(dest), digest=bytes.fromhex(expected_hex),
+                bucket=getattr(settings, "object_oss_bucket_" + bucket),
+                region=settings.object_region, key=object_key, version=existing.get("version_id"),
+                source_location_id=r.get("active_location_id"),
             )
             migrated += 1
             details.append({"object_id": object_id, "reason": "migrated"})
-        except Exception as exc:  # noqa: BLE001 - 单对象失败不拖垮整批（下次重试）
+        except Exception as exc:
+            # Abort the transaction on SQL failures, including partial pointer updates.
+            from sqlalchemy.exc import SQLAlchemyError
+            if isinstance(exc, SQLAlchemyError):
+                raise
             failed += 1
             details.append({"object_id": object_id, "reason": f"error:{type(exc).__name__}"})
 

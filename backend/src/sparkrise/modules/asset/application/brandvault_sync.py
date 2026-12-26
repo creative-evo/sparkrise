@@ -1,32 +1,7 @@
-"""素材版本 → brandvault（镜头切分 + 转写 + 多模态向量）同步，以及检索命中的回映射。
+"""Resolve tenant-scoped asset inputs for B02 and validate the current B01 snapshot.
 
-## 为什么放在 asset 模块
-
-要读的全是 asset 自己的表（版本、对象清单、许可、品牌档案、业务节点闭包），
-放这里不需要任何跨模块 SQL（`AGENTS.md` 硬边界）。
-
-## 同步是「尽力而为」
-
-`asset.parse` 照旧跑自己的七阶段；本同步只是**额外**把版本交给 brandvault
-（异步接单，202），失败只记 ``degrade``、不让解析失败——brandvault 不可用不该
-挡住素材入库。brandvault 侧幂等：同一内容重复提交返回同一任务。
-
-## 映射关系（不新增存储列）
-
-- ``brand_id`` = 该素材所属业务节点**最近的带品牌档案的祖先**（含自身）；
-- ``asset_uid`` = ``"ast_" + sha256[:32]``（brandvault 内容寻址规则）；
-  检索命中反查时按 ``sha256`` 前 16 字节在**本租户 / 本库 / 该品牌子树**内找版本
-  （`db/dictionary/asset.md`：asset_uid 是 sha256 派生的外部内容别名，不新增存储列）。
-- 许可：优先取该版本最新一条 ``asset_asset_license``（``status`` 为 ``valid`` / ``active``）；
-  没有许可行时回落到素材主档的权利投影（``rights_status`` 为 ``cleared`` / ``valid`` 时，
-  用 ``commercial`` / ``channels`` / ``auth_expire``）。其余一律不传 —— brandvault 对无许可素材
-  **入库但不检索、不出片**（无授权素材 0 条进成片）。
-
-  三处枚举不一致（数据字典 ``pending/valid/revoked/expired``、``RightsStatus``
-  ``unknown/cleared/restricted/expired``、``LICENSE_STATUS`` ``active/expired/revoked``），
-  这里只认各自的「已确认可用」值，**待 owner 裁决统一**（见 deploy/README §12）。
+A remote acceptance is not completion. Only the registered parse task polls B03.
 """
-
 from __future__ import annotations
 
 import json
@@ -159,43 +134,74 @@ def ingest_object_key(*, tenant_id: str, asset_id: str, version_id: str, source_
     return f"sr/{safe[0]}/{safe[1]}/{safe[2]}{ext}"
 
 
+def snapshot_digest(row: dict[str, Any]) -> bytes:
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(
+        brand_payload(row), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()).digest()
+
+
 async def load_sync_inputs(session: Any, *, tenant_id: str, asset_version_id: str) -> dict[str, Any] | None:
     """读同步所需的全部本模块数据；版本不存在返回 None。"""
     v = (await session.execute(text(
-        "SELECT version_id, asset_id, library_id, business_node_id, sha256, file_key, mime, object_id "
+        "SELECT version_id, asset_id, workspace_id, library_id, business_node_id, sha256, file_key, mime, object_id "
         "FROM asset_asset_version WHERE tenant_id = :t AND version_id = :v"),
         {"t": tenant_id, "v": asset_version_id})).mappings().first()
     if v is None:
         return None
     v = dict(v)
-    manifest = (await session.execute(text(
-        "SELECT bucket_alias, object_key FROM asset_object_manifest WHERE tenant_id = :t AND object_id = :o"),
-        {"t": tenant_id, "o": v["object_id"]})).mappings().first()
+    from sparkrise.modules.asset.infrastructure.persistence.repositories import ObjectManifestRepository
+
+    repo = ObjectManifestRepository()
+    manifest = await repo.get(session, tenant_id=tenant_id, object_id=v["object_id"])
+    if (not manifest or manifest["status"] != "active" or manifest["owner_service"] != "asset"
+            or manifest["bucket_alias"] != "asset" or manifest["purpose"] != "asset"
+            or manifest["library_id"] != v["library_id"] or manifest["workspace_id"] != v["workspace_id"]
+            or manifest["business_node_id"] not in (None, v["business_node_id"])
+            or manifest["sha256"] != v["sha256"] or manifest["object_key"] != v["file_key"]):
+        manifest = None
+    location = await repo.location(session, manifest=manifest) if manifest else None
     asset = (await session.execute(text(
         "SELECT asset_id, tags, commercial, channels, auth_expire, rights_status "
-        "FROM asset_asset WHERE tenant_id = :t AND asset_id = :a"),
-        {"t": tenant_id, "a": v["asset_id"]})).mappings().first()
+        "FROM asset_asset WHERE tenant_id = :t AND asset_id = :a AND deleted_at IS NULL "
+        "AND library_id=:l AND business_node_id=:n"),
+        {"t": tenant_id, "a": v["asset_id"], "l": v["library_id"], "n": v["business_node_id"]})).mappings().first()
     lic = (await session.execute(text(
         "SELECT license_id, commercial, valid_from, valid_until, channels, status "
         "FROM asset_asset_license WHERE tenant_id = :t AND asset_version_id = :v "
         "ORDER BY license_version DESC LIMIT 1"),
         {"t": tenant_id, "v": asset_version_id})).mappings().first()
     brand = (await session.execute(text(
-        "SELECT b.brand_id, n.display_name, b.slogan, b.tone_tags, b.target_audience, b.banned_words, "
+        "SELECT b.brand_id, b.revision, b.workspace_id, b.library_id, n.display_name, b.slogan, b.tone_tags, b.target_audience, b.banned_words, "
         "b.brand_colors FROM asset_business_node_closure c "
         "JOIN asset_brand_profile b ON b.tenant_id = c.tenant_id AND b.brand_id = c.ancestor_node_id "
         "JOIN asset_business_node n ON n.tenant_id = c.tenant_id AND n.node_id = c.ancestor_node_id "
         "WHERE c.tenant_id = :t AND c.library_id = :l AND c.descendant_node_id = :n "
-        "AND b.deleted_at IS NULL AND n.deleted_at IS NULL ORDER BY c.depth ASC LIMIT 1"),
+        "AND b.library_id=:l AND n.library_id=:l AND b.deleted_at IS NULL AND n.deleted_at IS NULL ORDER BY c.depth ASC LIMIT 1"),
         {"t": tenant_id, "l": v["library_id"], "n": v["business_node_id"]})).mappings().first()
-    return {"version": v, "manifest": dict(manifest) if manifest else None,
+    return {"version": v, "location": location, "manifest": dict(manifest) if manifest else None,
             "tags": _json((asset or {}).get("tags"), []) if asset else [],
             "asset": dict(asset) if asset else None,
             "license": dict(lic) if lic else None, "brand": dict(brand) if brand else None}
 
 
+async def confirmed_binding(session: Any, *, inputs: dict, tenant_id: str, namespace: str, config: str):
+    v, brand = inputs["version"], inputs["brand"]
+    binding = (await session.execute(text(
+        "SELECT binding_id FROM asset_bv_brand_binding WHERE tenant_id=:t AND library_id=:l "
+        "AND workspace_id=:w AND namespace_id=:ns AND config_version_id=:cfg AND brand_id=:b "
+        "AND bv_brand_id=:b AND business_node_id=:b AND desired_revision=:rev "
+        "AND confirmed_revision=:rev AND status='synced' AND snapshot_hash=:digest"
+    ), dict(t=tenant_id, l=v["library_id"], w=brand["workspace_id"], ns=namespace,
+            cfg=config, b=brand["brand_id"], rev=brand["revision"], digest=snapshot_digest(brand))
+    )).mappings().first()
+    return binding
+
+
 async def sync_version(session: Any, *, client: Any, storage: Any, tenant_id: str, asset_version_id: str,
-                       ttl_seconds: int) -> dict[str, Any]:
+                       ttl_seconds: int, namespace: str = "", config: str = "", before_submit: Any = None, settings: Any = None) -> dict[str, Any]:
     """把一个素材版本交给 brandvault。返回写进 ``degrade`` 的摘要（不含 URL / 密钥）。"""
     inputs = await load_sync_inputs(session, tenant_id=tenant_id, asset_version_id=asset_version_id)
     if inputs is None:
@@ -206,7 +212,22 @@ async def sync_version(session: Any, *, client: Any, storage: Any, tenant_id: st
     if inputs["manifest"] is None:
         return {"brandvault": "skipped:object_missing"}
     v, m = inputs["version"], inputs["manifest"]
-    await client.upsert_brand(brand_payload(inputs["brand"]))
+    from datetime import UTC, datetime
+
+    brand = inputs["brand"]
+    binding = await confirmed_binding(session, inputs=inputs, tenant_id=tenant_id,
+                                      namespace=namespace, config=config)
+    if not namespace or not config or not binding:
+        return {"brandvault": "waiting_brand"}
+    lic = effective_license(inputs["license"], inputs["asset"]) if inputs["asset"] else None
+    today = datetime.now(UTC).date().isoformat()
+    if (not lic or lic.get("scope") != "commercial"
+            or (lic.get("valid_from") or "") > today or (lic.get("valid_until") or "9999") < today):
+        return {"brandvault": "blocked_license"}
+    if settings is not None:
+        from sparkrise.modules.asset.application.object_location import select_storage
+
+        storage = select_storage(settings, m["bucket_alias"], inputs["location"], default=storage)
     url = await storage.presign_get_internal(bucket=str(m["bucket_alias"]), object_key=str(m["object_key"]),
                                              ttl_seconds=ttl_seconds)
     sha = v["sha256"]
@@ -220,15 +241,21 @@ async def sync_version(session: Any, *, client: Any, storage: Any, tenant_id: st
     }
     if v.get("mime"):
         body["mime"] = str(v["mime"])
-    lic = effective_license(inputs["license"], inputs["asset"])
-    if lic:
-        body["license"] = lic
+    body["license"] = lic
+    if before_submit is not None:
+        await before_submit()
     accepted = await client.ingest(body)
+    task_id = accepted.get("task_id")
+    if (not isinstance(task_id, str) or not task_id or len(task_id) > 255
+            or task_id.strip() != task_id or accepted.get("asset_uid") != asset_uid_for(sha)):
+        return {"brandvault": "invalid_receipt", "brandvault_status": "unknown"}
     log.info("素材已交给 brandvault", extra=log_extra(
         event_name="asset.brandvault.ingested", operation_id=asset_version_id,
         safe_reason=f"licensed={bool(lic)}"))
     return {"brandvault": "accepted", "brandvault_task_id": accepted.get("task_id"),
-            "brandvault_asset_uid": accepted.get("asset_uid"), "brandvault_licensed": bool(lic)}
+            "brandvault_asset_uid": accepted["asset_uid"], "brandvault_licensed": True,
+            "brandvault_namespace": namespace, "brandvault_config": config,
+            "brandvault_binding": binding["binding_id"], "brandvault_revision": brand["revision"]}
 
 
 async def brand_for_node(session: Any, *, tenant_id: str, library_id: str, node_id: str) -> str | None:

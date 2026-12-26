@@ -125,13 +125,10 @@ describe('私有直传：三步顺序', () => {
       String(call[0]).endsWith('/completion'),
     )
     const completionBody = completionCall?.[1] as Record<string, unknown>
-    expect(completionBody).toMatchObject({
-      size_bytes: 8,
-      sha256: SHA,
+    expect(completionBody).toEqual({
       object_version: 'version-1',
-      etag: 'etag-1',
+      object_etag: 'etag-1',
     })
-
     // 202 受理 ≠ 已解析：结果里保留服务端的校验依据
     expect(result.verifiedSource).toBe('head')
     expect(result.completion.status).toBe('ready')

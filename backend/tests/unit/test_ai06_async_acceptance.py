@@ -383,8 +383,7 @@ class TestEvidencePrecheck:
         with pytest.raises(ConflictError) as err:
             await _accept(_body(target))
         assert err.value.http_status == 409
-        # INPUT_NOT_READY 未注册：用最接近的已注册值，不自造枚举。
-        assert err.value.data.reason == ReasonCode.VALIDATION_FAILED
+        assert err.value.data.reason == ReasonCode.INPUT_NOT_READY
         assert patched.count("asset_workflow_run") == 0
         assert patched.count("asset_workflow_step") == 0
 

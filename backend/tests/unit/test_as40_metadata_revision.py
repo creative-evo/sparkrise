@@ -62,6 +62,9 @@ TABLES = (
     "asset_brand_profile",
     "asset_company_profile",
     "asset_product_profile",
+    # 66 扩展表：AS-40 首版登记走 seal（asset_object_transfer）与对象位置（asset_object_location）
+    "asset_object_transfer",
+    "asset_object_location",
 )
 
 
@@ -149,9 +152,57 @@ def fake_db(monkeypatch: pytest.MonkeyPatch):
         status="active",
         owner_service="asset",
         sha256=hashlib.sha256(b"as40").digest(),
+        active_location_id="loc_a",
+        object_version="v1",
+        object_etag="etag-a",
         revision=1,
         created_at=NOW,
         updated_at=NOW,
+    )
+    # 66 专项 CODE-093：AS-40 首版登记前必须已有 AS-09 上传验证留下的 seal 与已核位置。
+    db.seed(
+        "asset_object_location",
+        location_id="loc_a",
+        tenant_id=TENANT,
+        created_at=NOW,
+        updated_at=NOW,
+        revision=1,
+        object_id="obj_a",
+        driver="minio",
+        storage_config_id="cfg_default",
+        region="us-east-1",
+        bucket="sparkrise-asset",
+        object_key="assets/as40/test.png",
+        key_hash=hashlib.sha256(b"assets/as40/test.png").digest(),
+        object_version="v1",
+        object_etag="etag-a",
+        size_bytes=70,
+        sha256=hashlib.sha256(b"as40").digest(),
+        verified_at=NOW,
+        status="verified",
+    )
+    db.seed(
+        "asset_object_transfer",
+        transfer_id="seal_a",
+        tenant_id=TENANT,
+        created_at=NOW,
+        updated_at=NOW,
+        revision=1,
+        attempt=0,
+        claim_epoch=0,
+        deadline_at=NOW,
+        batch_id="run_a",
+        object_id="obj_a",
+        upload_intent_id="obj_a",
+        target_location_id="loc_a",
+        kind="seal",
+        generation=1,
+        expected_revision=1,
+        source_snapshot=json.dumps({
+            "purpose": "asset", "library_id": LIB, "workspace_id": WS,
+            "sha256": hashlib.sha256(b"as40").digest().hex(),
+        }),
+        status="verified",
     )
     monkeypatch.setattr(assets_route, "session_scope", _make_engine(db))
     monkeypatch.setattr(assets_route, "engine_of", lambda _request: object())
@@ -209,10 +260,20 @@ class TestAs40MetadataRevision:
         assert fake_db.count("asset_asset_version") == 1
 
     async def test_replay_is_idempotent(self, fake_db: SqliteDB) -> None:
-        """同 file_key 重复 AS-40：第二次 200 返回原档、不新建第二条。"""
+        """同参数同幂等键重放 AS-40：第二次 200 返回原档、不新建第二条。
+
+        66 专项（CODE-093）把 AS-40 改为先持久化意图绑定（binding_for_intent）：
+        幂等键相同且请求体相同才算重放（200 原档）；幂等键相同但请求体变了必须
+        报 ``IdempotencyKeyReusedError``（见 test_changed_payload_rejected）。
+        """
         first = await _call_create(_body(tags=["e2e"], channels=["douyin"]))
-        # 第二次请求换 command_id（幂等键不同）但同一对象 → 按 file_key 命中
-        second = await _call_create(_body(command_id="cmd-as40-2"))
+        second = await _call_create(_body(tags=["e2e"], channels=["douyin"]))
         assert second.asset_id == first.asset_id
         assert fake_db.count("asset_asset") == 1
         assert fake_db.count("asset_asset_version") == 1
+
+    async def test_changed_payload_rejected(self, fake_db: SqliteDB) -> None:
+        """同幂等键、不同请求体 → 拒绝（66 专项幂等键复用保护）。"""
+        await _call_create(_body(tags=["e2e"], channels=["douyin"]))
+        with pytest.raises(assets_route.IdempotencyKeyReusedError):
+            await _call_create(_body(command_id="cmd-as40-2"))

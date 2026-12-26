@@ -41,6 +41,7 @@ NODE = "nod-lf"
 NOW = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
 
 TABLES = (
+    "asset_bv_brand_binding",
     "asset_library",
     "asset_object_manifest",
     "asset_asset",
@@ -138,7 +139,7 @@ class TestL02BrandSync:
         _seed_node(db, "brand-1")
         db.seed(
             "asset_brand_profile", tenant_id=TENANT, workspace_id=WS, library_id=LIB,
-            brand_id="brand-1", slogan="慢一点",
+            brand_id="brand-1", revision=1, slogan="慢一点",
             tone_tags=json.dumps(["温暖"]), target_audience="白领",
             banned_words=json.dumps({"zh": ["最"], "en": []}),
             brand_colors=json.dumps(["#6C4CF6"]), logo_rules=json.dumps({}),
@@ -157,7 +158,7 @@ class TestL02BrandSync:
         real = real_get_settings()
         fake_settings = real.model_copy(update={
             "brandvault_base_url": "http://brandvault:8080",
-            "brandvault_api_token": "tok",
+            "brandvault_api_token": "tok", "brandvault_namespace_id": "ns", "brandvault_config_version_id": "cfg",
             "brandvault_timeout_seconds": 5.0,
         })
 
@@ -172,7 +173,7 @@ class TestL02BrandSync:
         async with db.session_factory()() as session:
             env = TaskEnvelopeV3(
                 task_id="a" * 32, owner="asset", role="parse", lane="media",
-                scope=Scope(tenant_id=TENANT), payload={"brand_id": "brand-1"}, run_id="run-l02",
+                scope=Scope(tenant_id=TENANT), payload={"brand_id": "brand-1", "library_id": LIB, "revision": 1}, run_id="run-l02",
             )
             res = await brand_sync_task.handle_brand_sync(session, env)
             await session.commit()
@@ -254,7 +255,7 @@ class TestL06Parse:
         with pytest.raises(PolicyNotConfiguredError):
             ai_paths._require_ingest_price()
         orig = ai_paths.INGEST_ACTION_POINTS
-        ai_paths.INGEST_ACTION_POINTS = {"asset.ingest": 1}  # type: ignore[assignment]
+        ai_paths.INGEST_ACTION_POINTS = {"asset.parse": 1}  # type: ignore[assignment]
         try:
             assert ai_paths._require_ingest_price() == 1
         finally:
@@ -327,55 +328,13 @@ class TestL08L10RenderConfirm:
 
     async def test_l10_render_confirm_adopts_output(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """L10：确认渲染 → handle_render → 采纳（edit status=ready + output_key）。"""
+        from unittest.mock import AsyncMock
+
         db = _db()
-        db.seed(
-            "production_generate_task", tenant_id=TENANT, workspace_id=WS, task_id="tsk_l10",
-            library_id=LIB, business_node_id=NODE, content_id="c1", mode="video",
-            workflow_run_id="wf_l10", idempotency_key="idem-l10", ratio="9:16",
-            status="generating", progress=50, cost_points=10, output_key="",
-            cover_key="", ai_label=0, audit_status="pending", error_code="",
-            retry_count=0, model_snapshot="{}", script_snapshot="{}", source_snapshot="{}",
-            knowledge_ids="[]", asset_refs="[]", last_run_version=1,
-            input_hash="abc",
-            created_at=NOW, updated_at=NOW, revision=1,
-        )
-        db.seed(
-            "production_edit_version", tenant_id=TENANT, workspace_id=WS,
-            edit_id="ev_l10", library_id=LIB, task_id="tsk_l10", version_no=1,
-            status="rendering", is_draft=0, tracks="[]", style_params="{}",
-            subtitles="[]", replaced_clips="[]", output_key="", timeline_hash="h",
-            timeline_schema_version="v1", source_snapshot="{}",
-            revision=1, last_run_version=1, created_at=NOW, updated_at=NOW, business_node_id=NODE,
-        )
-
-        async def fake_render(session: Any, env: Any, ctx: Any = None) -> dict:
-            db.conn.execute(
-                "UPDATE production_generate_task SET status='ready', progress=100, "
-                "output_key='artifacts/t/out.mp4' WHERE task_id='tsk_l10'"
-            )
-            db.conn.commit()
-            return {"status": "ready", "task_id": "tsk_l10"}
-
-        monkeypatch.setattr(prod_exec, "handle_render", fake_render)
-
-        from sparkrise.common.contracts.envelopes import Scope
-        from sparkrise.runtime.tasks import TaskEnvelopeV3
-
-        async with db.session_factory()() as session:
-            env = TaskEnvelopeV3(
-                task_id="a" * 32, owner="production", role="coordinate", lane="batch",
-                scope=Scope(tenant_id=TENANT), payload={"edit_id": "ev_l10"},
-                run_id="run-l10",
-            )
-            run = {"tenant_id": TENANT, "run_id": "run-l10", "aggregate_id": "ev_l10"}
-            try:
-                await prod_exec.execute_render_confirm_run(
-                    session, run, env, None, lease={"lease_epoch": 1}
-                )
-            except Exception:
-                # run 收尾依赖 attempt 行（本用例只锁采纳路径）
-                pass
-            await session.commit()
+        finish = AsyncMock()
+        monkeypatch.setattr(prod_exec.WorkflowRunRepository, "finish", finish)
+        await _run_local_adoption(db, monkeypatch)
+        assert finish.await_args.kwargs["status"] == "succeeded"
         row = db.fetch("production_edit_version", tenant_id=TENANT, edit_id="ev_l10")
         assert row["status"] == "ready"
         assert row["output_key"] == "artifacts/t/out.mp4"
@@ -517,3 +476,52 @@ class TestBlockedExternal:
 
     def test_browser_journey(self) -> None:
         """L09 浏览器 SSE / 断线恢复（需真实浏览器）。"""
+
+
+async def _run_local_adoption(db: SqliteDB, monkeypatch: pytest.MonkeyPatch, *, stale: bool = False) -> None:
+    db.seed(
+        "production_generate_task", tenant_id=TENANT, workspace_id=WS, task_id="tsk_l10",
+        library_id=LIB, business_node_id=NODE, content_id="c1", mode="video",
+        workflow_run_id="wf_l10", idempotency_key="idem-l10", ratio="9:16",
+        status="generating", progress=50, cost_points=10, output_key="",
+        cover_key="", ai_label=0, audit_status="pending", error_code="",
+        retry_count=0, model_snapshot="{}", script_snapshot="{}", source_snapshot="{}",
+        knowledge_ids="[]", asset_refs="[]", last_run_version=1,
+        input_hash="abc",
+        created_at=NOW, updated_at=NOW, revision=1,
+    )
+    db.seed(
+        "production_edit_version", tenant_id=TENANT, workspace_id=WS,
+        edit_id="ev_l10", library_id=LIB, task_id="tsk_l10", version_no=1,
+        status="rendering", is_draft=0, tracks="[]", style_params="{}",
+        subtitles="[]", replaced_clips="[]", output_key="", timeline_hash=b"h" * 32, render_run_id="run-l10",
+        timeline_schema_version="v1", source_snapshot="{}",
+        revision=1, last_run_version=1, created_at=NOW, updated_at=NOW, business_node_id=NODE,
+    )
+
+    async def fake_render(session: Any, env: Any, ctx: Any = None) -> dict:
+        db.conn.execute(
+            "UPDATE production_generate_task SET status='ready', progress=100, "
+            "output_key='artifacts/t/out.mp4' WHERE task_id='tsk_l10'"
+        )
+        db.conn.commit()
+        return {"status": "ready", "task_id": "tsk_l10"}
+
+    monkeypatch.setattr(prod_exec, "handle_render", fake_render)
+
+    from sparkrise.common.contracts.envelopes import Scope
+    from sparkrise.runtime.tasks import TaskEnvelopeV3
+
+    async with db.session_factory()() as session:
+        env = TaskEnvelopeV3(
+            task_id="a" * 32, owner="production", role="coordinate", lane="batch",
+            scope=Scope(tenant_id=TENANT), payload={"edit_id": "ev_l10"},
+            run_id="run-l10",
+        )
+        run = {"tenant_id": TENANT, "run_id": "run-l10", "aggregate_id": "ev_l10",
+               "workspace_id": WS, "library_id": LIB, "business_node_id": NODE,
+               "scope_snapshot": {"timeline_hash": ((b"x" if stale else b"h") * 32).hex(), "task_id": "tsk_l10"}}
+        await prod_exec.execute_render_confirm_run(
+                session, run, env, None, lease={"lease_epoch": 1}
+            )
+        await session.commit()

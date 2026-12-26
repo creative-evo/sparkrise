@@ -227,9 +227,10 @@ class TestWorkerParentAggregation:
         hb = wb.start_parent_heartbeat(self._worker({os.getpid(): True}), settings=settings)
         try:
             hb.beat()
-            text = textfile.prom_path(settings).read_text(encoding="utf-8")
         finally:
             hb.stop()
+        # Wait for the background writer to finish its atomic replace on Windows.
+        text = textfile.prom_path(settings).read_text(encoding="utf-8")
         assert _samples(text)["sr_worker_child_alive"] == "1"
         assert _samples(text)["sr_worker_bootstrap_ready"] == "1"
         assert 'status="ok"' in text
@@ -242,9 +243,10 @@ class TestWorkerParentAggregation:
         hb = wb.start_parent_heartbeat(self._worker({4242: True}), settings=settings)
         try:
             hb.beat()
-            text = textfile.prom_path(settings).read_text(encoding="utf-8")
         finally:
             hb.stop()
+        # Wait for the background writer to finish its atomic replace on Windows.
+        text = textfile.prom_path(settings).read_text(encoding="utf-8")
         assert _samples(text)["sr_worker_child_alive"] == "1"
         assert _samples(text)["sr_worker_bootstrap_ready"] == "0"
         assert 'status="degraded"' in text
@@ -258,9 +260,10 @@ class TestWorkerParentAggregation:
         hb = wb.start_parent_heartbeat(self._worker({os.getpid(): False}), settings=settings)
         try:
             hb.beat()
-            text = textfile.prom_path(settings).read_text(encoding="utf-8")
         finally:
             hb.stop()
+        # Wait for the background writer to finish its atomic replace on Windows.
+        text = textfile.prom_path(settings).read_text(encoding="utf-8")
         assert _samples(text)["sr_worker_child_alive"] == "0"
         assert _samples(text)["sr_worker_bootstrap_ready"] == "0"
         assert 'status="failed"' in text, "父心跳不得把'子死父活'盖成健康"

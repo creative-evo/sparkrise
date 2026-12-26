@@ -114,7 +114,7 @@ def patched(monkeypatch: pytest.MonkeyPatch, db: SqliteDB) -> SqliteDB:
     """
     monkeypatch.setattr(ai_paths, "session_scope", lambda _e: db.session_factory()())
     monkeypatch.setattr(
-        ai_paths, "INGEST_ACTION_POINTS", {"asset.ingest": 1}
+        ai_paths, "INGEST_ACTION_POINTS", {"asset.parse": 1}
     )
     return db
 
@@ -139,9 +139,7 @@ def _request(**headers: str) -> SimpleNamespace:
 
 def _body(**overrides: Any) -> Any:
     kw: dict[str, Any] = {
-        "object_key": OBJECT_KEY,
-        "sha256": SHA_HEX,
-        "asset_version_no": 1,
+        "asset_version_id": VERSION,
         "command_id": "cmd-1",
     }
     kw.update(overrides)
@@ -438,7 +436,7 @@ class TestValidation:
         """对象键没映射到本库任何已登记素材 → 422（输入无效，不是查不到资源）。"""
         _seed(patched)
         with pytest.raises(ValidationError) as err:
-            await _accept(_body(object_key="asset/t1/不存在.md"))
+            await _accept(_body(asset_version_id="missing"))
         assert err.value.http_status == 422
 
     def test_sha_must_be_full_64_hex(self) -> None:
@@ -452,12 +450,9 @@ class TestValidation:
     async def test_sha_mismatch_with_server_value_conflicts(
         self, patched: SqliteDB
     ) -> None:
-        """客户声明的 sha 与服务端验过的不一致 = 换了文件 → 409。"""
-        _seed(patched)
+        _seed(patched, version_sha="ab" * 32)
         with pytest.raises(ConflictError):
-            await _accept(
-                _body(sha256=hashlib.sha256("另一个文件".encode("utf-8")).hexdigest())
-            )
+            await _accept(_body())
 
     async def test_partial_stages_rejected(self, patched: SqliteDB) -> None:
         """部分阶段列表 → 422：不接受客户跳过 ``compliance``。"""
@@ -484,7 +479,7 @@ class TestValidation:
     async def test_unknown_version_no_is_422(self, patched: SqliteDB) -> None:
         _seed(patched)
         with pytest.raises(ValidationError) as err:
-            await _accept(_body(asset_version_no=7))
+            await _accept(_body(asset_version_id="v7"))
         assert err.value.http_status == 422
 
     async def test_node_must_exist_in_library(self, patched: SqliteDB) -> None:

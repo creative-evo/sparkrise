@@ -22,7 +22,6 @@ import { defineStore } from 'pinia'
 
 import { ApiError } from '@/shared/api/errors'
 import type { AuthorizedContext, LoginResponse, Realm } from '@/shared/api/types'
-import { createLoginNonce } from '@/shared/lib/validation'
 import { api, ENDPOINTS } from './http'
 
 export type SessionStatus = 'idle' | 'loading' | 'authenticated' | 'anonymous'
@@ -138,15 +137,18 @@ export const useSessionStore = defineStore('session', () => {
     status.value = 'loading'
     lastError.value = null
     try {
+      const challenge = await api.get<{ nonce: string; csrf_token: string }>(
+        ENDPOINTS.login, { skipEpochGuard: true },
+      )
       const payload = await api.post<LoginResponse>(
         ENDPOINTS.login,
         {
           account_name: input.accountName,
           password: input.password,
-          nonce: createLoginNonce(),
+          nonce: challenge.nonce,
           ...(input.tenantId ? { tenant_id: input.tenantId } : {}),
         },
-        { skipEpochGuard: true },
+        { skipEpochGuard: true, headers: { 'X-CSRF-Token': challenge.csrf_token } },
       )
       applyLoginResponse(payload)
     } catch (error) {

@@ -269,42 +269,16 @@ class TestWhitelistStaysNarrow:
 
 
 class TestRetryPayloadIsIngestContract:
-    """重试没有新接口，就是再发一次 `AS-16` ingest。
-
-    所以「重试需要哪些字段」由 `IngestRequest` 决定，而不是前端自己定：
-
-    | 字段 | 从哪来 | 为什么不能省 |
-    | --- | --- | --- |
-    | ``object_key`` | 版本行的 ``file_key`` | 服务端按它在**本库**定位主档 + 版本，不凭 key 猜对象 |
-    | ``sha256`` | 版本行的 ``sha256_hex`` | 与对象清单里服务端验过的值比对，对不上就是「换了文件」 |
-    | ``asset_version_no`` | 版本行的 ``version_no`` | 精确锁定不可变版本，不拿「最新」顶替 |
-
-    **不能用素材行的 ``sha256_hex``**：``set_current_version`` 只改
-    ``current_version_id`` 指针，素材行的 sha/大小不跟着变。替换过版本的
-    素材用素材行 sha 重放会 409（「sha256 与该对象服务端校验值不一致」）。
-    """
-
-    def _body(self, **overrides: Any) -> dict[str, Any]:
-        body = {
-            "object_key": f"asset/{LIB}/{SHA.hex()}.png",
-            "sha256": SHA.hex(),
-            "asset_version_no": 1,
-        }
-        body.update(overrides)
-        return body
-
     def test_full_payload_accepted(self) -> None:
-        model = IngestRequest(**self._body())
-        assert model.asset_version_no == 1
+        assert IngestRequest(asset_version_id="av1").asset_version_id == "av1"
 
-    @pytest.mark.parametrize("missing", ["object_key", "sha256", "asset_version_no"])
-    def test_each_field_is_required(self, missing: str) -> None:
-        body = self._body()
-        body.pop(missing)
+    def test_version_required(self) -> None:
         with pytest.raises(PydanticValidationError):
-            IngestRequest(**body)
+            IngestRequest.model_validate({})
 
-    def test_sha256_must_be_lowercase_hex_64(self) -> None:
-        for bad in (SHA.hex().upper(), SHA.hex()[:32]):
-            with pytest.raises(PydanticValidationError):
-                IngestRequest(**self._body(sha256=bad))
+    @pytest.mark.parametrize("key,value", [
+        ("object_key", "assets/t/v1"), ("sha256", SHA.hex()), ("asset_version_no", 1),
+    ])
+    def test_no_client_source_override(self, key: str, value: Any) -> None:
+        with pytest.raises(PydanticValidationError):
+            IngestRequest.model_validate({"asset_version_id": "av1", key: value})

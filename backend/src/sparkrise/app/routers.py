@@ -47,6 +47,13 @@ def build_router() -> APIRouter:
     """构造主 router。各模块 router 由 S1 起逐步挂入。"""
     router = APIRouter()
 
+    @router.get("/public/v1/site-profile", tags=["public"])
+    async def public_site_profile() -> dict[str, str | None]:
+        # PB-01 static fallback. Never expose the platform configuration or user data.
+        return {"name": "SparkRise", "approved_logo_asset": None, "help": None,
+                "contact": None, "maintenance_text": None}
+
+
     # ---------- 健康检查（不受 realm 限制）----------
     @router.get("/healthz", tags=["internal"], include_in_schema=False)
     async def healthz() -> dict[str, str]:

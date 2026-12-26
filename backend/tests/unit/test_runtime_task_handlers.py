@@ -1111,7 +1111,7 @@ class TestBrandvaultKnownTaskQuery:
         degrade = json.loads(row["degrade"]) if isinstance(row["degrade"], str) else row["degrade"]
         assert degrade.get("brandvault_status") == "done"
         assert degrade.get("brandvault_task_id") == "tsk_known"
-        assert out["result"]["status"] == "ready"
+        assert out["result"]["status"] == "parsing"  # done alone lacks B04 evidence
 
 
 class TestBrandvaultPermissionRecheck:

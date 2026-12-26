@@ -135,7 +135,7 @@ _INGEST_MAX_STEPS = 100
 _INGEST_MAX_TOKENS = 100_000
 
 #: BUG-10（66 §24.2）AS-16 的服务端定价键（对齐 account points_quote 的 action 键）。
-INGEST_PRICING_ACTION = "asset.ingest"
+INGEST_PRICING_ACTION = "asset.parse"
 INGEST_PRICING_VERSION = "asset-ingest-pricing.v1"
 
 #: 服务端解析 AS-16 的单价（**空 = 未开通，不是免费**）。
@@ -208,22 +208,13 @@ class SearchResponse(BaseModel):
 
 
 class IngestRequest(BaseModel):
-    """`AS-16` POST：素材入库接单。
-
-    ``sha256`` 必须是**完整 64 位**——截断的 hash 无法做对象去重，
-    同一个文件取两次会各建一份索引。
-
-    ``object_key`` 是**对象存储键**（`AS-08` 签名时给的那个），不是文件流
-    也不是临时 URL：服务端按它在本素材库找到素材主档与版本，再顺着版本的
-    ``object_id`` 核对 ``asset_object_manifest`` 是否为 `AS-09` 校验过的
-    ``active``。对不上或没 ready 就 422——不能凭 key 猜对象。
-    """
+    """Only a registered version can identify the input to AS-16."""
 
     model_config = ConfigDict(extra="forbid")
 
-    object_key: str = Field(min_length=1, max_length=1024)
-    sha256: str = Field(pattern="^[0-9a-f]{64}$")
-    asset_version_no: int = Field(ge=1)
+    asset_version_id: str = Field(min_length=1, max_length=150)
+    brand_id: str | None = Field(default=None, min_length=1, max_length=150)
+    retry_policy: str = Field(default="default", pattern="^(default|no_retry)$")
     quote: str | None = Field(default=None, max_length=2000)
     stages: list[str] = Field(
         default_factory=list, description="固定七阶段，省略则用默认全集"
@@ -266,6 +257,7 @@ class IngestAcceptedView(BaseModel):
     stages: list[str]
     status_url: str
     events_url: str
+    result_url: str
 
 
 class TaskView(BaseModel):
@@ -723,9 +715,12 @@ async def get_asset_parse_detail(
                 tenant_id=scope.tenant_id,
                 index_version_id=str(index["index_version_id"]),
                 limit=chunk_limit + 1,
-                asset_version_id=str(target_version) if target_version else None,
+                asset_version_id=str(target_version),
+                library_id=lib,
+                business_node_id=str(asset.business_node_id),
+                asset_id=asset_uid,
             )
-            if index is not None
+            if index is not None and target_version
             else []
         )
         await db.commit()
@@ -983,9 +978,7 @@ async def create_compliance_check(
                     "当前业务节点或素材/时间轴证据未就绪："
                     "请先完成明确解析（probe / 转写 / 帧证据），本接口不会自动补跑"
                 ),
-                # INPUT_NOT_READY 未在 ReasonCode 注册，用最接近的已注册值；
-                # 不在此处自造未注册码。
-                reason=ReasonCode.VALIDATION_FAILED,
+                reason=ReasonCode.INPUT_NOT_READY,
             ) from evidence_gap
 
         # 有价才受理（`31:546` T-IF14）：合规动作此刻没有服务端定价 → 503 E0011，
@@ -1122,16 +1115,8 @@ async def search_assets(body: SearchRequest, request: Request) -> SearchResponse
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
-    from sparkrise.common.config.settings import get_settings
-    from sparkrise.common.providers.brandvault import BrandvaultClient, brandvault_config_problem
-
-    settings = get_settings()
-    if brandvault_config_problem(settings) is not None:
-        raise not_implemented(
-            "素材检索",
-            "检索索引（文本 + 向量双路召回）与 RRF 融合实现；配置 brandvault 后启用",
-        )
-    return await _search_via_brandvault(body, request, scope, BrandvaultClient(settings))
+    # GAP-02: provider credentials alone do not authorize customer retrieval.
+    raise not_implemented("素材检索", "授权过滤、版本水位和回源尚未通过正式验收")
 
 
 #: AS-15 ``asset_type`` → brandvault 检索单元 ``kind``
@@ -1295,32 +1280,15 @@ async def ingest_asset(
 
     async with session_scope(engine_of(request)) as db:
         # 1) 主档 + 版本：ingest 只解析**已登记**的不可变版本，不建素材
-        # BUG-05：换版后主档 file_key 仍是旧键，按主档键找不到新版本 →
-        # 必须先按**版本表 file_key** 定位（跨版本），再用版本里登记的 asset_id
-        # 取主档。同一 (asset, version_no) 唯一，不猜最新。
-        matched_versions = await versions.find_by_file_key(
-            db, tenant_id=scope.tenant_id, library_id=lib, file_key=body.object_key
+        version = await versions.get_by_id(
+            db, tenant_id=scope.tenant_id, version_id=body.asset_version_id
         )
-        asset = None
-        version = None
-        for v in matched_versions:
-            if int(v.version_no) == int(body.asset_version_no):
-                version = v
-                break
-        if version is not None:
-            asset = await assets.get(db, tenant_id=scope.tenant_id, asset_id=version.asset_id)
-        if asset is None or version is None:
-            await db.commit()
-            raise ValidationError(
-                message=(
-                    "object_key 未映射到本素材库已登记的素材（需先 AS-40 建档、"
-                    "AS-12 登记版本）"
-                ),
-                reason=ReasonCode.VALIDATION_FAILED,
-                http_status=422,
-            )
-
-        # 2) 该版本指向的对象必须已 ready（AS-09 把 pending 转成 active）
+        if version is None or version.library_id != lib or version.workspace_id != scope.workspace_id:
+            raise ValidationError(message="素材版本不在当前范围", reason=ReasonCode.VALIDATION_FAILED, http_status=422)
+        asset = await assets.get(db, tenant_id=scope.tenant_id, asset_id=version.asset_id)
+        if (asset is None or asset.deleted_at is not None or asset.library_id != lib
+                or asset.workspace_id != version.workspace_id or asset.business_node_id != version.business_node_id):
+            raise ValidationError(message="素材与版本归属不一致", reason=ReasonCode.VALIDATION_FAILED, http_status=422)
         manifest = (
             await manifests.get(
                 db, tenant_id=scope.tenant_id, object_id=str(version.object_id)
@@ -1338,13 +1306,11 @@ async def ingest_asset(
                 http_status=422,
             )
         server_sha = str(manifest["sha256_hex"] or "")
-        if server_sha and server_sha != body.sha256:
-            # 客户上报的 hash 只是声明；与服务端验过的值不符 = 换了文件
-            await db.commit()
-            raise ConflictError(
-                message="sha256 与该对象服务端校验值不一致，请重新上传"
-            )
-        sha_hex = server_sha or body.sha256
+        if (len(server_sha) != 64 or manifest["object_key"] != version.file_key
+                or manifest["library_id"] != lib or manifest["workspace_id"] != version.workspace_id
+                or manifest["purpose"] != "asset" or manifest["owner_service"] != "asset"):
+            raise ConflictError(message="版本与已验证对象不一致")
+        sha_hex = server_sha
         if version.sha256 and bytes(version.sha256).hex() != sha_hex:
             # 拿一个对象键去解析另一个内容的版本 = 索引与源不一致
             await db.commit()
@@ -1366,7 +1332,10 @@ async def ingest_asset(
         workspace_id = str(asset.workspace_id or manifest["workspace_id"] or "")
         workspace_id = workspace_id or workspace_of(scope)
         snapshot = {
-            "object_key": body.object_key,
+            "object_key": version.file_key,
+            "object_id": version.object_id,
+            "brand_id": body.brand_id,
+            "retry_policy": body.retry_policy,
             "sha256": sha_hex,
             "asset_id": asset.asset_id,
             "asset_version_id": version.version_id,
@@ -1527,4 +1496,5 @@ def _ingest_view(
         stages=list(stages),
         status_url=links["status_url"],
         events_url=links["events_url"],
+        result_url=f"/api/v1/ai/tasks/{task_id}",
     )

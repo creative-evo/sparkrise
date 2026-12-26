@@ -77,6 +77,7 @@ EXPECTED_RUN_TYPES: frozenset[tuple[str, str]] = frozenset(
         ("insight", "metric_sync"),  # IN-03 同步
         ("insight", "insight_report"),  # IN-05 报告
         ("insight", "insight.suggestion.apply"),  # IN-07 应用建议（C6 执行器已登记）
+        ("asset", "asset.upload_verify"),
         ("asset", "asset.parse"),  # AS ingest（INGEST_RUN_TYPE）
         ("asset", "asset.compliance"),  # AI-06 异步合规（COMPLIANCE_RUN_TYPE）
         ("distribution", "publish"),  # DS-03 发布
@@ -338,6 +339,28 @@ def _seed_parse_task(db: SqliteDB, run_id: str) -> None:
 class TestAssetParseChain:
     """queued → running → 执行器 → 业务 ready → run succeeded（全真）。"""
 
+    async def test_pending_does_not_die_on_third_poll(self, asset_db, monkeypatch):
+        from unittest.mock import AsyncMock
+        from sparkrise.modules.asset.application import tasks
+
+        run_id = await _start_asset_run(asset_db)
+        _seed_parse_task(asset_db, run_id)
+        install_handlers()
+        submit = AsyncMock(return_value={"brandvault": "accepted", "brandvault_task_id": "id"})
+        poll = AsyncMock(return_value={"brandvault_status": "running", "brandvault_task_id": "id"})
+        monkeypatch.setattr(tasks, "_sync_to_brandvault", submit)
+        monkeypatch.setattr(tasks, "_query_brandvault_task", poll)
+        for _ in range(4):
+            asset_db.conn.execute("UPDATE asset_workflow_run SET next_attempt_at='2025-01-01 00:00:00'")
+            asset_db.conn.commit()
+            async with _session(asset_db) as session:
+                result = await handle_run_dispatch(session, _envelope(run_id))
+                await session.commit()
+            assert result["result"]["run_status"] == "retrying"
+        submit.assert_awaited_once()
+        assert poll.await_count == 3
+        assert asset_db.count("asset_outbox_event") == 5
+
     async def test_run_is_advanced_to_succeeded(self, asset_db: SqliteDB) -> None:
         # 外部能力（ASR）用替身：文本由"供应商"返回，其余全是被测代码
         external_ports.register_port(
@@ -481,6 +504,7 @@ class TestRenderConfirmChain:
                     aggregate_id="ev1",
                     aggregate_revision=1,
                     command_id="cmd-rc",
+                    scope_snapshot={"timeline_hash": "00" * 32, "task_id": "tsk1"},
                     input_payload={"edit_id": "ev1"},
                     max_steps=8,
                     max_tokens=1,

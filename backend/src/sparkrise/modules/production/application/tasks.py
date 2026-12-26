@@ -307,7 +307,9 @@ async def verify_render_sources(
             message="出片结算前复核需要 render_media 端口", reason=ReasonCode.POLICY_MISSING
         )
     uids = [str(s.get("asset_uid")) for s in produced.get("shots") or [] if s.get("asset_uid")]
-    bad = await media.unusable(tenant_id=tenant_id, asset_uids=uids)
+    if not uids or len(uids) != len(produced["shots"]):
+        raise ValidationError(message="渲染时间线缺少素材来源", reason=ReasonCode.VALIDATION_FAILED)
+    bad = await media.unusable(tenant_id=tenant_id, asset_uids=list(dict.fromkeys(uids)))
     if bad:
         raise ValidationError(
             message=f"成片用到的素材在本系统已删除或许可不可用（{', '.join(bad[:5])}），已拒绝结算",

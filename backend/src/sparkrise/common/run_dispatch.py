@@ -243,6 +243,9 @@ async def handle_run_dispatch(
     try:
         result = await executor(session, run, envelope, ctx, lease=lease)
     except Exception as exc:  # noqa: BLE001 - 必须先把 run 落成可重试再抛
+        if run.get("run_type") == "asset.upload_verify":
+            # Never commit half of a manifest/location CAS with the retry marker.
+            await session.rollback()
         await _fail(
             session,
             module=module,

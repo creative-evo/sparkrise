@@ -150,14 +150,9 @@ def split_text(
 
 
 async def _sync_to_brandvault(
-    session: Any, *, tenant_id: str, asset_version_id: str | None
+    session: Any, *, tenant_id: str, asset_version_id: str | None, before_submit: Any
 ) -> dict[str, Any] | None:
-    """未配置 brandvault 返回 None（零行为变化）；配置了就同步，任何失败只记日志。
-
-    返回值放进本次解析结果的 ``brandvault`` 字段（不写库）。已知缺口：解析成功后不会再同步，
-    brandvault 宕机期间入库的版本需要重新解析才能补上；许可撤销 / 素材删除也不会通知 brandvault，
-    由出片结算前的 ``verify_render_sources`` 兜底。
-    """
+    """只在明确配置时尝试摄入，已出站未知结果禁止重发。"""
     from sparkrise.common.config.settings import get_settings
     from sparkrise.common.providers.brandvault import BrandvaultClient, brandvault_config_problem
 
@@ -175,10 +170,13 @@ async def _sync_to_brandvault(
             tenant_id=tenant_id,
             asset_version_id=str(asset_version_id),
             ttl_seconds=int(settings.brandvault_source_url_ttl_seconds),
+            namespace=getattr(settings, "brandvault_namespace_id", ""),
+            config=getattr(settings, "brandvault_config_version_id", ""),
+            before_submit=before_submit, settings=settings,
         )
     except Exception as exc:  # AI 服务故障不能挡住素材入库
         log.warning(
-            "素材同步到 brandvault 失败（不影响本解析；需重新解析才会再同步）",
+            "素材同步失败，保留状态待核对",
             extra=log_extra(
                 event_name="asset.brandvault.sync_failed",
                 operation_id=str(asset_version_id),
@@ -208,6 +206,8 @@ async def _brandvault_permission_ok(
                 " a.auth_expire, a.rights_status"
                 "  FROM asset_asset_version v JOIN asset_asset a"
                 "    ON a.tenant_id = v.tenant_id AND a.asset_id = v.asset_id"
+                " AND a.workspace_id = v.workspace_id AND a.library_id = v.library_id"
+                " AND a.business_node_id = v.business_node_id"
                 " WHERE v.tenant_id = :t AND v.version_id = :vid LIMIT 1"
             ),
             {"t": tenant_id, "vid": asset_version_id},
@@ -240,6 +240,7 @@ async def _query_brandvault_task(
     *,
     task_id: str,
     asset_uid: str | None,
+    receipt: dict[str, Any],
     session: Any = None,
     tenant_id: str = "",
     asset_version_id: str | None = None,
@@ -256,6 +257,11 @@ async def _query_brandvault_task(
     settings = get_settings()
     if brandvault_config_problem(settings) is not None:
         return None
+    namespace = getattr(settings, "brandvault_namespace_id", "")
+    config = getattr(settings, "brandvault_config_version_id", "")
+    if (not namespace or namespace != receipt.get("brandvault_namespace")
+            or not config or config != receipt.get("brandvault_config") or not asset_uid):
+        return {"brandvault_status": "blocked", "brandvault_task_id": task_id}
     client = BrandvaultClient(settings)
     try:
         t = await client.get_task(task_id)
@@ -271,9 +277,19 @@ async def _query_brandvault_task(
         return None
     status = str(t.get("status") or "")
     out: dict[str, Any] = {"brandvault_status": status, "brandvault_task_id": task_id}
+    if t.get("task_id") != task_id or (asset_uid and t.get("asset_uid") != asset_uid):
+        return {"brandvault_status": "blocked", "brandvault_task_id": task_id}
     if status == "done" and asset_uid:
+        stages = t.get("stages")
+        expected = ("probe", "chunk", "transcribe", "tag", "embed", "compliance", "index")
+        if (not isinstance(stages, list) or t.get("warnings") != []
+                or tuple(step.get("name") for step in stages if isinstance(step, dict)) != expected
+                or any(not isinstance(step, dict) or not step.get("name")
+                       or step.get("status") not in {"done", "cached"} for step in stages)):
+            out["brandvault_status"] = "blocked"
+            return out
         # W3 权限复查：本系统现状复核（版本存在 + 素材未删 + 许可可用）
-        permitted = True
+        permitted = False
         if session is not None and asset_version_id:
             try:
                 permitted = await _brandvault_permission_ok(
@@ -291,7 +307,33 @@ async def _query_brandvault_task(
         # B04：done 才回源取详情（不把远端字段当本地状态）
         try:
             a = await client.get_asset(asset_uid)
-            out["brandvault_asset_status"] = str(a.get("status") or "")
+            from sparkrise.modules.asset.application.brandvault_sync import load_sync_inputs, effective_license
+            inputs = await load_sync_inputs(session, tenant_id=tenant_id, asset_version_id=asset_version_id)
+            if not inputs or not inputs["brand"] or not inputs["manifest"] or not inputs["asset"]:
+                return {**out, "brandvault_status": "blocked"}
+            from sparkrise.modules.asset.application.brandvault_sync import confirmed_binding, asset_uid_for
+
+            binding = await confirmed_binding(session, inputs=inputs, tenant_id=tenant_id,
+                                              namespace=namespace, config=config)
+            version = inputs["version"]
+            if (not binding or binding["binding_id"] != receipt.get("brandvault_binding")
+                    or inputs["brand"]["revision"] != receipt.get("brandvault_revision")
+                    or asset_uid_for(version["sha256"]) != asset_uid):
+                return {**out, "brandvault_status": "blocked"}
+            license_now = effective_license(inputs["license"], inputs["asset"])
+            if (a.get("status") != "ready" or a.get("asset_uid") != asset_uid
+                    or a.get("brand_id") != inputs["brand"]["brand_id"]
+                    or a.get("sha256") != bytes(version["sha256"]).hex()
+                    or not license_now or a.get("license") != license_now
+                    or not isinstance(a.get("chunks"), list) or not a["chunks"]
+                    or any(not isinstance(c, dict) or not isinstance(c.get("chunk_id"), str)
+                           or not 0 < len(c["chunk_id"]) <= 255 for c in a["chunks"])
+                    or len({c["chunk_id"] for c in a["chunks"]}) != len(a["chunks"])):
+                return {**out, "brandvault_status": "blocked"}
+            out["brandvault_asset_status"] = "ready"
+            out["brandvault_adopted"] = True
+            out["brandvault_verified_sha256"] = a["sha256"]
+            out["brandvault_chunk_count"] = len(a["chunks"])
             out["brandvault_asset_resolution"] = (
                 f"{a.get('width')}x{a.get('height')}" if a.get("width") and a.get("height") else None
             )
@@ -302,7 +344,7 @@ async def _query_brandvault_task(
         except Exception:  # noqa: BLE001 - best effort
             pass
     if status == "failed":
-        out["brandvault_error"] = str(t.get("error") or "")[:200]
+        out["brandvault_error"] = "remote_failed"
     return out
 
 
@@ -325,9 +367,25 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
     # 否则首次受理并持久化证据。
     existing_degrade = task.get("degrade") or {}
     bv_task_id = str(existing_degrade.get("brandvault_task_id") or "").strip()
+    if not bv_task_id and existing_degrade.get("brandvault_status") == "unknown":
+        return {"parse_id": payload.parse_id, "status": "parsing", "index_status": "pending",
+                "reconcile": True}
+    revision = int(task["revision"])
+    run_version = int(task["last_run_version"])
+
+    async def reserve_submission() -> None:
+        nonlocal revision
+        await repo.save_degrade(
+            session, tenant_id=envelope.scope.tenant_id, parse_id=payload.parse_id,
+            expected_revision=revision, expected_run_version=run_version,
+            degrade={**existing_degrade, "brandvault_status": "unknown"},
+        )
+        await session.commit()
+        revision += 1
+
     if bv_task_id:
         brandvault = await _query_brandvault_task(
-            task_id=bv_task_id,
+            task_id=bv_task_id, receipt=existing_degrade,
             asset_uid=str(existing_degrade.get("brandvault_asset_uid") or "") or None,
             session=session,
             tenant_id=envelope.scope.tenant_id,
@@ -335,25 +393,43 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
         )
     else:
         brandvault = await _sync_to_brandvault(
-            session, tenant_id=envelope.scope.tenant_id, asset_version_id=task.get("asset_version_id")
+            session, tenant_id=envelope.scope.tenant_id, asset_version_id=task.get("asset_version_id"),
+            before_submit=reserve_submission,
         )
-
-    revision = int(task["revision"])
-    run_version = int(task["last_run_version"])
 
     text_content = payload.text
     degrade: dict[str, Any] = {}
     # BUG-08（66 §24.2）：若本任务已由 BV 摄入处理（accepted），**不并行触发
     # 本地 ASR**——两路同时转写既重复花钱又可能产出两套结果。此时本地只推进
     # 解析状态（远端 BV 负责镜头级解析）。
-    bv_accepted = isinstance(brandvault, dict) and brandvault.get("brandvault") == "accepted"
-    asr_delegated = text_content is None and bv_accepted
-    if asr_delegated:
-        text_content = ""
-        degrade = {
-            **{k: v for k, v in brandvault.items() if str(k).startswith("brandvault")},
-            "transcribing": "delegated_to_brandvault",
-        }
+    if bv_task_id or brandvault is not None:
+        evidence = {**existing_degrade, **(brandvault or {})}
+        status = evidence.get("brandvault_status")
+        if not evidence.get("brandvault_task_id"):
+            evidence["brandvault_status"] = (
+                "pending" if evidence.get("brandvault") == "waiting_brand" else "unknown"
+            )
+        if evidence != existing_degrade:
+            await repo.save_degrade(
+                session, tenant_id=envelope.scope.tenant_id, parse_id=payload.parse_id,
+                expected_revision=revision, expected_run_version=run_version, degrade=evidence,
+            )
+            if not bv_task_id and evidence.get("brandvault_task_id"):
+                await session.commit()
+            revision += 1
+        if status == "failed":
+            await repo.fail(
+                session, tenant_id=envelope.scope.tenant_id, parse_id=payload.parse_id,
+                expected_revision=revision, expected_run_version=run_version,
+                error_code="bv_failed", retryable=False, degrade=evidence,
+            )
+            return {"parse_id": payload.parse_id, "status": "failed", "error_code": "bv_failed"}
+        if not (brandvault and status == "done"
+                and brandvault.get("brandvault_permission_recheck") == "passed"
+                and brandvault.get("brandvault_adopted") is True):
+            return {"parse_id": payload.parse_id, "status": "parsing", "index_status": "pending",
+                    "reconcile": evidence.get("brandvault_status") in {"unknown", "blocked", "done"}}
+        text_content = text_content or ""
     if text_content is None:
         port = get_port(CAP_ASSET_TRANSCRIBE)
         if port is None:
@@ -374,7 +450,7 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
             port(
                 asset_id=task["asset_id"],
                 asset_version_id=task["asset_version_id"],
-                payload=envelope.payload,
+                payload={**envelope.payload, "_tenant_id": envelope.scope.tenant_id},
             )
         )
         if isinstance(port_result, dict):

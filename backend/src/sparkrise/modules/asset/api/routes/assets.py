@@ -43,6 +43,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from typing import Any
 
@@ -242,6 +244,40 @@ class AssetCreateRequest(BaseModel):
     command_id: str = Field(min_length=1, max_length=150)
 
 
+async def _consume_registration(db: Any, manifest: dict, body: BaseModel, key: str, *,
+                                version_id: str, asset_id: str, first: bool) -> None:
+    from sparkrise.common.outbox import IdempotencyRepository
+
+    operation = "asset.first" if first else "asset.version"
+    payload = body.model_dump(mode="json", exclude={"command_id"})
+    payload.update({"operation": operation, "asset_id": asset_id})
+    digest = hashlib.sha256(json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()).digest()
+    idem = IdempotencyRepository("asset")
+    claim = await idem.begin(
+        db, tenant_id=manifest["tenant_id"], workspace_id=manifest["workspace_id"],
+        library_id=manifest["library_id"], caller_service="asset", operation=operation,
+        idempotency_key=key, request_payload=payload,
+    )
+    if claim["state"] == "mismatch":
+        raise IdempotencyKeyReusedError(message="登记请求与原始输入不一致")
+    if claim["state"] == "in_flight":
+        raise ConflictError(message="登记请求正在处理")
+    await ObjectManifestRepository().consume_seal(
+        db, manifest=manifest, version_id=version_id, binding_hash=digest,
+    )
+    receipt = {"version_id": version_id, "asset_id": asset_id}
+    if claim["state"] == "replay":
+        if claim.get("response") != receipt:
+            raise ConflictError(message="原登记回执不匹配")
+        return
+    await idem.commit_result(
+        db, record_id=claim["record_id"], owner_token=claim["owner_token"],
+        http_status=201, response=receipt,
+    )
+
+
 class AssetDeletionRequest(BaseModel):
     """`AS-13`：软删 / 彻底删除（清理意图） / 恢复。
 
@@ -368,7 +404,7 @@ async def create_asset(
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
-    idempotency_key(request, body.command_id)
+    key = idempotency_key(request, body.command_id)
 
     manifests = ObjectManifestRepository()
     repo = AssetRepository()
@@ -376,12 +412,16 @@ async def create_asset(
     categories = CategoryRepository()
 
     async with session_scope(engine_of(request)) as db:
+        await lock_row(db, table="asset_object_manifest",
+                       scope={"tenant_id": scope.tenant_id, "object_id": body.upload_intent_id})
         manifest = await manifests.get(
             db, tenant_id=scope.tenant_id, object_id=body.upload_intent_id
         )
         if manifest is None:
             await db.commit()
             raise NotFoundError(message="上传意图不存在")
+        if manifest["purpose"] != "asset" or manifest["owner_service"] != "asset":
+            raise ConflictError(message="上传意图用途不允许绑定素材")
         if manifest["status"] != "active":
             await db.commit()
             raise ValidationError(
@@ -439,27 +479,38 @@ async def create_asset(
             await db.commit()
             raise NotFoundError(message="分类不存在于该素材库")
 
+        media_type = str(manifest["mime"] or "").partition("/")[0]
+        inferred = media_type if media_type in {"audio", "image", "video"} else "document"
+        if body.asset_type != inferred:
+            raise ValidationError(message="素材类型与验证记录不符", reason=ReasonCode.VALIDATION_FAILED)
+        binding = await AssetVersionRepository().binding_for_intent(
+            db, tenant_id=scope.tenant_id, object_id=body.upload_intent_id,
+        )
+        if manifest.get("business_node_id") not in (None, body.business_node_id):
+            raise NotFoundError(message="上传意图不在当前节点")
+        if binding:
+            if (binding["first_intent_id"] != body.upload_intent_id or binding["version_no"] != 1
+                    or binding["business_node_id"] != body.business_node_id
+                    or binding["library_id"] != library_id or binding["workspace_id"] != scope.workspace_id
+                    or binding["file_key"] != file_key or binding["sha256"] != sha256):
+                raise ConflictError(message="上传意图已绑定不同版本或目标")
+            original = await repo.get(db, tenant_id=scope.tenant_id, asset_id=binding["asset_id"])
+            if (not original or original.deleted_at or original.library_id != library_id
+                    or original.workspace_id != scope.workspace_id
+                    or original.business_node_id != body.business_node_id):
+                raise NotFoundError(message="原绑定已失效")
+            if not original.current_version_id:
+                raise ConflictError(message="历史素材缺少已核验的当前版本，请先对账")
+            await _consume_registration(db, manifest, body, key, version_id=binding["version_id"],
+                                        asset_id=original.asset_id, first=True)
+            await db.commit()
+            response.status_code = 200
+            return _asset_view(original)
         existing = await repo.find_by_file_key(
             db, tenant_id=scope.tenant_id, library_id=library_id, file_key=file_key
         )
         if existing is not None:
-            # 幂等命中还须核对：重放请求的节点必须与原档一致（66 BUG-06
-            # 「已有绑定也须鉴权」——不能拿同一 file_key 挂到别的节点上）。
-            if body.business_node_id != existing.business_node_id:
-                await db.commit()
-                raise ConflictError(
-                    message="该对象已绑定到其他业务节点，不能用不同节点重放",
-                    reason=ReasonCode.UNIQUE_CONFLICT,
-                )
-            # BUG-04 历史兼容：已存在的主档若 current_version_id 为空（旧版本创建时
-            # 没建首版），在这里补齐首版指针，回该文件的最新版本；已有版本则不动。
-            if existing.current_version_id is None:
-                existing = await _ensure_first_version(
-                    db, scope.tenant_id, existing, file_key, sha256
-                ) or existing
-            await db.commit()
-            response.status_code = 200  # 幂等命中：原档，不是新建
-            return _asset_view(existing)
+            raise ConflictError(message="历史素材缺少首版绑定，请先对账")
 
         same = await repo.find_same_content(
             db,
@@ -545,8 +596,11 @@ async def create_asset(
             mime=str(manifest["mime"] or "application/octet-stream"),
             business_node_id=body.business_node_id,
             size_bytes=int(manifest["size_bytes"] or 0),
+            first_intent_id=body.upload_intent_id,
             note="首版（AS-40 同事务登记）",
         )
+        await _consume_registration(db, manifest, body, key, version_id=first.version_id,
+                                    asset_id=created.asset_id, first=True)
         await repo.set_current_version(
             db,
             tenant_id=scope.tenant_id,
@@ -746,25 +800,27 @@ async def create_asset_version(
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
-    idempotency_key(request, body.command_id)
+    key = idempotency_key(request, body.command_id)
 
     manifests = ObjectManifestRepository()
     assets_repo = AssetRepository()
     versions = AssetVersionRepository()
     async with session_scope(engine_of(request)) as db:
-        asset = await assets_repo.get(
-            db, tenant_id=scope.tenant_id, asset_id=asset_id
-        )
+        await lock_row(db, table="asset_asset", scope={"tenant_id": scope.tenant_id, "asset_id": asset_id})
+        asset = await assets_repo.get(db, tenant_id=scope.tenant_id, asset_id=asset_id)
         if asset is None or asset.deleted_at is not None:
-            await db.commit()
             raise NotFoundError(message="素材不存在")
 
+        await lock_row(db, table="asset_object_manifest",
+                       scope={"tenant_id": scope.tenant_id, "object_id": body.upload_intent_id})
         manifest = await manifests.get(
             db, tenant_id=scope.tenant_id, object_id=body.upload_intent_id
         )
         if manifest is None:
             await db.commit()
             raise NotFoundError(message="上传意图不存在")
+        if manifest["purpose"] != "asset" or manifest["owner_service"] != "asset":
+            raise ConflictError(message="上传意图用途不允许绑定素材")
         if manifest["status"] != "active":
             await db.commit()
             raise ValidationError(
@@ -773,6 +829,10 @@ async def create_asset_version(
             )
         # BUG-06：意图必须属于该素材所在的库与工作区（同租户不同库/工作区
         # 重放拦截），否则跨库把对象挂到别的素材上。
+        if not asset.current_version_id:
+            raise ConflictError(message="缺少首版，不允许通过换版补建")
+        if scope.library_id != asset.library_id or scope.workspace_id != asset.workspace_id:
+            raise NotFoundError(message="素材不在当前范围")
         if str(manifest["library_id"]) != str(asset.library_id) or str(
             manifest["workspace_id"]
         ) != str(asset.workspace_id):
@@ -785,16 +845,32 @@ async def create_asset_version(
                 reason=ReasonCode.AUTH_SCOPE_MISSING,
             )
 
-        existing = await versions.list_for_asset(
-            db, tenant_id=scope.tenant_id, asset_id=asset_id
+        node = await BusinessNodeRepository().get(
+            db, tenant_id=scope.tenant_id, library_id=asset.library_id, node_id=asset.business_node_id,
         )
-        bound = next(
-            (v for v in existing if v.object_id == body.upload_intent_id), None
+        if (not node or node.get("deleted_at") is not None
+                or manifest.get("business_node_id") not in (None, asset.business_node_id)):
+            raise NotFoundError(message="素材节点或意图已失效")
+        bound = await versions.binding_for_intent(
+            db, tenant_id=scope.tenant_id, object_id=body.upload_intent_id,
         )
-        if bound is not None:
+        if bound:
+            if (bound["asset_id"] != asset_id or bound["version_no"] <= 1 or bound["first_intent_id"]
+                    or bound["business_node_id"] != asset.business_node_id
+                    or bound["library_id"] != asset.library_id or bound["workspace_id"] != asset.workspace_id
+                    or bound["file_key"] != manifest["object_key"] or bound["note"] != body.note
+                    or bound["sha256"] != manifest["sha256"]):
+                raise ConflictError(message="上传意图已有其他绑定或输入不一致")
+            original = await versions.get_by_id(
+                db, tenant_id=scope.tenant_id, asset_id=asset_id, version_id=bound["version_id"],
+            )
+            if not original:
+                raise ConflictError(message="版本绑定已失效")
+            await _consume_registration(db, manifest, body, key, version_id=original.version_id,
+                                        asset_id=asset_id, first=False)
             await db.commit()
-            response.status_code = 200  # 幂等命中：原绑定，不是新建
-            return _version_view(bound)
+            response.status_code = 200
+            return _version_view(original)
 
         created = await versions.create(
             db,
@@ -812,6 +888,8 @@ async def create_asset_version(
             note=body.note,
         )
         # 指针后置（26 §2.3）：版本行插好再回填当前版本
+        await _consume_registration(db, manifest, body, key, version_id=created.version_id,
+                                    asset_id=asset_id, first=False)
         await assets_repo.set_current_version(
             db,
             tenant_id=scope.tenant_id,

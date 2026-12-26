@@ -423,7 +423,8 @@ async def issue_session_challenge(request: Request) -> PreauthChallengeView:
 # ---------------------------------------------------------------------------
 
 
-@router.post("/login")
+@preauth_router.post("/sessions")
+@router.post("/login", deprecated=True)
 async def login(
     body: LoginRequest, request: Request, response: Response
 ) -> SessionView:
@@ -441,6 +442,10 @@ async def login(
             reason=ReasonCode.DEPENDENCY_TIMEOUT,
         )
 
+    if not _same_origin(request, request.headers.get("origin")):
+        raise ForbiddenError(message="登录来源不可信", reason=ReasonCode.AUTH_CSRF_INVALID)
+    if not body.nonce.startswith(PREAUTH_NONCE_PREFIX) or not request.headers.get("x-csrf-token"):
+        raise UnauthenticatedError(message="请先获取登录挑战", reason=ReasonCode.AUTH_CSRF_INVALID)
     client_ip = _client_ip(request)
 
     # ---- 0. 一次性 nonce（`03` §1：不能因无登录会话省略防护）----
@@ -491,11 +496,7 @@ async def login(
         body.nonce, request.headers.get("x-csrf-token")
     )
     if not trusted_nonce:
-        # 兼容路径：明确记下来，灰度结束才能据日志决定是否硬拒
-        log.info(
-            "登录未使用服务端签发的 nonce",
-            extra=log_extra(event_name="auth.login.nonce.untrusted"),
-        )
+        raise UnauthenticatedError(message="登录挑战无效", reason=ReasonCode.AUTH_CSRF_INVALID)
 
     async with session_scope(state.engine) as db:
         account = await state.repo.get_account_by_name(db, body.account_name)

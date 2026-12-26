@@ -690,31 +690,23 @@ export interface UploadIntentView {
 /**
  * `AS-09` 完成上报。
  *
- * `object_version` 必填（1~64 字符）：对象存储返回的版本标识（S3 的
- * `x-amz-version-id`，退化为 ETag）。它让「同名对象被覆盖」可被发现。
+ * 无版本时保持 null，ETag 独立传递。
  */
 export interface UploadCompletionRequest {
-  object_version: string
-  etag?: string | null
-  size_bytes: number
-  sha256: string
-  command_id?: string | null
+  object_version?: string | null
+  object_etag?: string | null
 }
 
-/**
- * `AS-09` 返回（202 受理，**不是「已解析」**）。
- *
- * `verified_source` 就是诚实的校验依据：
- * - `head`：服务端读到对象元数据、大小已比对
- * - `unknown`：`head_object` 返回 None（无法确认，不是「不存在」），
- *   按客户端声明登记但**明确标注未核实**
- */
 export interface UploadCompletionView {
+  run_id?: string
+  owner_service?: string
+  status_url?: string
+  events_url?: string
   upload_intent_id: string
   object_id: string
-  /** 后端固定返回 `ready`（清单已 pending → active）。 */
+  /** pending 时禁止继续登记。 */
   status: string
-  verified_source: string
+  verified_source?: string
 }
 
 // ---------------------------------------------------------------------------

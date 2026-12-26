@@ -1074,7 +1074,7 @@ async function save() {
       }
       brandId = kept
       // 没有树版本时不带 If-Match（后端 `if_match_optional` 允许），带了才有并发保护
-      ifMatch = saveTreeRevision.value
+      ifMatch = target.revision
     }
 
     try {

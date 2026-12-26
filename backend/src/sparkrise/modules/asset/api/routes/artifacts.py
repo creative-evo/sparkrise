@@ -446,11 +446,20 @@ async def create_download_grant(
     artifacts_repo = ArtifactRepository()
     bucket = BUCKET_ASSET
     object_key: str | None = None
+    storage = storage_of(request)
     if body.object_id is not None:
+        from sparkrise.modules.asset.application.object_location import select_storage
+
         async with session_scope(engine_of(request)) as db:
             manifest = await manifests.get(
                 db, tenant_id=scope.tenant_id, object_id=body.object_id
             )
+            if (not manifest or manifest["library_id"] != scope.library_id
+                    or manifest["workspace_id"] != scope.workspace_id):
+                raise NotFoundError(message="对象不在当前范围")
+            location = await manifests.location(db, manifest=manifest)
+            storage = select_storage(request.app.state.sr.settings, manifest["bucket_alias"],
+                                     location, default=storage)
             await db.commit()
         if manifest is None:
             raise NotFoundError(message="对象不存在")
@@ -474,7 +483,7 @@ async def create_download_grant(
             raise NotFoundError(message="产物没有可下载的对象")
 
     assert_owns_key(object_key=object_key, tenant_id=scope.tenant_id, bucket=bucket)
-    signed = await storage_of(request).presign_get(
+    signed = await storage.presign_get(
         bucket=bucket, object_key=object_key
     )
     return DownloadGrantView(

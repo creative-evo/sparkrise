@@ -66,7 +66,8 @@ ALLOWED_TABLES = frozenset(
         "asset_library",
         "asset_asset",
         "asset_business_node",
-        "asset_object_manifest",
+        "asset_object_location",
+        "asset_object_transfer",
         "asset_asset_version",
         "asset_category",
         "asset_business_node",
@@ -545,7 +546,7 @@ class ObjectManifestRepository:
                 text(
                     """
                     SELECT object_id, tenant_id, workspace_id, library_id,
-                           bucket_alias, object_key, size_bytes, mime,
+                           bucket_alias, object_key, active_location_id, size_bytes, mime,
                            object_version, purpose, status, owner_service,
                            sha256, object_etag, expires_at, created_at,
                            updated_at, revision, business_node_id
@@ -576,6 +577,7 @@ class ObjectManifestRepository:
         sha256: bytes,
         object_etag: str | None = None,
         expected_revision: int,
+        location_id: str | None = None,
     ) -> None:
         """把 pending 清单转成 active（`AS-09` 完成上报）。
 
@@ -598,7 +600,7 @@ class ObjectManifestRepository:
             text(
                 """
                 UPDATE asset_object_manifest
-                   SET status = 'active',
+                   SET status = 'active', active_location_id = :loc,
                        object_version = :ov,
                        object_etag = :etag,
                        size_bytes = :size,
@@ -612,7 +614,7 @@ class ObjectManifestRepository:
             {
                 "t": tenant_id,
                 "oid": object_id,
-                "ov": object_version,
+                "ov": object_version, "loc": location_id,
                 "etag": object_etag,
                 "size": size_bytes,
                 "sha": sha256,
@@ -622,6 +624,17 @@ class ObjectManifestRepository:
         )
         if (result.rowcount or 0) != 1:
             raise ConflictError(message="上传清单已被修改或已完成")
+
+        if location_id:
+            changed = await session.execute(text(
+                "UPDATE asset_object_location SET status='verified',verified_at=:now,updated_at=:now,"
+                "object_version=:ov,object_etag=:etag,revision=revision+1 WHERE tenant_id=:t "
+                "AND object_id=:oid AND location_id=:loc AND status='pending' "
+                "AND size_bytes=:size AND sha256=:sha"
+            ), dict(t=tenant_id, oid=object_id, loc=location_id, ov=object_version, etag=object_etag,
+                    size=size_bytes, sha=sha256, now=to_db_naive(now)))
+            if changed.rowcount != 1:
+                raise ConflictError(message="待验证位置已变化")
 
     async def list_migratable_objects(
         self,
@@ -636,7 +649,12 @@ class ObjectManifestRepository:
         ``tenant_id`` 为空时跨租户列（运维迁移全部）；有值只列该租户。
         """
         lim = clamp_limit(limit)
-        where = "AND m.status IN ('active','sealed') AND m.bucket_alias <> 'oss'"
+        where = """AND m.status IN ('active','sealed') AND m.bucket_alias IN ('asset','artifact','public')
+                   AND (m.active_location_id IS NULL OR EXISTS (
+                       SELECT 1 FROM asset_object_location l
+                        WHERE l.tenant_id=m.tenant_id AND l.object_id=m.object_id
+                          AND l.location_id=m.active_location_id AND l.driver='minio' AND l.status='verified'
+                   ))"""
         params: dict = {"lim": lim}
         if tenant_id:
             where += " AND m.tenant_id = :t"
@@ -646,7 +664,7 @@ class ObjectManifestRepository:
                 text(
                     f"""
                     SELECT m.object_id, m.tenant_id, m.library_id, m.bucket_alias,
-                           m.object_key, m.object_version, m.size_bytes, m.mime,
+                           m.object_key, m.object_version, m.size_bytes, m.mime, m.active_location_id,
                            m.sha256, m.object_etag, m.status, m.revision, m.created_at
                       FROM asset_object_manifest m
                      WHERE 1 = 1 {where}
@@ -659,61 +677,144 @@ class ObjectManifestRepository:
         ).mappings().all()
         return [dict(r) for r in rows]
 
-    async def switch_object_driver(
-        self,
-        session: AsyncSession,
-        *,
-        tenant_id: str,
-        object_id: str,
-        expected_revision: int,
-        object_etag: str | None = None,
-        size_bytes: int | None = None,
-    ) -> None:
-        """M3 换指针：对象已在目标驱动读回核对，把清单 ``bucket_alias`` 更新到目标（CAS）。
+    async def location(
+        self, session: AsyncSession, *, manifest: dict, pending: bool = False,
+    ) -> dict | None:
+        """Resolve exclusively through the pinned location, never by object key alone."""
+        if not manifest.get("active_location_id") and not pending:
+            return None
+        rows = (await session.execute(text(
+            "SELECT * FROM asset_object_location WHERE tenant_id=:t AND object_id=:oid "
+            "AND ((:pending=1 AND status='pending') OR (:pending=0 AND location_id=:loc)) LIMIT 2"
+        ), {"t": manifest["tenant_id"], "oid": manifest["object_id"],
+            "pending": int(pending), "loc": manifest.get("active_location_id")})).mappings().all()
+        if not rows and pending:
+            return None
+        if len(rows) != 1:
+            raise ConflictError(message="对象位置缺失或存在歧义")
+        row = dict(rows[0])
+        if (row["status"] != ("pending" if pending else "verified")
+                or row["object_key"] != manifest["object_key"]
+                or row["sha256"] != manifest["sha256"] or row["size_bytes"] != manifest["size_bytes"]
+                or (not pending and (row["object_version"] != manifest["object_version"]
+                                     or row["object_etag"] != manifest["object_etag"]))):
+            raise ConflictError(message="对象位置与清单不一致")
+        return row
 
-        CAS 条件含 ``revision``：并发改动/已被切走则 409，绝不覆盖新状态。
-        ETag 跨桶不可沿用（66 §16.2），这里刷新为目标读回值。
-        """
-        now = datetime.now(UTC)
-        result = await session.execute(
-            text(
-                """
-                UPDATE asset_object_manifest
-                   SET bucket_alias = :alias, updated_at = :now,
-                       revision = revision + 1
-                 WHERE tenant_id = :t AND object_id = :oid
-                   AND revision = :rev AND status IN ('active','sealed')
-                """
-            ),
-            {
-                "alias": "oss",
-                "t": tenant_id,
-                "oid": object_id,
-                "rev": expected_revision,
-                "now": to_db_naive(now),
-            },
-        )
-        if (result.rowcount or 0) != 1:
-            raise ConflictError(message="对象清单已被修改或已完成迁移")
-        if object_etag is not None or size_bytes is not None:
-            await session.execute(
-                text(
-                    """
-                    UPDATE asset_object_manifest
-                       SET object_etag = COALESCE(:etag, object_etag),
-                           size_bytes = COALESCE(:size, size_bytes),
-                           updated_at = :now, revision = revision + 1
-                     WHERE tenant_id = :t AND object_id = :oid AND bucket_alias = 'oss'
-                    """
-                ),
-                {
-                    "etag": object_etag,
-                    "size": size_bytes,
-                    "now": to_db_naive(now),
-                    "t": tenant_id,
-                    "oid": object_id,
-                },
+    async def start_seal(
+        self, session: AsyncSession, *, manifest: dict, run: dict, location: dict,
+    ) -> None:
+        now = to_db_naive(datetime.now(UTC))
+        await session.execute(text("""
+            INSERT INTO asset_object_transfer (
+                transfer_id,tenant_id,created_at,updated_at,revision,attempt,claim_epoch,
+                deadline_at,batch_id,object_id,upload_intent_id,target_location_id,kind,
+                generation,expected_revision,source_snapshot,status
+            ) VALUES (
+                :id,:t,:now,:now,1,0,0,:deadline,:run,:oid,:oid,:loc,'seal',
+                1,:rev,CAST(:snapshot AS JSON),'pending'
             )
+        """), dict(id=_new_id("seal"), t=manifest["tenant_id"], now=now,
+                   deadline=to_db_naive(run["deadline_at"]), run=run["run_id"],
+                   oid=manifest["object_id"], loc=location["location_id"],
+                   rev=manifest["revision"], snapshot=json.dumps({
+                       "purpose": manifest["purpose"], "library_id": manifest["library_id"],
+                       "workspace_id": manifest["workspace_id"], "sha256": manifest["sha256_hex"],
+                   })))
+
+    async def verify_seal(self, session: AsyncSession, *, manifest: dict, run_id: str, location_id: str) -> None:
+        now = to_db_naive(datetime.now(UTC))
+        result = await session.execute(text(
+            "UPDATE asset_object_transfer SET status='verified',updated_at=:now,revision=revision+1 "
+            "WHERE tenant_id=:t AND object_id=:oid AND upload_intent_id=:oid AND kind='seal' "
+            "AND batch_id=:run AND target_location_id=:loc AND expected_revision=:rev "
+            "AND status='pending' AND deadline_at>=:now"
+        ), dict(t=manifest["tenant_id"], oid=manifest["object_id"], run=run_id, loc=location_id,
+                rev=manifest["revision"], now=now))
+        if result.rowcount != 1:
+            raise ConflictError(message="上传验证责任已变化或已过期")
+
+    async def consume_seal(
+        self, session: AsyncSession, *, manifest: dict, version_id: str, binding_hash: bytes,
+    ) -> None:
+        seal = await lock_row(session, table="asset_object_transfer", scope={
+            "tenant_id": manifest["tenant_id"], "upload_intent_id": manifest["object_id"],
+        })
+        if not seal or seal["kind"] != "seal" or seal["object_id"] != manifest["object_id"]:
+            raise ConflictError(message="上传意图缺少验证记录，请先对账")
+        if seal["status"] == "done":
+            if seal["bound_version_id"] != version_id or seal["binding_hash"] != binding_hash:
+                from sparkrise.common.contracts.errors import IdempotencyKeyReusedError
+
+                raise IdempotencyKeyReusedError(message="原始登记参数或版本已变化")
+            return
+        if (seal["status"] != "verified" or not manifest["active_location_id"]
+                or seal["target_location_id"] != manifest["active_location_id"]):
+            raise ConflictError(message="上传意图未完成原位置验证")
+        await self.location(session, manifest=manifest)
+        now = to_db_naive(datetime.now(UTC))
+        changed = await session.execute(text(
+            "UPDATE asset_object_transfer SET bound_version_id=:vid,binding_hash=:digest,status='done',"
+            "completed_at=:now,updated_at=:now,revision=revision+1 WHERE tenant_id=:t "
+            "AND transfer_id=:id AND revision=:rev AND status='verified' AND bound_version_id IS NULL"
+        ), dict(vid=version_id, digest=binding_hash, now=now, t=manifest["tenant_id"],
+                id=seal["transfer_id"], rev=seal["revision"]))
+        if changed.rowcount != 1:
+            raise ConflictError(message="意图已被消费")
+
+    async def stage_location(
+        self, session: AsyncSession, *, tenant_id: str, object_id: str,
+        driver: str, region: str, bucket: str, key: str, digest: bytes, size: int,
+    ) -> None:
+        import hashlib
+
+        await session.execute(text("""
+            INSERT INTO asset_object_location
+              (location_id,tenant_id,created_at,updated_at,revision,object_id,driver,
+               storage_config_id,region,bucket,object_key,key_hash,size_bytes,sha256,status)
+            VALUES (:loc,:t,:now,:now,1,:oid,:driver,:cfg,:region,:bucket,:key,:kh,:size,:sha,'pending')
+        """), dict(loc=_new_id("loc"), t=tenant_id, oid=object_id, now=to_db_naive(datetime.now(UTC)),
+                   driver=driver, cfg=hashlib.sha256(f"{driver}:{region}:{bucket}".encode()).hexdigest(),
+                   region=region, bucket=bucket, key=key, kh=hashlib.sha256(key.encode()).digest(),
+                   size=size, sha=digest))
+
+    async def switch_object_driver(
+        self, session: AsyncSession, *, tenant_id: str, object_id: str,
+        expected_revision: int, object_etag: str | None, size_bytes: int,
+        bucket: str, region: str, key: str, digest: bytes, version: str | None,
+        source_location_id: str | None = None,
+    ) -> None:
+        """Keep the logical bucket stable. The verified location and pointer commit together."""
+        import hashlib
+        import uuid
+
+        params = {
+            "loc": uuid.uuid4().hex, "t": tenant_id, "oid": object_id,
+            "now": to_db_naive(datetime.now(UTC)), "rev": expected_revision,
+            "bucket": bucket, "region": region, "key": key, "src": source_location_id,
+            "cfg": hashlib.sha256(f"oss:{region}:{bucket}".encode()).hexdigest(),
+            "kh": hashlib.sha256(key.encode()).digest(), "sha": digest,
+            "etag": object_etag, "size": size_bytes, "version": version,
+        }
+        result = await session.execute(text("""
+            UPDATE asset_object_manifest SET active_location_id=:loc,
+                   object_version=:version, object_etag=:etag, size_bytes=:size,
+                   updated_at=:now, revision=revision+1
+             WHERE tenant_id=:t AND object_id=:oid AND revision=:rev
+               AND status IN ('active','sealed')
+               AND ((:src IS NULL AND active_location_id IS NULL) OR active_location_id=:src)
+               AND object_key=:key AND sha256=:sha
+        """), params)
+        if result.rowcount != 1:
+            raise ConflictError(message="对象已变化或已有活动位置")
+        await session.execute(text("""
+            INSERT INTO asset_object_location
+              (location_id,tenant_id,created_at,updated_at,revision,object_id,driver,
+               storage_config_id,region,bucket,object_key,key_hash,object_version,
+               object_etag,size_bytes,sha256,verified_at,status)
+            VALUES (:loc,:t,:now,:now,1,:oid,'oss',:cfg,:region,:bucket,:key,:kh,
+                    :version,:etag,:size,:sha,:now,'verified')
+        """), params)
 
     async def mark_object_deleted(
         self,
@@ -793,7 +894,8 @@ class ObjectManifestRepository:
                 text(
                     """
                     SELECT m.object_id, m.tenant_id, m.library_id, m.object_key,
-                           m.object_version, m.status, m.revision, m.created_at
+                           m.object_version, m.status, m.revision, m.created_at,
+                           m.bucket_alias, m.active_location_id, m.sha256, m.object_etag, m.size_bytes
                       FROM asset_object_manifest m
                      WHERE m.tenant_id = :t
                        AND m.status = 'deleting'
@@ -2078,6 +2180,19 @@ class AssetRepository:
 class AssetVersionRepository:
     """素材版本（**只插入，不更新载荷**）。"""
 
+    async def binding_for_intent(
+        self, session: AsyncSession, *, tenant_id: str, object_id: str,
+    ) -> dict | None:
+        """Caller holds the manifest lock. Quarantine ambiguous historical bindings."""
+        rows = (await session.execute(text(
+            "SELECT version_id, asset_id, version_no, first_intent_id, business_node_id, "
+            "library_id, workspace_id, file_key, sha256, note FROM asset_asset_version "
+            "WHERE tenant_id=:t AND object_id=:oid LIMIT 2"
+        ), {"t": tenant_id, "oid": object_id})).mappings().all()
+        if len(rows) > 1:
+            raise ConflictError(message="上传意图存在多个版本绑定，请先对账")
+        return dict(rows[0]) if rows else None
+
     async def next_version_no(
         self, session: AsyncSession, *, tenant_id: str, asset_id: str
     ) -> int:
@@ -2118,6 +2233,7 @@ class AssetVersionRepository:
         size_bytes: int = 0,
         note: str | None = None,
         license_snapshot: dict | None = None,
+        first_intent_id: str | None = None,
     ) -> AssetVersion:
         """插入新版本。
 
@@ -2130,18 +2246,14 @@ class AssetVersionRepository:
             )
         vid = _new_id("ver")
         now = datetime.now(UTC)
-        no = await self.next_version_no(session, tenant_id=tenant_id, asset_id=asset_id)
 
         # 取 asset 当前 revision 作为 source_revision
-        src_rev = (
-            await session.execute(
-                text(
-                    "SELECT revision FROM asset_asset "
-                    "WHERE tenant_id = :t AND asset_id = :aid"
-                ),
-                {"t": tenant_id, "aid": asset_id},
-            )
-        ).scalar()
+        root = await lock_row(session, table="asset_asset",
+                              scope={"tenant_id": tenant_id, "asset_id": asset_id})
+        src_rev = root["revision"] if root else None
+        no = await self.next_version_no(session, tenant_id=tenant_id, asset_id=asset_id)
+        if first_intent_id and (no != 1 or first_intent_id != object_id):
+            raise ConflictError(message="首版意图不一致")
         if src_rev is None:
             raise NotFoundError(message="素材不存在")
 
@@ -2152,12 +2264,12 @@ class AssetVersionRepository:
                     tenant_id, workspace_id, library_id, version_id, asset_id,
                     version_no, file_key, sha256, size_bytes, note, operator,
                     created_at, updated_at, revision, object_id, mime,
-                    license_snapshot, source_revision, business_node_id
+                    license_snapshot, source_revision, business_node_id, first_intent_id
                 ) VALUES (
                     :t, :w, :lid, :vid, :aid,
                     :vno, :fkey, :sha, :size, :note, :op,
                     :now, :now, 1, :oid, :mime,
-                    CAST(:lic AS JSON), :src, :node
+                    CAST(:lic AS JSON), :src, :node, :first
                 )
                 """
             ),
@@ -2167,6 +2279,7 @@ class AssetVersionRepository:
                 "lid": library_id,
                 "vid": vid,
                 "aid": asset_id,
+                "first": first_intent_id,
                 "vno": no,
                 "fkey": file_key,
                 "sha": sha256,

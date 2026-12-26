@@ -550,7 +550,47 @@ async def list_notifications(
     )
 
 
-@router.patch("/notifications/{notification_id}", response_model=NotificationView)
+class NotificationUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    notification_ids: list[str] = Field(min_length=1, max_length=100)
+    read: bool
+
+
+@router.patch("/notifications", response_model=NotificationView)
+async def update_notifications(body: NotificationUpdate, request: Request) -> NotificationView:
+    """Lock in a stable order and commit the whole selection or none."""
+    from sqlalchemy import text
+    from sparkrise.common.db import session_scope
+    from datetime import datetime, UTC
+
+    scope = current_scope(request)
+    library = request.state.auth.actor.scope.library_id
+    views = {}
+    async with session_scope(request.app.state.sr.engine) as db:
+        for nid in sorted(set(body.notification_ids)):
+            params = {"t": scope.tenant_id, "a": scope.account_id, "n": nid,
+                      "w": scope.workspace_id, "l": library}
+            row = (await db.execute(text("""
+                SELECT notification_id, ntype, title, target_url, body, created_at, is_read
+                  FROM account_notification WHERE tenant_id=:t AND account_id=:a
+                   AND notification_id=:n AND (workspace_id IS NULL OR workspace_id=:w)
+                   AND (library_id IS NULL OR library_id=:l) FOR UPDATE
+            """), params)).mappings().first()
+            if not row:
+                raise NotFoundError(message="通知不存在")
+            if bool(row["is_read"]) != body.read:
+                now = datetime.now(UTC).replace(tzinfo=None)
+                await db.execute(text("""
+                    UPDATE account_notification SET is_read=:flag, read_at=:at,
+                           updated_at=:now, revision=revision+1
+                     WHERE tenant_id=:t AND account_id=:a AND notification_id=:n
+                """), {**params, "flag": int(body.read), "at": now if body.read else None, "now": now})
+            views[nid] = NotificationView(**{k: row[k] for k in NotificationView.model_fields})
+        await db.commit()
+    return views[body.notification_ids[0]]
+
+
+@router.patch("/notifications/{notification_id}", response_model=NotificationView, deprecated=True)
 async def mark_notification_read(
     notification_id: str, request: Request
 ) -> NotificationView:

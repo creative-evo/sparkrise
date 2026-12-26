@@ -17,13 +17,6 @@
 | 13 | 素材/时间轴缺 probe/转写/帧证据 409，不自动补跑 | 409 + 零副作用 |
 | 14 | 缺有效报价或 0 点策略返 E0011 不伪造免费；allow 结果才结算 | E0011 + 只在 allow 结算 |
 
-## 一处**已登记的偏差**（本文件按实现现状断言，不写会红的期望）
-
-**T-IF13 的 ``reason``**：契约写 ``INPUT_NOT_READY``，但该 reason 未在
-``ReasonCode`` 注册（历史缺口，`errors.py` 只在 31 §249 白名单里的值）。
-实现用最接近的已注册值 ``VALIDATION_FAILED`` + 409。所以这里只断言
-**409**，不断言 ``reason == INPUT_NOT_READY``；缺口本身用 xfail 用例钉住。
-
 ## T-IF12 的 E2002 曾经是缺口，已按用户裁决收敛
 
 本文件首版（commit ``ddbf369``）记录过「契约要 E2002、实现给 E3003」的偏差。
@@ -653,14 +646,10 @@ class TestTIF12ErrorCodeBoundary:
         assert "E3003" not in {run["error_code"], view.error_code}
         assert view.result is not None and view.result.decision == "reject"
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="契约要求 reason=INPUT_NOT_READY，但该 reason 未在 ReasonCode 注册",
-    )
     async def test_evidence_gap_reason_is_input_not_ready_per_contract(
         self, monkeypatch: pytest.MonkeyPatch, db: SqliteDB
     ) -> None:
-        """T-IF13 契约期望：缺证据的 reason 是 INPUT_NOT_READY。**该枚举未注册**。"""
+        """T-IF13 契约期望：缺证据的 reason 是 INPUT_NOT_READY。"""
         _price(monkeypatch, 6)
         resp = await _post(
             _app(monkeypatch, db, points=_Points()),
@@ -682,8 +671,6 @@ class TestTIF12ErrorCodeBoundary:
 class TestTIF13EvidenceGapIs409:
     """T-IF13 素材/时间轴缺 probe/转写/帧证据 → 409，不自动补跑。
 
-    **偏差**：契约写 ``reason=INPUT_NOT_READY``，该值未在 ``ReasonCode`` 注册，
-    实现用 ``VALIDATION_FAILED`` + 409。这里只锁 409 与「零副作用」。
     """
 
     async def test_timeline_without_evidence_is_409(
@@ -702,7 +689,7 @@ class TestTIF13EvidenceGapIs409:
         assert resp.status_code == 409
         body = resp.json()
         assert body["code"] == ErrorCode.CONFLICT.value
-        assert body["data"]["reason"] == ReasonCode.VALIDATION_FAILED.value
+        assert body["data"]["reason"] == ReasonCode.INPUT_NOT_READY.value
         assert body["trace_id"]
 
     async def test_asset_without_evidence_is_409_and_not_auto_reparsed(

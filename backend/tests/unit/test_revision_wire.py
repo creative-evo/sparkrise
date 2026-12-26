@@ -312,6 +312,10 @@ def _sample_dtos() -> list[tuple[str, BaseModel, dict[str, str]]]:
             "asset.brand",
             BrandView(
                 brand_id="br_1",
+                node_id="node_1",
+                name=None,
+                banned_words={},
+                colors=[],
                 slogan=None,
                 tone_tags=[],
                 target_audience=None,

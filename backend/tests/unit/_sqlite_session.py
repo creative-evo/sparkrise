@@ -82,7 +82,13 @@ def _ddl_text() -> str:
         p = DB_DIR / name
         if p.exists():
             parts.append(p.read_text(encoding="utf-8", errors="replace"))
-    return "\n".join(parts)
+    delta = (DB_DIR / "migrations/66-expand.sql").read_text(encoding="utf-8")
+    schema = "\n".join(parts + [delta])
+    for table, additions in re.findall(r"ALTER TABLE `(\w+)` ([^;]+);", delta):
+        for column in re.findall(r"ADD COLUMN ([^,]+)", additions):
+            start = f"CREATE TABLE IF NOT EXISTS `{table}` ("
+            schema = schema.replace(start, start + "\n  " + column + ",", 1)
+    return schema
 
 
 _DDL_CACHE: str | None = None

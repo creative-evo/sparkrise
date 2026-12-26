@@ -108,7 +108,8 @@ class UploadIntentRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    purpose: str = Field(min_length=1, max_length=64)
+    file_name: str | None = Field(default=None, max_length=255)
+    purpose: str = Field(min_length=1, max_length=32)
     mime: str = Field(min_length=1, max_length=128)
     size_bytes: int = Field(gt=0)
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
@@ -145,40 +146,25 @@ class UploadIntentView(BaseModel):
 
 
 class UploadCompletionRequest(BaseModel):
-    """`AS-09`：完成上报（对象版本 / 校验信息）。
-
-    ``object_version`` 是对象存储返回的版本标识（S3 的 ``x-amz-version-id``
-    或 etag）。它让「同名对象被覆盖」这件事可被发现。
-
-    66 §17.1：``object_version`` / ``etag`` **可选**（无可读头时提交空对象），
-    __服务端以 HEAD/实读内容为准__（BUG-03），不信客户端声明的版本与摘要。
-    """
-
+    """Optional storage evidence. Size and digest come from the original intent."""
     model_config = ConfigDict(extra="forbid")
 
-    object_version: str | None = Field(default=None, max_length=64)
-    etag: str | None = Field(default=None, max_length=128)
-    size_bytes: int = Field(gt=0)
-    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    object_version: str | None = Field(default=None, max_length=255)
+    object_etag: str | None = Field(default=None, max_length=255)
     command_id: str | None = Field(default=None, max_length=150)
 
 
 class UploadCompletionView(BaseModel):
-    """`AS-09`：完成结果。``object_id`` 供 `AS-12` 登记版本时引用。
-
-    ``verified_source`` 说明校验依据：
-
-    - ``head`` —— 服务端读到了对象元数据，大小已比对
-    - ``unknown`` —— 无法确认对象是否存在（``head_object`` 未接入真实存储）。
-      按客户端声明登记，但**明确标注未核实**，不假装"已服务端校验"。
-    """
-
+    """Local verification run with compatibility intent identifiers."""
     model_config = ConfigDict(extra="forbid")
 
     upload_intent_id: str
     object_id: str
     status: str
-    verified_source: str
+    run_id: str
+    owner_service: str
+    status_url: str
+    events_url: str
 
 
 # ---------------------------------------------------------------------------
@@ -186,56 +172,76 @@ class UploadCompletionView(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-@router.post("/upload-intents", response_model=UploadIntentView, status_code=201)
+@router.post("/upload-intents", response_model=UploadIntentView, status_code=200)
 async def create_upload_intent(
     body: UploadIntentRequest,
     request: Request,
     library_id: str | None = Query(default=None, max_length=150),
 ) -> UploadIntentView:
-    """`AS-08` POST：申请上传意图（201）。
+    """AS-08 returns a fresh short signature for the same pending intent on replay."""
+    from sparkrise.common.contracts.errors import IdempotencyKeyReusedError
+    from sparkrise.common.outbox import IdempotencyRepository
+    from sparkrise.common.storage import build_object_storage
+    from sparkrise.modules.asset.application.object_location import physical_bucket, select_storage, write_driver
 
-    顺序很重要：**先校验再签名**。``assert_size`` 现在就拒掉超大对象，
-    不能等客户端传完 512MB 才发现超限。
-
-    幂等：同 ``Idempotency-Key`` 重复提交会各建一行 pending 清单
-    （每次签名都是一个新对象键）。真正的去重发生在 `AS-12` 登记版本时——
-    同一个 ``object_id`` 重复登记只返回原绑定，不会产生两个版本。
-    """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
     lib = resolve_library(library_id, scope)
-    idempotency_key(request, body.command_id)
-
+    key = idempotency_key(request, body.command_id)
     mime = assert_content_type(body.mime)
     size = assert_size(body.size_bytes)
-    object_key = build_object_key(
-        bucket=BUCKET,
-        tenant_id=scope.tenant_id,
-        ext=EXT_BY_MIME.get(mime, "bin"),
-    )
+    if scope.library_id != lib:
+        raise NotFoundError(message="上传目标不在当前素材库")
+    settings = request.app.state.sr.settings
     storage = storage_of(request)
-    signed = await storage.presign_put(
-        bucket=BUCKET,
-        object_key=object_key,
-        content_type=mime,
-        max_bytes=size,
-    )
-
     manifests = ObjectManifestRepository()
+    idem = IdempotencyRepository("asset")
     async with session_scope(engine_of(request)) as db:
-        object_id = await manifests.register(
-            db,
-            tenant_id=scope.tenant_id,
-            workspace_id=workspace_of(scope),
-            library_id=lib,
-            bucket_alias=BUCKET,
-            object_key=object_key,
-            purpose=body.purpose,
-            owner_service="asset",
-            size_bytes=size,
-            mime=mime,
-            sha256=bytes.fromhex(body.sha256),
-            status="pending",  # pending 才有资格被 AS-09 转 active
+        claim = await idem.begin(
+            db, tenant_id=scope.tenant_id, workspace_id=workspace_of(scope), library_id=lib,
+            caller_service="asset", operation="asset.upload", idempotency_key=key,
+            request_payload={"actor": scope.account_id, "library": lib, "purpose": body.purpose,
+                             "mime": mime, "size": size, "sha256": body.sha256},
+        )
+        if claim["state"] == "mismatch":
+            raise IdempotencyKeyReusedError(message="上传意图参数不一致")
+        if claim["state"] == "in_flight":
+            raise ConflictError(message="上传意图正在创建")
+        if claim["state"] == "replay":
+            object_id = (claim.get("response") or {}).get("intent_id")
+            manifest = await manifests.get(db, tenant_id=scope.tenant_id, object_id=object_id)
+            if (not manifest or manifest["library_id"] != lib or manifest["workspace_id"] != workspace_of(scope)
+                    or manifest["owner_service"] != "asset" or manifest["bucket_alias"] != BUCKET
+                    or manifest["status"] != "pending" or manifest["sha256_hex"] != body.sha256):
+                raise ConflictError(message="原上传意图已失效或已完成")
+            location = await manifests.location(db, manifest=manifest, pending=True)
+            if not location:
+                raise ConflictError(message="原上传位置不存在")
+            object_key = manifest["object_key"]
+            storage = select_storage(settings, BUCKET, location, default=storage)
+        else:
+            driver = write_driver(settings, scope.tenant_id)
+            if driver == "minio" and settings.object_driver == "oss":
+                storage = build_object_storage(settings.model_copy(update={"object_driver": "s3"}))
+            object_key = build_object_key(
+                bucket=BUCKET, tenant_id=scope.tenant_id, ext=EXT_BY_MIME.get(mime, "bin"),
+            )
+            object_id = await manifests.register(
+                db, tenant_id=scope.tenant_id, workspace_id=workspace_of(scope), library_id=lib,
+                bucket_alias=BUCKET, object_key=object_key, purpose=body.purpose, owner_service="asset",
+                size_bytes=size, mime=mime, sha256=bytes.fromhex(body.sha256), status="pending",
+            )
+            await manifests.stage_location(
+                db, tenant_id=scope.tenant_id, object_id=object_id, driver=driver,
+                region=settings.object_region, bucket=physical_bucket(settings, driver, BUCKET),
+                key=object_key, digest=bytes.fromhex(body.sha256), size=size,
+            )
+            await idem.commit_result(
+                db, record_id=claim["record_id"], owner_token=claim["owner_token"],
+                http_status=200, response={"intent_id": object_id},
+            )
+        signed = await storage.presign_put(
+            bucket=BUCKET, object_key=object_key, content_type=mime, max_bytes=size,
         )
         await db.commit()
 
@@ -266,176 +272,50 @@ async def create_upload_intent(
 async def complete_upload(
     intent_id: str, body: UploadCompletionRequest, request: Request
 ) -> UploadCompletionView:
-    """`AS-09` POST：服务端校验对象 ready（202 受理）。
+    """Accept one verification run per tenant and intent, without reading object bytes in web."""
+    from decimal import Decimal
+    from hashlib import sha256
+    from sparkrise.common.contracts.run_refs import run_links
+    from sparkrise.common.db_cas import lock_row
+    from sparkrise.common.workflow import WorkflowRunRepository
 
-    ## 三重比对
-
-    1. 清单必须存在且在**本租户**内（跨租户 404，不泄露存在性）
-    2. 上报的 ``size_bytes`` / ``sha256`` 必须与申请时登记的一致
-       —— 否则客户端"换了个文件传"却复用了同一个意图
-    3. ``head_object`` 读到的对象元数据也要对得上（真机）
-    """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
     idempotency_key(request, body.command_id)
-
-    manifests = ObjectManifestRepository()
+    runs = WorkflowRunRepository("asset")
     async with session_scope(engine_of(request)) as db:
-        manifest = await manifests.get(
-            db, tenant_id=scope.tenant_id, object_id=intent_id
+        row = await lock_row(db, table="asset_object_manifest",
+                             scope={"tenant_id": scope.tenant_id, "object_id": intent_id})
+        if (not row or scope.library_id != row["library_id"] or scope.workspace_id != row["workspace_id"]
+                or row["owner_service"] != "asset" or row["bucket_alias"] != BUCKET):
+            raise NotFoundError(message="上传意图不在当前范围")
+        if row["status"] not in ("pending", "active"):
+            raise ConflictError(message="上传意图已失效")
+        evidence = {"object_version": body.object_version, "object_etag": body.object_etag}
+        run = await runs.start(
+            db, tenant_id=scope.tenant_id, workspace_id=row["workspace_id"], library_id=row["library_id"],
+            business_node_id=row["business_node_id"], run_type="asset.upload_verify",
+            aggregate_type="workflow_run", aggregate_id="", aggregate_revision=1,
+            command_id="verify:" + sha256(intent_id.encode()).hexdigest(), input_ref=intent_id,
+            input_payload={"intent_id": intent_id, **evidence}, scope_snapshot=evidence,
+            max_steps=1, max_tokens=1, max_cost=Decimal(0),
         )
-        if manifest is None:
-            await db.commit()
-            raise NotFoundError(message="上传意图不存在")
-        if manifest["status"] != "pending":
-            await db.commit()
-            raise ConflictError(
-                message=f"上传意图已是 {manifest['status']}，无需重复完成",
-                reason=ReasonCode.REVISION_CONFLICT,
-            )
-        _assert_declaration_matches(manifest, body)
-
-        verified_source = await _verify_object(
-            request, manifest, body, size_bytes=body.size_bytes
-        )
-        # BUG-02（66 §24.2）：证据不足（head_object 返回 None = 无法确认）时
-        # **不得**写 active —— 保留 pending 状态，返回待验证（不假装 ready）。
-        # 否则「网络抖动/403/5xx」会让未核验对象被 AS-40/AS-12/AS-16 消费。
-        if verified_source == "unknown":
-            from sparkrise.common.observability.signals import upload_unverified
-
-            upload_unverified("unknown_head")
-            await db.commit()
-            return UploadCompletionView(
-                upload_intent_id=intent_id,
-                object_id=intent_id,
-                status="pending",
-                verified_source=verified_source,
-            )
-        try:
-            await manifests.mark_ready(
-                db,
-                tenant_id=scope.tenant_id,
-                object_id=intent_id,
-                object_version=body.object_version,
-                object_etag=body.etag,
-                size_bytes=body.size_bytes,
-                sha256=bytes.fromhex(body.sha256),
-                expected_revision=int(manifest["revision"]),
-            )
-        except ConflictError as exc:
-            raise ConflictError(
-                message=exc.message, reason=ReasonCode.REVISION_CONFLICT
-            ) from exc
+        if not run["created"]:
+            existing = await runs.get(db, tenant_id=scope.tenant_id, run_id=run["run_id"])
+            if (not existing or existing["run_type"] != "asset.upload_verify"
+                    or existing["input_ref"] != intent_id or existing["scope_snapshot"] != evidence):
+                raise ConflictError(message="验证输入与原请求不一致")
+        elif row["status"] != "pending":
+            raise ConflictError(message="历史对象无对应验证任务，需对账")
+        else:
+            manifests = ObjectManifestRepository()
+            manifest = await manifests.get(db, tenant_id=scope.tenant_id, object_id=intent_id)
+            location = await manifests.location(db, manifest=manifest, pending=True)
+            if not location:
+                raise ConflictError(message="待验证位置缺失，请先对账")
+            created = await runs.get(db, tenant_id=scope.tenant_id, run_id=run["run_id"])
+            await manifests.start_seal(db, manifest=manifest, run=created, location=location)
         await db.commit()
-
-    return UploadCompletionView(
-        upload_intent_id=intent_id,
-        object_id=intent_id,
-        status="ready",
-        verified_source=verified_source,
-    )
-
-
-def _assert_declaration_matches(manifest: dict, body: UploadCompletionRequest) -> None:
-    """上报值必须与申请时登记的一致。
-
-    不一致说明「同一个意图被拿去传了另一个文件」——要么客户端有 bug，
-    要么有人在绕过指纹校验。两种情况都该拒。
-    """
-    if int(manifest["size_bytes"] or 0) != body.size_bytes:
-        raise ValidationError(
-            message=(
-                f"对象大小与上传意图不符（意图 {manifest['size_bytes']}，"
-                f"上报 {body.size_bytes}）"
-            ),
-            reason=ReasonCode.VALIDATION_FAILED,
-        )
-    if manifest.get("sha256_hex") != body.sha256:
-        raise ValidationError(
-            message="对象 sha256 与上传意图不符",
-            reason=ReasonCode.VALIDATION_FAILED,
-        )
-
-
-async def _verify_object(
-    request: Request,
-    manifest: dict,
-    body: UploadCompletionRequest,
-    *,
-    size_bytes: int,
-) -> str:
-    """读对象元数据 + **独立计算内容 SHA-256** 做服务端校验（66 BUG-03）。
-
-    返回校验依据：
-
-    - ``content``   —— 读到了完整内容、长度与 SHA-256 都与声明一致
-    - ``unknown``   —— 读不到（head None / 读取失败）→ 调用方**不得**转 active
-      （保留 pending 待复核，绝不拿声明值直接登记）
-    - 长度不符 / 摘要不符 → 抛 ``ValidationError``（同长度不同内容必须拒）
-
-    ## None 是「无法确认」，不是「不存在」
-
-    ``common/storage`` 里 ``head_object`` 的文档写得很明确：返回 None 表示
-    无法确认，调用方必须当作未知处理，**不能当作不存在**。
-    """
-    storage = storage_of(request)
-    bucket = str(manifest["bucket_alias"])
-    object_key = str(manifest["object_key"])
-    head = await storage.head_object(bucket=bucket, object_key=object_key)
-    if head is None:
-        return "unknown"
-    head_size = head.get("content_length", head.get("size_bytes"))
-    if head_size is not None and int(head_size) != size_bytes:
-        raise ValidationError(
-            message=f"对象大小与上报不符（存储 {head_size}，上报 {size_bytes}）",
-            reason=ReasonCode.VALIDATION_FAILED,
-        )
-
-    # 独立读取内容计算完整 SHA-256（不信客户端声明值）。
-    # 用内网预签名 GET，流式读、边读边哈希，避免把大文件整个读进内存。
-    actual_sha, actual_size = await _read_object_sha256(storage, bucket, object_key)
-    if actual_sha is None:
-        # 读不到（网络/403/超时）→ 不能确认，保留待验证，不转 active
-        return "unknown"
-    if actual_size is not None and int(actual_size) != size_bytes:
-        raise ValidationError(
-            message=f"对象实际大小与上报不符（存储 {actual_size}，上报 {size_bytes}）",
-            reason=ReasonCode.VALIDATION_FAILED,
-        )
-    if actual_sha != body.sha256:
-        raise ValidationError(
-            message="对象内容摘要与声明不符（SHA-256 不一致）",
-            reason=ReasonCode.VALIDATION_FAILED,
-        )
-    return "content"
-
-
-async def _read_object_sha256(storage: Any, bucket: str, object_key: str) -> tuple[str | None, int | None]:
-    """流式读取对象内容并计算 SHA-256，返回 ``(hex_digest, size)``。
-
-    任何读取失败都返回 ``(None, None)`` —— 由调用方按 unknown 处理，
-    不在这里抛（读不到 ≠ 对象不存在，见 ``head_object`` 的三态语义）。
-    """
-    import hashlib
-
-    import httpx
-
-    try:
-        signed = await storage.presign_get_internal(bucket=bucket, object_key=object_key)
-    except Exception:
-        return (None, None)
-    digest = hashlib.sha256()
-    total = 0
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
-            async with client.stream("GET", signed.url) as resp:
-                if resp.status_code != 200:
-                    return (None, None)
-                async for chunk in resp.aiter_bytes():
-                    if chunk:
-                        digest.update(chunk)
-                        total += len(chunk)
-    except Exception:
-        return (None, None)
-    return (digest.hexdigest(), total)
+    return UploadCompletionView(upload_intent_id=intent_id, object_id=intent_id,
+                                run_id=run["run_id"], status=run["status"],
+                                **run_links("asset", run["run_id"]))

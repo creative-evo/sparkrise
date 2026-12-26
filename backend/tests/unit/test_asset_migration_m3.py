@@ -1,7 +1,7 @@
 """M3 对象迁移（66 §19）：旧驱动对象逐对象搬到目标驱动并读回核对。
 
 覆盖：
-- 正常迁移：源读 → 目标写（拒绝覆盖）→ 读回核对 → 换指针（bucket_alias=oss）
+- 正常迁移：源读 → 目标写（拒绝覆盖）→ 读回核对 → 换指针（保留逻辑桶，记录活动位置）
 - 目标已存在同字节 → 复用并换指针（不重复写）
 - 目标已存在不同字节 → 冲突隔离（不覆盖、不换指针）
 - 源内容与清单摘要不符 → 失败（不换指针）
@@ -32,6 +32,7 @@ LIB = "lib_m3"
 TABLES = (
     "asset_library",
     "asset_object_manifest",
+    "asset_object_location",
 )
 
 GOOD = b"hello migration payload"
@@ -96,6 +97,8 @@ class _FakeTarget:
 class _Settings:
     environment = "staging"
     object_driver = "oss"
+    object_region = "test"
+    object_oss_bucket_asset = "test-assets"
 
 
 def _seed(db: SqliteDB, *, object_id: str, key: str, sha: str | None, bucket: str = "asset") -> None:
@@ -113,7 +116,7 @@ def _seed(db: SqliteDB, *, object_id: str, key: str, sha: str | None, bucket: st
         purpose="asset",
         status="active",
         owner_service="asset",
-        sha256=sha,
+        sha256=bytes.fromhex(sha) if sha else None,
         revision=1,
         created_at="2026-12-24 00:00:00.000000",
         updated_at="2026-12-24 00:00:00.000000",
@@ -126,7 +129,7 @@ def _run(db: SqliteDB, *, payload: dict[str, Any] | None = None, data: dict[str,
     tgt = target or _FakeTarget()
 
     async def _read_source(src, *, bucket, object_key):
-        body = src.data.get(object_key)
+        body = tgt.objs.get((bucket, object_key)) if src is tgt else src.data.get(object_key)
         return (body, None) if body is not None else (None, "http_404")
 
     async def _go() -> dict[str, Any]:
@@ -205,7 +208,7 @@ class TestMigrationM3:
         res, source, tgt = _run(db, data={"assets/t/key_a.mp4": GOOD})
         assert res["migrated"] == 1, res
         row = _row(db, "obj_a")
-        assert row["bucket_alias"] == "oss"
+        assert row["bucket_alias"] == "asset"
         assert row["object_etag"].startswith("etag_")
         assert tgt.objs[("asset", "assets/t/key_a.mp4")] == GOOD
         assert tgt.objs[("asset", "assets/t/key_a.mp4")] == GOOD
@@ -218,7 +221,7 @@ class TestMigrationM3:
         res, _, _ = _run(db, data={"assets/t/key_a.mp4": GOOD}, target=tgt)
         assert res["migrated"] == 1
         assert tgt.puts == []  # 已存在同字节: 不重复写
-        assert _row(db, "obj_a")["bucket_alias"] == "oss"
+        assert _row(db, "obj_a")["bucket_alias"] == "asset"
 
     def test_migrate_target_conflict_no_overwrite(self) -> None:
         db = SqliteDB(TABLES)
@@ -281,9 +284,9 @@ class TestMigrationM3:
     def test_migrate_idempotent_second_run(self) -> None:
         db = SqliteDB(TABLES)
         _seed(db, object_id="obj_a", key="assets/t/key_a.mp4", sha=GOOD_SHA)
-        # 模拟已迁移到目标：bucket_alias=oss
+        # 模拟已迁移到目标：保留逻辑桶，记录活动位置
         _run(db, data={"assets/t/key_a.mp4": GOOD})
-        assert _row(db, "obj_a")["bucket_alias"] == "oss"
+        assert _row(db, "obj_a")["bucket_alias"] == "asset"
         # 第二次候选不再包含它
         async def _go() -> list[dict]:
             db.conn.execute("BEGIN")

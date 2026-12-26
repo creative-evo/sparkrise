@@ -76,7 +76,7 @@ export function createApiClient(deps: ApiClientDeps): ApiClient {
 
     if (UNSAFE_METHODS.has(method)) {
       const token = deps.getCsrfToken()
-      if (token) {
+      if (token && path !== '/api/v1/account/sessions') {
         // 后端读 `x-csrf-token`（app/middleware/csrf.py: CSRF_HEADER）
         headers['X-CSRF-Token'] = token
       }

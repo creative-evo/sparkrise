@@ -367,43 +367,45 @@ def _make_asr_source_resolver(settings: Settings) -> Any:
     - 任何失败返回空串 → 适配器会显式抛 ``PortNotConfiguredError``，不假装转写
     """
 
-    async def _resolve(asset_id: str, asset_version_id: str) -> str:
-        try:
-            from sparkrise.common.config.settings import get_settings
-            from sparkrise.common.db import build_engine, session_scope
-            from sparkrise.common.storage import build_object_storage
-            from sparkrise.modules.asset.infrastructure.persistence.repositories import (
-                AssetVersionRepository,
-            )
+    async def _resolve(asset_id: str, asset_version_id: str, *, tenant_id: str | None = None) -> str:
+        from sparkrise.common.db import session_scope
+        from sparkrise.modules.asset.application.tasks import _brandvault_permission_ok
+        from sparkrise.modules.asset.infrastructure.persistence.repositories import (
+            AssetVersionRepository, ObjectManifestRepository,
+        )
+        from sparkrise.runtime.tasks import _engine_or_none
 
-            cfg = get_settings()
-            engine = None
-            try:
-                from sparkrise.runtime.tasks import _engine_or_none
-
-                engine = _engine_or_none()
-            except Exception:  # noqa: BLE001
-                engine = None
-            if engine is None:
-                engine = build_engine(cfg)
-
-            async with session_scope(engine) as db:
-                version = await AssetVersionRepository().get_by_id(
-                    db,
-                    version_id=asset_version_id,
-                    asset_id=asset_id,
-                )
-                if version is None:
-                    return ""
-                file_key = str(version.file_key)
-            storage = build_object_storage(cfg)
-            signed = await storage.presign_get_internal(
-                bucket="asset", object_key=file_key, ttl_seconds=600
-            )
-            return signed.url
-        except Exception:  # noqa: BLE001 - 解析失败返回空串，由适配器显式失败
+        engine = _engine_or_none()
+        if not tenant_id or engine is None:
             return ""
+        async with session_scope(engine) as db:
+            version = await AssetVersionRepository().get_by_id(
+                db, tenant_id=tenant_id, version_id=asset_version_id, asset_id=asset_id,
+            )
+            if not version or not await _brandvault_permission_ok(
+                db, tenant_id=tenant_id, asset_version_id=asset_version_id
+            ):
+                return ""
+            manifest = await ObjectManifestRepository().get(
+                db, tenant_id=tenant_id, object_id=version.object_id,
+            )
+            if (not manifest or manifest["status"] != "active" or manifest["purpose"] != "asset"
+                    or manifest["owner_service"] != "asset" or manifest["bucket_alias"] != "asset"
+                    or manifest["workspace_id"] != version.workspace_id
+                    or manifest["business_node_id"] not in (None, version.business_node_id)
+                    or manifest["library_id"] != version.library_id
+                    or manifest["object_key"] != version.file_key
+                    or manifest["sha256_hex"] != bytes(version.sha256).hex()):
+                return ""
+            location = await ObjectManifestRepository().location(db, manifest=manifest)
+        from sparkrise.modules.asset.application.object_location import select_storage
 
+        signed = await select_storage(settings, manifest["bucket_alias"], location).presign_get_internal(
+            bucket=manifest["bucket_alias"], object_key=version.file_key, ttl_seconds=600,
+        )
+        return signed.url
+
+    _resolve.requires_tenant = True
     return _resolve
 
 

@@ -373,6 +373,11 @@ async def confirm_edit_version(
         row = await _edit_row(db, tenant_id=scope.tenant_id, edit_id=edit_id)
         if row is None:
             raise NotFoundError(message="编辑版本不存在")
+        if row["workspace_id"] != scope.workspace_id or row["library_id"] != scope.library_id:
+            raise NotFoundError(message="编辑版本不存在")
+        timeline_hash = bytes(row["timeline_hash"] or b"").hex()
+        if not timeline_hash or timeline_hash != body.input_hash:
+            raise ConflictError(message="时间轴已变化，请重新确认", reason=ReasonCode.REVISION_CONFLICT)
         if str(row["status"]) not in {"editing", "rendering"}:
             raise ConflictError(
                 message=f"当前状态 {row['status']} 不能确认渲染",
@@ -391,9 +396,10 @@ async def confirm_edit_version(
                 "edit_id": edit_id,
                 "task_id": str(row["task_id"]),
                 "input_hash": body.input_hash,
-                "timeline_hash": row.get("timeline_hash"),
+                "timeline_hash": timeline_hash,
                 "edit_revision": expected,
             },
+            scope_snapshot={"timeline_hash": timeline_hash, "task_id": str(row["task_id"])},
             max_steps=RUN_MAX_STEPS,
             max_tokens=1,
             max_cost=_zero(),
@@ -420,7 +426,7 @@ async def confirm_edit_version(
                 "   SET render_run_id = :rid, status = 'rendering',"
                 "       updated_at = :now, revision = revision + 1"
                 " WHERE tenant_id = :t AND edit_id = :eid AND revision = :rev"
-                "   AND status IN ('editing', 'rendering')"
+                "   AND status = 'editing'"
             ),
             {
                 "rid": str(run["run_id"]),

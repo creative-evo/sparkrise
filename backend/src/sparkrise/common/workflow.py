@@ -560,6 +560,8 @@ class WorkflowRunRepository:
             }
 
         rid = _new_id("run")
+        if aggregate_type == "workflow_run" and not aggregate_id:
+            aggregate_id = rid
         await session.execute(
             text(
                 f"""
@@ -1042,6 +1044,32 @@ class WorkflowRunRepository:
                 message="run 已结束或本次租约已过期",
                 reason=ReasonCode.REVISION_CONFLICT,
             )
+
+    async def defer_external(
+        self, session: AsyncSession, *, tenant_id: str, run_id: str, lease_epoch: int,
+        deadline_at: datetime, delay_seconds: int, reconcile: bool = False,
+    ) -> str:
+        """Release a live lease. Ordinary polls are bounded by the original deadline."""
+        now = datetime.now(UTC)
+        nxt = now + timedelta(seconds=delay_seconds)
+        if delay_seconds <= 0:
+            raise ValueError("poll delay must be positive")
+        stop = reconcile or nxt >= ensure_utc(deadline_at)
+        target = "unknown" if stop else "retrying"
+        assert_run_transition("running", target)
+        updated = await session.execute(text(
+            f"UPDATE {self.table} SET status=:st, next_attempt_at=:nxt, lease_until=NULL, "
+            "lease_token=NULL, updated_at=:now, revision=revision+1, error_code=:err "
+            "WHERE tenant_id=:t AND run_id=:rid AND status='running' AND lease_epoch=:ep "
+            "AND lease_until > :now"
+        ), dict(st=target, nxt=to_db_naive(now if stop else nxt), now=to_db_naive(now),
+                err="EXTERNAL_UNKNOWN" if stop else None, t=tenant_id, rid=run_id, ep=lease_epoch))
+        if updated.rowcount != 1:
+            raise ConflictError(message="等待外部任务时租约已变化", reason=ReasonCode.REVISION_CONFLICT)
+        if not stop:
+            await self.enqueue_dispatch(session, tenant_id=tenant_id, run_id=run_id,
+                                        previous_status="running", delay_seconds=delay_seconds)
+        return target
 
     async def retry_or_dead(
         self,

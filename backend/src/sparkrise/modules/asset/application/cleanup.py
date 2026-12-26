@@ -41,12 +41,16 @@ async def handle_cleanup_media(session: Any, envelope: Any) -> dict[str, Any]:
         return {"tenant_id": tenant_id, "deleted": 0, "objects": 0}
 
     settings = get_settings()
-    storage = build_object_storage(settings)
+    from sparkrise.modules.asset.application.object_location import select_storage
+
+    default = build_object_storage(settings)
     deleted = 0
     failed = 0
     for r in rows:
         object_id = str(r["object_id"])
         try:
+            location = await repo.location(session, manifest=r)
+            storage = select_storage(settings, r["bucket_alias"], location, default=default)
             await storage.delete_object(
                 bucket=str(r.get("bucket_alias") or "asset"),
                 object_key=str(r["object_key"]),

@@ -45,7 +45,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -210,17 +212,43 @@ class BrandvaultRenderAdapter:
             body["channel"] = channel.strip()
 
         accepted = await self._client.submit_edit(body)
+        if not isinstance(accepted.get("edit_id"), str) or not accepted["edit_id"].strip():
+            raise ValidationError(message="渲染受理缺少编辑 ID", reason=ReasonCode.VALIDATION_FAILED)
         edit = await self._wait(accepted["edit_id"], task_id)
 
+        if not accepted.get("edit_id") or edit.get("edit_id") != accepted["edit_id"]:
+            raise ValidationError(message="渲染回执 ID 不一致", reason=ReasonCode.VALIDATION_FAILED)
+        timeline = edit.get("timeline")
+        sources = (edit.get("manifest") or {}).get("sources") or []
+        verified = {s["asset_uid"] for s in sources if isinstance(s, dict) and s.get("asset_uid")
+                    and len(str(s.get("sha256", ""))) == 64
+                    and asset_uid_from_sha256(str(s["sha256"])) == s["asset_uid"]}
+        if not isinstance(timeline, list) or len(timeline) != len(clips) or any(
+            not isinstance(shot, dict) or shot.get("asset_uid") not in verified
+            or not shot.get("license_id") or not shot.get("chunk_id")
+            or (uids and shot["asset_uid"] not in uids) for shot in timeline
+        ):
+            raise ValidationError(message="成片来源、许可或时间线证据不足", reason=ReasonCode.VALIDATION_FAILED)
+        end = 0.0
+        for index, (shot, clip) in enumerate(zip(timeline, clips, strict=True)):
+            bounds = [shot.get(k) for k in ("source_start", "source_end", "out_start", "out_end")]
+            if (shot.get("index") != index or any(
+                type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in bounds
+            ) or bounds[0] >= bounds[1] or bounds[2] >= bounds[3] or bounds[2] < end
+                    or bounds[3] > MAX_TOTAL_SEC or shot.get("caption", "") != clip.get("caption", "")
+                    or (clip.get("asset_uid") and clip["asset_uid"] != shot["asset_uid"])):
+                raise ValidationError(message="渲染时间轴与确认输入不符", reason=ReasonCode.VALIDATION_FAILED)
+            end = bounds[3]
         local = await self._client.download_edit_video(edit["edit_id"])
         try:
             with open(local, "rb") as fh:
                 data = fh.read()
         finally:
             os.unlink(local)
+        if len(data) < 12 or data[4:8] != b"ftyp":
+            raise ValidationError(message="产物不是 MP4 容器", reason=ReasonCode.VALIDATION_FAILED)
         output_key = build_render_key(tenant_id=tenant_id, task_id=task_id, name="video.mp4")
-        await self._storage.put_object(bucket="artifact", object_key=output_key, body=data,
-                                       content_type="video/mp4")
+        # Check every required download before writing any artifact.
         # B10（66 §9.3/§23.2）：字幕文件单独下载并存 artifact；无字幕 404 = None。
         # 要求字幕（burn_captions/时间轴有字幕）却缺 → 视为不完整，阻断采纳。
         subtitles_key: str | None = None
@@ -234,18 +262,27 @@ class BrandvaultRenderAdapter:
             subtitles_key = build_render_key(
                 tenant_id=tenant_id, task_id=task_id, name="subtitles.srt"
             )
-            await self._storage.put_object(
-                bucket="artifact",
-                object_key=subtitles_key,
-                body=srt_bytes,
-                content_type="application/x-subrip",
-            )
+            try:
+                subtitles = srt_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise ValidationError(message="字幕编码无效", reason=ReasonCode.VALIDATION_FAILED) from exc
+            if not re.search(r"(?m)^\d{2}:[0-5]\d:[0-5]\d,\d{3} --> \d{2}:[0-5]\d:[0-5]\d,\d{3}\r?$", subtitles):
+                raise ValidationError(message="字幕时间码无效", reason=ReasonCode.VALIDATION_FAILED)
         elif any(c.get("caption") for c in clips):
             # 有时间轴字幕却取不到字幕文件：阻断采纳（不把不完整产物当成功）
             raise ValidationError(
                 message="渲染产物缺少字幕文件（要求字幕却缺失）",
                 reason=ReasonCode.VALIDATION_FAILED,
                 http_status=422,
+            )
+        await self._storage.put_object(bucket="artifact", object_key=output_key, body=data,
+                                       content_type="video/mp4")
+        if subtitles_key:
+            await self._storage.put_object(
+                bucket="artifact",
+                object_key=subtitles_key,
+                body=srt_bytes,
+                content_type="application/x-subrip",
             )
         manifest_key = build_render_key(tenant_id=tenant_id, task_id=task_id, name="manifest.json")
         await self._storage.put_object(

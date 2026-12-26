@@ -161,7 +161,7 @@ export const putObjectViaXhr: PutObjectFn = (request) =>
       if (xhr.status >= 200 && xhr.status < 300) {
         const etag = stripQuotes(xhr.getResponseHeader('ETag'))
         // 版本标识优先 x-amz-version-id；没有就退 ETag（未开版本控制的桶）
-        const versionId = xhr.getResponseHeader('x-amz-version-id') ?? etag
+        const versionId = xhr.getResponseHeader('x-oss-version-id') ?? xhr.getResponseHeader('x-amz-version-id')
         resolve({ etag, objectVersion: versionId })
         return
       }
@@ -234,7 +234,7 @@ export type CreateAssetFn = (
 
 export interface UploaderDeps {
   /** 后端请求一律走 client.ts（CSRF / epoch 守卫都在里面）。 */
-  api: Pick<ApiClient, 'post'>
+  api: Pick<ApiClient, 'post'> & Partial<Pick<ApiClient, 'get'>>
   /** 直传实现，默认 XHR。 */
   putObject?: PutObjectFn
   /** 内容指纹，默认 WebCrypto。测试可替换以避免依赖真实 crypto。 */
@@ -396,27 +396,45 @@ export function createAssetUploader(deps: UploaderDeps): AssetUploader {
 
     // ---- 3. completion：服务端比对声明值 + 对象元数据，202 受理 ----
     report(options, { phase: 'completing', loadedBytes: file.size })
-    const completion = await deps.api.post<UploadCompletionView>(
-      UPLOAD_ENDPOINTS.completion(intent.upload_intent_id),
+    let completion = await deps.api.post<UploadCompletionView>(
+      UPLOAD_ENDPOINTS.completion(intent.intent_id ?? intent.upload_intent_id),
       {
-        // object_version 必填；存储没开版本控制时退到 ETag，再退到内容 hash。
-        // 三者都指向「这一份字节」，不是伪造「已服务端校验」——那由
-        // verified_source 如实说明。
-        object_version: put?.objectVersion ?? put?.etag ?? sha256,
-        etag: put?.etag ?? null,
-        size_bytes: file.size,
-        sha256,
+        object_version: put?.objectVersion ?? null,
+        object_etag: put?.etag ?? null,
       },
       { signal: options.signal, idempotencyKey: true },
     )
 
+    if (completion.run_id) {
+      const { status_url: url, run_id: runId } = completion
+      if (!deps.api.get || !url || !/^\/api\/v1\/asset\/runs\/[a-zA-Z0-9_-]+$/.test(url)
+        || !url.endsWith('/' + runId) || completion.owner_service !== 'asset') {
+        throw new UploadRejectedError('验证任务地址无效')
+      }
+      for (let attempt = 0; attempt < 60; attempt++) {
+        options.signal?.throwIfAborted()
+        const state = await deps.api.get<{ run_id: string; terminal: boolean; status: string }>(
+          url, { signal: options.signal },
+        )
+        if (state.run_id !== runId) throw new UploadRejectedError('验证任务不匹配')
+        if (state.status === 'succeeded') {
+          completion = { ...completion, status: 'ready', verified_source: 'content' }
+          break
+        }
+        if (state.terminal) throw new UploadRejectedError('对象验证未通过')
+        await new Promise(resolve => setTimeout(resolve, 1500))
+      }
+    }
+    if (completion.status !== 'ready' || completion.upload_intent_id !== (intent.intent_id ?? intent.upload_intent_id)) {
+      throw new UploadRejectedError('文件尚未通过服务端校验，暂不能登记素材')
+    }
     // 到这里只能说「字节已确认到达、清单已 active」，解析要另查后端
     report(options, { phase: 'awaiting-parse', loadedBytes: file.size })
 
     // ---- 4. AS-40：登记素材主档（没有这一步，素材库列表永远是空的）----
     if (!options.businessNodeId) {
       // 未给挂载点 = 该用途不建素材主档（如指标导入有自己的业务表）
-      return { intent, completion, verifiedSource: completion.verified_source, asset: null }
+      return { intent, completion, verifiedSource: completion.verified_source ?? "unknown", asset: null }
     }
 
     report(options, { phase: 'registering', loadedBytes: file.size })
@@ -428,7 +446,7 @@ export function createAssetUploader(deps: UploaderDeps): AssetUploader {
     })
 
     report(options, { phase: 'awaiting-parse', loadedBytes: file.size })
-    return { intent, completion, verifiedSource: completion.verified_source, asset }
+    return { intent, completion, verifiedSource: completion.verified_source ?? "unknown", asset }
   }
 
   return { upload, registerAsset }

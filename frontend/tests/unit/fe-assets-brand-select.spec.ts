@@ -250,6 +250,13 @@ describe('品牌下拉：只有具体品牌，且默认选中第一个', () => {
 
     expect(brandOptions(wrapper)).toEqual(['ceshi', 'verify2临时品牌'])
     expect(brandOptions(wrapper)).toHaveLength(2)
+    // 品牌分页首屏按契约上限 200 取（不再只读 50 条）
+    expect(getMock).toHaveBeenCalledWith(
+      '/api/v1/asset/brands',
+      expect.objectContaining({
+        query: expect.objectContaining({ limit: 200, library_id: 'lib-1' }),
+      }),
+    )
     expect(wrapper.text()).not.toContain('全部品牌')
     // 反例守卫：`logo_rules` 是空对象时不能渲染成「品牌 1 / 品牌 2」
     expect(wrapper.text()).not.toContain('品牌 1')
