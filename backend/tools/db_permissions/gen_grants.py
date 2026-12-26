@@ -93,12 +93,21 @@ SENSITIVE_COLUMNS: dict[str, tuple[str, ...]] = {
 
 
 def load_tables() -> list[str]:
-    """从已生成的 DDL 里提取表名（单一来源，不手写）。"""
+    """从已生成的 DDL 里提取表名（单一来源，不手写）。
+
+    包含 66 专项扩展（`db/migrations/66-expand.sql`）新增的 6 张表：
+    `asset_object_location` / `asset_object_transfer` / `asset_bv_*` / `ai_bv_*`，
+    否则这些表不会出现在任何 workload 的授权清单里，运行时直接 `1142`。
+    """
     import re
 
     tables: list[str] = []
     for f in sorted((ROOT / "db").glob("ddl-DB-0*.sql")):
         text = f.read_text(encoding="utf-8")
+        tables.extend(re.findall(r"^CREATE TABLE IF NOT EXISTS `([a-z0-9_]+)`", text, re.M))
+    extension = ROOT / "db" / "migrations" / "66-expand.sql"
+    if extension.is_file():
+        text = extension.read_text(encoding="utf-8")
         tables.extend(re.findall(r"^CREATE TABLE IF NOT EXISTS `([a-z0-9_]+)`", text, re.M))
     return sorted(set(tables))
 

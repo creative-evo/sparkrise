@@ -299,6 +299,9 @@ async def complete_upload(
             command_id="verify:" + sha256(intent_id.encode()).hexdigest(), input_ref=intent_id,
             input_payload={"intent_id": intent_id, **evidence}, scope_snapshot=evidence,
             max_steps=1, max_tokens=1, max_cost=Decimal(0),
+            # 前端按 status_url 轮询本 run；观测读者对非 workspace 作用域的 run 返回 404
+            # （`run不存在`），所以这里必须显式声明 workspace。
+            access_scope="workspace",
         )
         if not run["created"]:
             existing = await runs.get(db, tenant_id=scope.tenant_id, run_id=run["run_id"])

@@ -4,12 +4,12 @@
 --   for f in db/grants/grants-sr_*.sql; do mysql -uroot -p < $f; done
 
 -- 各账号 GRANT 条数：
---   sr_web              190
+--   sr_web              196
 --   sr_control           86
 --   sr_w_ic              17
---   sr_w_ip              17
---   sr_w_bc             116
---   sr_w_bp              17
---   sr_w_media           84
+--   sr_w_ip              19
+--   sr_w_bc             120
+--   sr_w_bp              19
+--   sr_w_media           88
 --   sr_w_integration     42
---   合计                  569
+--   合计                  587

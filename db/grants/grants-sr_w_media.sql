@@ -8,7 +8,7 @@
 --   - 43 §4.2：按实际 inventory 下发
 --
 -- **不授**：CREATE/ALTER/DROP（属 sr_migrate）、GRANT OPTION、FILE、SUPER
--- 表数：83 / 189
+-- 表数：87 / 195
 
 SET NAMES utf8mb4;
 USE `sparkrise`;
@@ -40,6 +40,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_brand_profile` TO 'sr
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_business_hierarchy` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_business_node` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_business_node_closure` TO 'sr_w_media'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_bv_brand_binding` TO 'sr_w_media'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_bv_source` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_category` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_chunk` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_company_profile` TO 'sr_w_media'@'%';
@@ -60,7 +62,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_knowledge` TO 'sr_w_m
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_library` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_migration_record` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_model_access_policy` TO 'sr_w_media'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_object_location` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_object_manifest` TO 'sr_w_media'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_object_transfer` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_outbox_event` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_parse_task` TO 'sr_w_media'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_product_profile` TO 'sr_w_media'@'%';

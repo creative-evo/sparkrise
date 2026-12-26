@@ -8,7 +8,7 @@
 --   - 43 §4.2：按实际 inventory 下发
 --
 -- **不授**：CREATE/ALTER/DROP（属 sr_migrate）、GRANT OPTION、FILE、SUPER
--- 表数：189 / 189
+-- 表数：195 / 195
 
 SET NAMES utf8mb4;
 USE `sparkrise`;
@@ -57,6 +57,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_workspace` TO 'sr_w
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_alert_record` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_budget_account` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_budget_reservation` TO 'sr_web'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_bv_operation` TO 'sr_web'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_bv_subscription` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_configuration_binding` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_configuration_version` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_dead_letter` TO 'sr_web'@'%';
@@ -85,6 +87,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_brand_profile` TO 'sr
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_business_hierarchy` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_business_node` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_business_node_closure` TO 'sr_web'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_bv_brand_binding` TO 'sr_web'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_bv_source` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_category` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_chunk` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_company_profile` TO 'sr_web'@'%';
@@ -105,7 +109,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_knowledge` TO 'sr_web
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_library` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_migration_record` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_model_access_policy` TO 'sr_web'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_object_location` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_object_manifest` TO 'sr_web'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_object_transfer` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_outbox_event` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_parse_task` TO 'sr_web'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_product_profile` TO 'sr_web'@'%';

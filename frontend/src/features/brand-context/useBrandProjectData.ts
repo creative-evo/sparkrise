@@ -23,12 +23,13 @@ import { computed, watch } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 
 import { useContextStore } from '@/app/providers/context'
-import { api } from '@/app/providers/http'
 import { scopedQueryKey } from '@/app/providers/query'
 import { useSessionStore } from '@/app/providers/session'
 import { listAllBusinessNodes } from '@/features/manage-business-tree/api'
 import { CAPABILITY } from '@/shared/api/types'
-import type { BrandView, BusinessNodeView, Page } from '@/shared/api/types'
+import type { BrandView, BusinessNodeView } from '@/shared/api/types'
+
+import { listAllBrands } from './listBrands'
 
 import { brandLabel, projectLabel } from './labels'
 import { useBrandProjectStore } from './store'
@@ -65,13 +66,11 @@ export function useBrandProjectData() {
    * queryKey 与 queryFn **必须与 `AssetsPage.vue:398` 那一条逐字一致**：
    * key 少一段/多一段就是另一个缓存槽（顶栏与页面各发一次请求，还会各说各话）。
    */
-  const brandsQuery = useQuery<Page<BrandView>>({
+  const brandsQuery = useQuery<BrandView[]>({
     queryKey: computed(() => scopedQueryKey(context.scopeKey, 'asset', 'brands', session.libraryId)),
-    queryFn: ({ signal }) =>
-      api.get<Page<BrandView>>('/api/v1/asset/brands', {
-        query: { library_id: session.libraryId, limit: 50 },
-        signal,
-      }),
+    // 与 `/assets` 共用 listAllBrands：同一 queryKey 必须返回同一形状（数组），
+    // 否则共享缓存会让另一处拿到 Page 对象而崩（见 listBrands.ts 说明）。
+    queryFn: ({ signal }) => listAllBrands(session.libraryId, signal),
     enabled: computed(() => scopeReady.value && canBrand.value),
   })
 
@@ -83,7 +82,7 @@ export function useBrandProjectData() {
     enabled: computed(() => scopeReady.value && canManage.value),
   })
 
-  const brands = computed<BrandView[]>(() => brandsQuery.data.value?.items ?? [])
+  const brands = computed<BrandView[]>(() => brandsQuery.data.value ?? [])
   const nodes = computed<BusinessNodeView[]>(() => nodesQuery.data.value ?? [])
 
   /** 当前品牌：store 里选中的那个；它不在当前库里时回落到第一个（与 `/assets` 一致）。 */

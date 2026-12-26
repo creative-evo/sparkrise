@@ -99,7 +99,17 @@ class WorkflowObservationReader:
                     and resource.tenant_id == scope.tenant_id
                     and scope.is_current()
                 )
-                if not legacy_library_node:
+                # 库级运行：业务节点为空的 run（如 `asset.upload_verify` 上传验证）
+                # 本就挂在库/工作区层，`allows()` 里 `business_node_id in node_ids`
+                # 对 None 恒为 False。只要租户/工作区/库一致，就视为库级运行放行。
+                library_level_run = (
+                    resource.business_node_id is None
+                    and resource.library_id == scope.library_id
+                    and resource.workspace_id == scope.workspace_id
+                    and resource.tenant_id == scope.tenant_id
+                    and scope.is_current()
+                )
+                if not (legacy_library_node or library_level_run):
                     return None
             stage = None
             events = ()

@@ -74,6 +74,7 @@ import type {
 import { UploadPanel, formatBytes, useUploadQueue } from '@/features/upload-asset'
 import { listAllBusinessNodes } from '@/features/manage-business-tree/api'
 import { brandLabel as brandLabelOf, projectLabel } from '@/features/brand-context/labels'
+import { BrandPageLimitError, listAllBrands } from '@/features/brand-context/listBrands'
 import { useBrandProjectStore } from '@/features/brand-context/store'
 import { toIsoWithTimezone, toLocalDateTimeValue } from '@/pages/avatars/avatarRules'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
@@ -419,31 +420,11 @@ const categories = computed<CategoryView[]>(() => categoriesQuery.data.value ?? 
 // 品牌 / 项目
 // ---------------------------------------------------------------------------
 
-const BRAND_PAGE_LIMIT = 200
-const BRAND_MAX_PAGES = 25
-const brandPageError = `品牌超过 ${BRAND_MAX_PAGES} 页仍未取完，请缩小范围后重试`
-
-async function fetchLibraryBrands(signal: AbortSignal): Promise<BrandView[]> {
-  const items: BrandView[] = []
-  const libraryId = session.libraryId
-  let cursor: string | null = null
-  for (let i = 0; i < BRAND_MAX_PAGES; i++) {
-    signal.throwIfAborted()
-    const page: Page<BrandView> = await api.get<Page<BrandView>>('/api/v1/asset/brands', {
-      query: { library_id: libraryId, cursor, limit: BRAND_PAGE_LIMIT },
-      signal,
-    })
-    signal.throwIfAborted()
-    items.push(...page.items)
-    cursor = page.next_cursor
-    if (!cursor) return items
-  }
-  throw new Error(brandPageError)
-}
-
 const brandsQuery = useQuery({
   queryKey: computed(() => scopedQueryKey(context.scopeKey, 'asset', 'brands', session.libraryId)),
-  queryFn: ({ signal }) => fetchLibraryBrands(signal),
+  // 与 useBrandProjectData 共用 listAllBrands：同一 queryKey 必须返回同一形状（数组），
+  // 否则共享缓存里谁先挂载谁赢，另一处拿到 Page 对象会崩（见 listBrands.ts）。
+  queryFn: ({ signal }) => listAllBrands(session.libraryId, signal),
   // 品牌档案是独立能力：没 brand_profile 就不发请求（否则 403 被误读成「没有品牌」）
   enabled: computed(() => scopeReady.value && canBrand.value),
 })
@@ -546,8 +527,8 @@ const brandUnavailableReason = computed(() => {
     return '当前角色没有品牌档案能力，无法读取 / 保存品牌档案。'
   }
   if (brandsQuery.error.value) {
-    return brandsQuery.error.value.message === brandPageError
-      ? `读取品牌档案失败：${brandPageError}`
+    return brandsQuery.error.value instanceof BrandPageLimitError
+      ? `读取品牌档案失败：${brandsQuery.error.value.message}`
       : '读取品牌档案失败，请稍后重试。'
   }
   if (brands.value.length === 0) {

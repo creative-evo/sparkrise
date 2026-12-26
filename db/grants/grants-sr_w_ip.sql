@@ -8,7 +8,7 @@
 --   - 43 §4.2：按实际 inventory 下发
 --
 -- **不授**：CREATE/ALTER/DROP（属 sr_migrate）、GRANT OPTION、FILE、SUPER
--- 表数：16 / 189
+-- 表数：18 / 195
 
 SET NAMES utf8mb4;
 USE `sparkrise`;
@@ -30,6 +30,8 @@ DEALLOCATE PREPARE stmt;
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_alert_record` TO 'sr_w_ip'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_budget_account` TO 'sr_w_ip'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_budget_reservation` TO 'sr_w_ip'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_bv_operation` TO 'sr_w_ip'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_bv_subscription` TO 'sr_w_ip'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_configuration_binding` TO 'sr_w_ip'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_configuration_version` TO 'sr_w_ip'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`ai_dead_letter` TO 'sr_w_ip'@'%';
