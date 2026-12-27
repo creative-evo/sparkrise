@@ -46,6 +46,18 @@ from sparkrise.modules.account.infrastructure.adapters.pricing_port import (
 from sparkrise.modules.asset.infrastructure.adapters.brand_rule_port import (
     AssetBrandRulePort,
 )
+from sparkrise.modules.plan.infrastructure.adapters.workbench_counter import (
+    PlanPendingConfirmationCounter,
+)
+from sparkrise.modules.production.infrastructure.adapters.workbench_counter import (
+    ProductionGeneratingTaskCounter,
+)
+from sparkrise.modules.distribution.infrastructure.adapters.workbench_counter import (
+    DistributionPendingPublishCounter,
+)
+from sparkrise.modules.insight.infrastructure.adapters.workbench_counter import (
+    InsightReportCounter,
+)
 from sparkrise.modules.plan.infrastructure.adapters.suggestion_apply import (
     PlanSuggestionApplyAdapter,
 )
@@ -85,6 +97,7 @@ if TYPE_CHECKING:
     from sparkrise.modules.account.application.ports.points import PointsPort
     from sparkrise.modules.account.application.ports.pricing import PricingPort
     from sparkrise.modules.asset.application.ports.brand_rule import BrandRulePort
+    from sparkrise.modules.account.application.ports.workbench import Counter
     from sparkrise.modules.ai.application.ports.model_catalog import AiModelCatalogPort
     from sparkrise.modules.asset.application.ports.business_node_lookup import (
         BusinessNodeLookupPort,
@@ -111,6 +124,11 @@ class Ports:
     pricing: PricingPort
     #: asset：品牌禁用词/规则检查（命中抛 E2002）
     brand_rule: BrandRulePort
+    #: 工作台四卡计数（plan/production/distribution/insight 各一个）
+    pending_confirmation_counter: Counter
+    generating_task_counter: Counter
+    pending_publish_counter: Counter
+    report_counter: Counter
     #: production：把 viral 版本接成生成任务
     viral_handoff: ViralHandoffPort
     #: ai：模型目录只读视图（`AS-21` 交集的一半）
@@ -135,12 +153,20 @@ def build_ports(engine: AsyncEngine) -> Ports:
     points = AccountPointsPort(engine)
     pricing = AccountPricingPort(engine)
     brand_rule = AssetBrandRulePort(engine)
+    pending_confirmation_counter = PlanPendingConfirmationCounter(engine)
+    generating_task_counter = ProductionGeneratingTaskCounter(engine)
+    pending_publish_counter = DistributionPendingPublishCounter(engine)
+    report_counter = InsightReportCounter(engine)
     private = PrivateRunObservation(engine)
     authorization = AccountAuthorizationAdapter(engine)
     return Ports(
         points=points,
         pricing=pricing,
         brand_rule=brand_rule,
+        pending_confirmation_counter=pending_confirmation_counter,
+        generating_task_counter=generating_task_counter,
+        pending_publish_counter=pending_publish_counter,
+        report_counter=report_counter,
         # 交接必须能冻结点数，所以把 points 注入进去——
         # 而不是让 production 自己去找 account 的实现。
         viral_handoff=ProductionViralHandoffAdapter(engine, points=points),

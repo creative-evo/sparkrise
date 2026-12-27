@@ -140,9 +140,13 @@ def build_router() -> APIRouter:
     from sparkrise.modules.account.api.routes.workspaces import (
         router as account_workspaces,
     )
+    from sparkrise.modules.account.api.routes.workbench import (
+        router as account_workbench,
+    )
 
     router.include_router(account_session_context)
     router.include_router(account_workspaces)
+    router.include_router(account_workbench)
     router.include_router(account_memberships)
     router.include_router(account_role_capabilities)
     router.include_router(account_quotes)
