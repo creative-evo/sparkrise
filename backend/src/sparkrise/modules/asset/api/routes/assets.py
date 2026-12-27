@@ -841,6 +841,22 @@ async def create_asset_version(
         if asset is None or asset.deleted_at is not None:
             raise NotFoundError(message="素材不存在")
 
+        # 逐节点授权校验（BUG-06 完整落地）：成员必须被授权到素材所属节点
+        authorization = _authorization_of(request)
+        decision = await authorization.assert_capability(
+            tenant_id=scope.tenant_id,
+            account_id=scope.account_id,
+            workspace_id=scope.workspace_id,
+            library_id=str(asset.library_id),
+            capability="asset_manage",
+            business_node_id=str(asset.business_node_id),
+        )
+        if not decision.allowed:
+            raise ForbiddenError(
+                message="未授权操作该业务节点",
+                reason=ReasonCode.AUTH_SCOPE_MISSING,
+            )
+
         await lock_row(db, table="asset_object_manifest",
                        scope={"tenant_id": scope.tenant_id, "object_id": body.upload_intent_id})
         manifest = await manifests.get(
