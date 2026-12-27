@@ -109,6 +109,10 @@ def _strip_column(line: str) -> str | None:
     s = re.sub(r"\s+COMMENT\s+'.*$", "", s)
     s = re.sub(r"\s+CHARACTER\s+SET\s+\w+", "", s)
     s = re.sub(r"\s+COLLATE\s+\w+", "", s)
+    # MySQL 生成列（``GENERATED ALWAYS AS (expr) STORED/VIRTUAL``）是 MySQL 特性，
+    # sqlite 测试库不需要——剥掉，避免把 ``IF()`` 等 MySQL 函数带进 sqlite 建表
+    # （否则 Linux sqlite 3.40 报 ``no such function: IF``，本地 3.37 静默忽略）。
+    s = re.sub(r"\s+GENERATED\s+ALWAYS\s+AS\s+\(.*?\)\s+(STORED|VIRTUAL)", "", s)
     m = re.match(r"`(\w+)`\s+(\w+)(\([^)]*\))?(.*)$", s, re.S)
     if not m:
         return None

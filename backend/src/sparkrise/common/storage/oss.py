@@ -82,6 +82,20 @@ def _split_endpoint(endpoint: str) -> tuple[str, str]:
     return scheme, host
 
 
+def _oss_status(exc: Exception) -> int | None:
+    """从 alibabacloud_oss_v2 的 OperationError 取 HTTP status。
+
+    ``OperationError.status_code`` 是 ``None``（真实 status 在 ``exc._error.status_code``，
+    ``_error`` 是 ServiceError，含 status_code/code/message/request_id 等）。
+    取不到时兜底用 ``getattr(exc, "status_code", None)``（兼容其它 SDK 版本）。
+    """
+    err = getattr(exc, "_error", None)
+    status = getattr(err, "status_code", None)
+    if status is not None:
+        return status
+    return getattr(exc, "status_code", None)
+
+
 class OSSObjectStorage:
     """``ObjectStoragePort`` 的阿里云 OSS 原生实现（虚拟托管寻址 + SDK 签名）。
 
@@ -264,7 +278,7 @@ class OSSObjectStorage:
         try:
             result = client.head_object(req)
         except Exception as exc:  # noqa: BLE001
-            status = getattr(exc, "status_code", None)
+            status = _oss_status(exc)
             if status == 404:
                 raise ObjectNotFound(
                     message="对象不存在", reason=ReasonCode.VALIDATION_FAILED
@@ -330,7 +344,7 @@ class OSSObjectStorage:
         try:
             client.put_object(req)
         except Exception as exc:  # noqa: BLE001
-            status = getattr(exc, "status_code", None)
+            status = _oss_status(exc)
             log.warning(
                 "OSS 服务端写对象失败",
                 extra=log_extra(
@@ -395,7 +409,7 @@ class OSSObjectStorage:
             res = self._client().copy_object(req)
         except Exception as exc:  # noqa: BLE001
             raise ObjectWriteFailed(
-                message=f"对象复制失败（HTTP {getattr(exc, 'status_code', None)}）"
+                message=f"对象复制失败（HTTP {_oss_status(exc)}）"
             ) from exc
         return {
             "etag": (getattr(res, "etag", "") or "").strip('"') or None,
