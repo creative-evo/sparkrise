@@ -40,6 +40,9 @@ from sparkrise.modules.account.infrastructure.adapters.authorization_port import
 from sparkrise.modules.account.infrastructure.adapters.points_port import (
     AccountPointsPort,
 )
+from sparkrise.modules.account.infrastructure.adapters.pricing_port import (
+    AccountPricingPort,
+)
 from sparkrise.modules.plan.infrastructure.adapters.suggestion_apply import (
     PlanSuggestionApplyAdapter,
 )
@@ -77,6 +80,7 @@ if TYPE_CHECKING:
         AuthorizationPort,
     )
     from sparkrise.modules.account.application.ports.points import PointsPort
+    from sparkrise.modules.account.application.ports.pricing import PricingPort
     from sparkrise.modules.ai.application.ports.model_catalog import AiModelCatalogPort
     from sparkrise.modules.asset.application.ports.business_node_lookup import (
         BusinessNodeLookupPort,
@@ -99,6 +103,8 @@ class Ports:
 
     #: account：点数冻结/结算/释放
     points: PointsPort
+    #: account：按 action_key 读服务端定价（只读，不冻结不结算）
+    pricing: PricingPort
     #: production：把 viral 版本接成生成任务
     viral_handoff: ViralHandoffPort
     #: ai：模型目录只读视图（`AS-21` 交集的一半）
@@ -121,10 +127,12 @@ class Ports:
 def build_ports(engine: AsyncEngine) -> Ports:
     """按 engine 构造全部跨模块端口。**engine 未就绪时不要调用**。"""
     points = AccountPointsPort(engine)
+    pricing = AccountPricingPort(engine)
     private = PrivateRunObservation(engine)
     authorization = AccountAuthorizationAdapter(engine)
     return Ports(
         points=points,
+        pricing=pricing,
         # 交接必须能冻结点数，所以把 points 注入进去——
         # 而不是让 production 自己去找 account 的实现。
         viral_handoff=ProductionViralHandoffAdapter(engine, points=points),

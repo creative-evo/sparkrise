@@ -49,7 +49,7 @@ import math
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sparkrise.common.config.settings import Settings
@@ -185,6 +185,8 @@ class BrandvaultRenderAdapter:
         stage: str,
         source_snapshot: dict[str, Any] | None,
         payload: dict[str, Any] | None = None,
+        resume_edit_id: str | None = None,
+        persist_edit_id: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         snapshot = dict(source_snapshot or {})
         trusted = snapshot.get("_trusted")
@@ -211,12 +213,20 @@ class BrandvaultRenderAdapter:
         if isinstance(channel, str) and channel.strip():
             body["channel"] = channel.strip()
 
-        accepted = await self._client.submit_edit(body)
-        if not isinstance(accepted.get("edit_id"), str) or not accepted["edit_id"].strip():
-            raise ValidationError(message="渲染受理缺少编辑 ID", reason=ReasonCode.VALIDATION_FAILED)
-        edit = await self._wait(accepted["edit_id"], task_id)
+        if resume_edit_id:
+            # 重投恢复：已持久化 BV 编辑 ID，只查单、不重复提交（66 §28 / GAP-05）
+            bv_edit_id = resume_edit_id
+        else:
+            accepted = await self._client.submit_edit(body)
+            if not isinstance(accepted.get("edit_id"), str) or not accepted["edit_id"].strip():
+                raise ValidationError(message="渲染受理缺少编辑 ID", reason=ReasonCode.VALIDATION_FAILED)
+            bv_edit_id = str(accepted["edit_id"])
+            if persist_edit_id is not None:
+                # submit 成功后立即持久化：即使后续轮询/下载崩溃，重投也能只查单
+                await persist_edit_id(bv_edit_id)
+        edit = await self._wait(bv_edit_id, task_id)
 
-        if not accepted.get("edit_id") or edit.get("edit_id") != accepted["edit_id"]:
+        if edit.get("edit_id") != bv_edit_id:
             raise ValidationError(message="渲染回执 ID 不一致", reason=ReasonCode.VALIDATION_FAILED)
         timeline = edit.get("timeline")
         sources = (edit.get("manifest") or {}).get("sources") or []

@@ -1267,20 +1267,49 @@ class WorkflowRunRepository:
         **只回收租约过期的**，不动仍活跃的。转回 queued 后
         ``lease_epoch`` 保持不变，等下一个 worker 领取时再 +1。
 
+        **回收后同事务补写 ``RunStateChanged`` 派发事件**：否则被回收的 run
+        停在 ``queued``，没有任何投递信号触发 ``handle_run_dispatch`` →
+        ``acquire_lease``，会永久卡住。``enqueue_dispatch`` 内部会重新读
+        ``revision``/``status``，故能正确取到 +1 后的 revision 与 ``queued``。
+
         返回受影响行数。
         """
         now = datetime.now(UTC)
-        result = await session.execute(
-            text(
-                f"UPDATE {self.table} SET status = 'queued', lease_token = NULL,"
-                f" leased_by = NULL, lease_until = NULL,"
-                f" updated_at = :now, revision = revision + 1"
-                f" WHERE status = 'running' AND lease_until < :now"
-                f" LIMIT {int(limit)}"
-            ),
-            {"now": to_db_naive(now)},
-        )
-        n = result.rowcount or 0
+        rows = (
+            await session.execute(
+                text(
+                    f"SELECT tenant_id, run_id FROM {self.table}"
+                    f" WHERE status = 'running' AND lease_until < :now"
+                    f" LIMIT {int(limit)}"
+                ),
+                {"now": to_db_naive(now)},
+            )
+        ).mappings().all()
+        n = 0
+        for r in rows:
+            result = await session.execute(
+                text(
+                    f"UPDATE {self.table} SET status = 'queued', lease_token = NULL,"
+                    f" leased_by = NULL, lease_until = NULL,"
+                    f" updated_at = :now, revision = revision + 1"
+                    f" WHERE tenant_id = :t AND run_id = :rid AND status = 'running'"
+                ),
+                {
+                    "t": r["tenant_id"],
+                    "rid": r["run_id"],
+                    "now": to_db_naive(now),
+                },
+            )
+            if (result.rowcount or 0) != 1:
+                # 并发下已被别的 scanner/worker 处理，跳过
+                continue
+            await self.enqueue_dispatch(
+                session,
+                tenant_id=str(r["tenant_id"]),
+                run_id=str(r["run_id"]),
+                previous_status="running",
+            )
+            n += 1
         if n:
             log.warning(
                 "回收过期租约",

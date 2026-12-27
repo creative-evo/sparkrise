@@ -65,6 +65,7 @@ from sparkrise.common.storage import (
     build_object_storage,
 )
 from sparkrise.modules.production.infrastructure.persistence.repositories import (
+    EditVersionRepository,
     GenerateTaskRepository,
     WorkflowStepRepository,
 )
@@ -332,6 +333,7 @@ class ProductionPayload(BaseModel):
 async def call_production_port(
     port: Any,
     *,
+    session: Any,
     task: dict[str, Any],
     ctx: HandlerContext | None,
     task_id: str,
@@ -347,6 +349,28 @@ async def call_production_port(
         if trusted
         else task.get("source_snapshot")
     )
+    kwargs: dict[str, Any] = {}
+    if trusted:
+        # brandvault 渲染：重投恢复（已持久化 BV 编辑 ID 只查单，submit 后立即持久化）。
+        # 66 §28 / GAP-05：worker 崩溃后不重复 submit_edit。
+        render_run_id = task.get("workflow_run_id")
+        if render_run_id:
+            repo = EditVersionRepository()
+            resume = await repo.get_brandvault_edit_id(
+                session, tenant_id=tenant_id, render_run_id=str(render_run_id)
+            )
+            if resume:
+                kwargs["resume_edit_id"] = resume
+
+            async def _persist(bv_edit_id: str) -> None:
+                await repo.set_brandvault_edit_id(
+                    session,
+                    tenant_id=tenant_id,
+                    render_run_id=str(render_run_id),
+                    brandvault_edit_id=bv_edit_id,
+                )
+
+            kwargs["persist_edit_id"] = _persist
     produced = await await_result(
         port(
             task_id=task_id,
@@ -354,6 +378,7 @@ async def call_production_port(
             stage=stage,
             source_snapshot=snapshot,
             payload=payload,
+            **kwargs,
         )
     )
     if trusted:
@@ -561,6 +586,7 @@ async def _handle_inner(
             raise PortNotConfiguredError(capability, task_name=task_name)
         produced = await call_production_port(
             port,
+            session=session,
             task=task,
             ctx=ctx,
             task_id=payload.task_id,

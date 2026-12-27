@@ -158,6 +158,8 @@ class ParseTaskRepository:
         asset_version_id: str,
         workflow_run_id: str,
         last_run_version: int = 1,
+        points_reservation_id: str | None = None,
+        points_reserved: int | None = None,
     ) -> dict:
         """建解析任务。
 
@@ -178,13 +180,13 @@ class ParseTaskRepository:
                     asset_id, status, stage, progress, retry_count,
                     error_code, retryable, degrade, created_at, updated_at,
                     revision, workflow_run_id, last_run_version, index_status,
-                    asset_version_id, business_node_id
+                    asset_version_id, business_node_id, points_reservation_id, points_reserved
                 ) VALUES (
                     :t, :w, :pid, :lib,
                     :aid, 'parsing', 'queued', 0, 0,
                     NULL, 1, CAST('{}' AS JSON), :now, :now,
                     1, :wrid, :rv, 'pending',
-                    :avid, :node
+                    :avid, :node, :prid, :pres
                 )
                 """
             ),
@@ -199,6 +201,8 @@ class ParseTaskRepository:
                 "rv": last_run_version,
                 "avid": asset_version_id,
                 "node": business_node_id,
+                "prid": points_reservation_id,
+                "pres": points_reserved,
             },
         )
         return {"parse_id": pid, "status": "parsing", "stage": "queued"}
@@ -217,7 +221,8 @@ class ParseTaskRepository:
         row = (
             await session.execute(
                 text(
-                    "SELECT parse_id, status, revision FROM asset_parse_task"
+                    "SELECT parse_id, status, revision, points_reservation_id,"
+                    " points_reserved FROM asset_parse_task"
                     " WHERE tenant_id = :t AND workflow_run_id = :rid LIMIT 1"
                 ),
                 {"t": tenant_id, "rid": run_id},

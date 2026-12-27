@@ -177,3 +177,7 @@ ALTER TABLE `asset_asset_version` ADD COLUMN `first_intent_id` VARCHAR(150) CHAR
 ALTER TABLE `asset_chunk` ADD COLUMN `bv_source_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL, ADD COLUMN `bv_chunk_id` VARCHAR(255) COLLATE utf8mb4_bin NULL DEFAULT NULL, ADD KEY idx_chunk_bv (tenant_id,bv_source_id,bv_chunk_id,index_version_id), ADD CHECK ((bv_source_id IS NULL) = (bv_chunk_id IS NULL));
 
 ALTER TABLE `asset_object_manifest` ADD COLUMN `active_location_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL, ADD KEY idx_manifest_active (tenant_id,object_id,active_location_id);
+
+ALTER TABLE `production_edit_version` ADD COLUMN `brandvault_edit_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT 'BV 渲染外部编辑 ID；重投时据此只查单不重复提交';
+
+ALTER TABLE `asset_parse_task` ADD COLUMN `points_reservation_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '点数冻结预约ID；解析结算/释放用', ADD COLUMN `points_reserved` BIGINT UNSIGNED NULL DEFAULT NULL COMMENT '冻结的点数金额；结算时作为 actual_points';

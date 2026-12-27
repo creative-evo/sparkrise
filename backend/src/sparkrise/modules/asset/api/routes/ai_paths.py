@@ -5,7 +5,7 @@
 | AI-03 | ``GET /api/v1/ai/tasks/{task_id}`` | ✅ |
 | AI-05 | ``GET /api/v1/ai/assets/{asset_uid}`` | ✅（安全结果缺列举能力，见下） |
 | AI-06 | ``POST /api/v1/ai/compliance/check`` | ✅ 202（异步受理；缺服务端定价时 503 ``E0011``） |
-| AS-15 | ``POST /api/v1/ai/search`` | ✅ 配置 brandvault 时转调其混合检索（镜头级，带时间坐标）；未配置仍 503 |
+| AS-15 | ``POST /api/v1/ai/search`` | ❌ 未实现（``_search_via_brandvault`` 已写未接线，恒 503 ``E0007``） |
 | AS-16 | ``POST /api/v1/ai/assets/ingest`` | ✅（202 接单 + 投递 ``asset.parse`` 队列） |
 
 ## 路径口径：这五个都是「原六个 /ai 绝对路径」
@@ -139,16 +139,16 @@ INGEST_PRICING_ACTION = "asset.parse"
 INGEST_PRICING_VERSION = "asset-ingest-pricing.v1"
 
 #: 服务端解析 AS-16 的单价（**空 = 未开通，不是免费**）。
-#: 66 BUG-10 / §24.2：缺价、价过期、额度不足时**零付费调用**；
-#: 不能把创建 run 的 ``max_cost`` 记成 0 就放行受理，也不能用客户端 ``quote`` 定价。
-#: 与 AI-06 的 ``SERVER_ACTION_POINTS`` 同口径：未配置 → 503 ``E0011``。
-#: 等 account 下发「解析动作」定价并补齐只读端口后，把这里换成按策略解析即可。
-INGEST_ACTION_POINTS: dict[str, int] = {}
+async def _require_ingest_price(request: Request, tenant_id: str) -> int:
+    """服务端解析 AS-16 的价格；没价或 0 价一律 503 ``E0011``（不伪造免费）。
 
-
-def _require_ingest_price() -> int:
-    """服务端解析 AS-16 的价格；没价或 0 价一律 503 ``E0011``（不伪造免费）。"""
-    points = INGEST_ACTION_POINTS.get(INGEST_PRICING_ACTION)
+    66 BUG-10：按 account 已激活的 ``points_quote`` 策略解析，不用客户端 quote，
+    也不把 ``max_cost`` 记成 0 就放行受理。
+    """
+    pricing = _pricing_of(request)
+    points = await pricing.resolve_action_price(
+        tenant_id=tenant_id, action_key=INGEST_PRICING_ACTION
+    )
     if points is None or points <= 0:
         raise PolicyNotConfiguredError(
             message="此能力的策略或定价尚未开通，暂不受理解析请求",
@@ -796,12 +796,15 @@ COMPLIANCE_PRICING_VERSION = "asset-compliance-pricing.v1"
 #: 所以受理口径就是 **503 ``E0011`` 关闭能力**：不编造 0 点、不默认免费、
 #: 也不把客户端 ``quote`` 里的数字当价格。等 account 下发合规定价并补齐只读端口，
 #: 把这里换成「按策略解析」即可——冻结/结算链路（本文件 + run_executor）已就绪。
-SERVER_ACTION_POINTS: dict[str, int] = {}
+async def _require_compliance_price(request: Request, tenant_id: str) -> int:
+    """服务端解析合规动作的价格；没价或 0 价一律 503 ``E0011``。
 
-
-def _require_compliance_price() -> int:
-    """服务端解析合规动作的价格；没价或 0 价一律 503 ``E0011``。"""
-    points = SERVER_ACTION_POINTS.get(COMPLIANCE_PRICING_ACTION)
+    按 account 已激活的 ``points_quote`` 策略解析（GAP-03：真实定价源）。
+    """
+    pricing = _pricing_of(request)
+    points = await pricing.resolve_action_price(
+        tenant_id=tenant_id, action_key=COMPLIANCE_PRICING_ACTION
+    )
     if points is None or points <= 0:
         raise PolicyNotConfiguredError(
             message="此能力的策略或定价尚未开通，暂不受理合规检查",
@@ -824,6 +827,18 @@ def _points_of(request: Request) -> Any:
             reason=ReasonCode.POLICY_MISSING,
         )
     return ports.points
+
+
+def _pricing_of(request: Request) -> Any:
+    """取 account 定价端口（只认 Protocol，不认实现）。"""
+    state = getattr(request.app.state, "sr", None)
+    ports = getattr(state, "ports", None)
+    if ports is None:
+        raise DependencyUnavailableError(
+            message="跨模块端口未装配（DB 未就绪或装配失败）",
+            reason=ReasonCode.POLICY_MISSING,
+        )
+    return ports.pricing
 
 
 async def _release_quietly(
@@ -984,7 +999,7 @@ async def create_compliance_check(
         # 有价才受理（`31:546` T-IF14）：合规动作此刻没有服务端定价 → 503 E0011，
         # 且在**建 run 之前**拦下（不建 run、不冻结点数）。
         # 放在证据预检之后：缺证据是客户端能自己修的 409，缺价是能力未开通的 503。
-        server_points = _require_compliance_price()
+        server_points = await _require_compliance_price(request, scope.tenant_id)
         points = _points_of(request)
 
         claim = await idem.begin(
@@ -1258,7 +1273,7 @@ async def ingest_asset(
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
     # BUG-10：缺价 → 零付费调用（503 E0011），不建 run / 不写 Outbox / 不预留
-    _require_ingest_price()
+    server_points = await _require_ingest_price(request, scope.tenant_id)
     key = idempotency_key(request, body.command_id)
     stages = _ingest_stages(body.stages)
     lib = resolve_library(None, scope)
@@ -1394,46 +1409,75 @@ async def ingest_asset(
             business_node_id=str(asset.business_node_id),
         )
         run_id = str(run["run_id"])
-        created = await tasks.create(
-            db,
+        # BUG-10：有价才受理 → 建 run 后立即冻结（account 自己的 UoW），
+        # reservation_id 持久化到 parse_task，runner 收尾后 settle/release。
+        points = _points_of(request)
+        reservation = await points.reserve_points(
             tenant_id=scope.tenant_id,
-            workspace_id=workspace_id,
-            library_id=lib,
-            business_node_id=str(asset.business_node_id),
-            asset_id=asset.asset_id,
-            asset_version_id=version.version_id,
-            workflow_run_id=run_id,
-            last_run_version=1,
+            reserved_points=server_points,
+            source_kind="asset",
+            source_ref=run_id,
+            command_id=key[:150],
+            request_payload={
+                "source": "asset.ingest",
+                "action": INGEST_PRICING_ACTION,
+                "run_id": run_id,
+                "points": server_points,
+                "pricing_version": INGEST_PRICING_VERSION,
+            },
         )
-        parse_id = str(created["parse_id"])
+        try:
+            created = await tasks.create(
+                db,
+                tenant_id=scope.tenant_id,
+                workspace_id=workspace_id,
+                library_id=lib,
+                business_node_id=str(asset.business_node_id),
+                asset_id=asset.asset_id,
+                asset_version_id=version.version_id,
+                workflow_run_id=run_id,
+                last_run_version=1,
+                points_reservation_id=reservation.reservation_id,
+                points_reserved=server_points,
+            )
+            parse_id = str(created["parse_id"])
 
-        # **不再额外投一条 ``asset.parse.requested``**
-        #
-        # run 进 ``queued`` 时 ``transition()`` 已经在**同一事务**写了
-        # ``RunStateChanged``（destination=``sr.run.dispatch.asset``），
-        # 消费者领租约后调 ``execute_asset_parse_run`` → ``handle_parse``。
-        # 再投一条直连 ``sr.asset.parse.media`` 的事件就是**同一个解析跑两遍**：
-        # 第二遍会撞 ``bump_run_version`` 冲突并记一条假 ERROR（第一次实测就是
-        # 这个现象），还要多烧一次 ASR 钱。**一个 run 只留一个触发点。**
+            # **不再额外投一条 ``asset.parse.requested``**
+            #
+            # run 进 ``queued`` 时 ``transition()`` 已经在**同一事务**写了
+            # ``RunStateChanged``（destination=``sr.run.dispatch.asset``），
+            # 消费者领租约后调 ``execute_asset_parse_run`` → ``handle_parse``。
+            # 再投一条直连 ``sr.asset.parse.media`` 的事件就是**同一个解析跑两遍**：
+            # 第二遍会撞 ``bump_run_version`` 冲突并记一条假 ERROR（第一次实测就是
+            # 这个现象），还要多烧一次 ASR 钱。**一个 run 只留一个触发点。**
 
-        # 状态取 run 的真实状态（新接单是 queued）——**绝不是 ready**
-        view = _ingest_view(
-            task_id=parse_id,
-            run_id=run_id,
-            status="queued",
-            asset_id=asset.asset_id,
-            asset_version_id=version.version_id,
-            sha_hex=sha_hex,
-            stages=stages,
-        )
-        await idem.commit_result(
-            db,
-            record_id=str(claim["record_id"]),
-            owner_token=str(claim["owner_token"]),
-            http_status=202,
-            response=view.model_dump(),
-        )
-        await db.commit()
+            # 状态取 run 的真实状态（新接单是 queued）——**绝不是 ready**
+            view = _ingest_view(
+                task_id=parse_id,
+                run_id=run_id,
+                status="queued",
+                asset_id=asset.asset_id,
+                asset_version_id=version.version_id,
+                sha_hex=sha_hex,
+                stages=stages,
+            )
+            await idem.commit_result(
+                db,
+                record_id=str(claim["record_id"]),
+                owner_token=str(claim["owner_token"]),
+                http_status=202,
+                response=view.model_dump(),
+            )
+            await db.commit()
+        except Exception:
+            # 本域没提交成（run/parse_task/回执都不落库）→ 把刚冻结的点数还回去。
+            await _release_quietly(
+                points,
+                tenant_id=scope.tenant_id,
+                reservation_id=reservation.reservation_id,
+                reason="asset.ingest 受理事务失败",
+            )
+            raise
 
     return view
 

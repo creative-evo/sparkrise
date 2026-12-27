@@ -39,6 +39,7 @@ from sqlalchemy import text
 
 from sparkrise.common.db import to_db_naive
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.workflow import WorkflowRunRepository
 from sparkrise.runtime.control import ModuleName, TaskKind
 
 if TYPE_CHECKING:
@@ -101,17 +102,9 @@ class ModuleScanPort:
                 # **必须先判模块有没有这张表**，否则 1146
                 if self.module not in MODULES_WITH_WORKFLOW:
                     continue
-                result = await conn.execute(
-                    text(
-                        f"UPDATE {table} SET status = 'queued', lease_token = NULL,"
-                        f" leased_by = NULL, lease_until = NULL, updated_at = :now,"
-                        f" revision = revision + 1"
-                        f" WHERE status = 'running' AND lease_until < :now"
-                        f" LIMIT {int(limit)}"
-                    ),
-                    {"now": to_db_naive(datetime.now(UTC))},
-                )
-                n += result.rowcount or 0
+                n += await WorkflowRunRepository(
+                    self.module.value
+                ).reap_expired_leases(conn, limit=limit)
             else:
                 # 索引同步没有租约字段，只处理「running 太久」的复位
                 result = await conn.execute(

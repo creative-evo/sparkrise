@@ -31,11 +31,11 @@ run_id → production_generate_task.workflow_run_id → task_id → handle_gener
 | ``production.generate`` | ``execute_generation_run`` | 生成段 |
 | ``production.render`` | ``execute_render_run`` | 渲染段（``RUN_TYPE`` 尚无人建，先登记） |
 | ``production.viral_handoff`` | ``execute_viral_handoff_run`` | viral 交接的生成任务 |
+| ``production.render_confirm`` | ``execute_render_confirm_run`` | 确认渲染 → 实际出片（W4 唯一交接） |
 
-**没有登记** ``production.render_confirm`` / ``production.regen_shot`` /
-``production.audio_generate``：本仓只有建 run 的路由
-（``api/routes/edits.py`` ``PR-06/07/08``），**没有**「渲染编辑版本 / 重生成
-单个镜头 / 重生成音频」的业务处理器。给它们写空执行器只会把空转从
+**没有登记** ``production.regen_shot`` / ``production.audio_generate``：本仓只有建 run 的路由
+（``api/routes/edits.py`` ``PR-07/08``），**没有**「重生成单个镜头 / 重生成音频」
+的业务处理器。给它们写空执行器只会把空转从
 ``running`` 挪到 ``succeeded``（前端会显示「已渲染」而实际没有产物），
 所以宁可不登记、让 ``run.dispatch.no_executor`` 的 WARNING 暴露这个缺口
 （见 ``08`` 遗留问题）。

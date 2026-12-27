@@ -808,6 +808,49 @@ class EditVersionRepository:
         if (result.rowcount or 0) != 1:
             raise ConflictError(message="编辑版本状态不允许完成或本次运行已过期")
 
+    async def get_brandvault_edit_id(
+        self, session: AsyncSession, *, tenant_id: str, render_run_id: str
+    ) -> str | None:
+        """按 ``render_run_id``（= workflow_run_id）取已持久化的 BV 外部编辑 ID。
+
+        重投时据此只查单、不重复 ``submit_edit``（66 §28 / GAP-05）。
+        """
+        row = (
+            await session.execute(
+                text(
+                    "SELECT brandvault_edit_id FROM production_edit_version"
+                    " WHERE tenant_id = :t AND render_run_id = :rid LIMIT 1"
+                ),
+                {"t": tenant_id, "rid": render_run_id},
+            )
+        ).mappings().first()
+        if row is None or not row.get("brandvault_edit_id"):
+            return None
+        return str(row["brandvault_edit_id"])
+
+    async def set_brandvault_edit_id(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        render_run_id: str,
+        brandvault_edit_id: str,
+    ) -> None:
+        """持久化 BV 外部编辑 ID（``submit_edit`` 成功后立即写，重投据此只查单）。"""
+        await session.execute(
+            text(
+                "UPDATE production_edit_version SET brandvault_edit_id = :bveid,"
+                " updated_at = :now, revision = revision + 1"
+                " WHERE tenant_id = :t AND render_run_id = :rid"
+            ),
+            {
+                "bveid": brandvault_edit_id,
+                "t": tenant_id,
+                "rid": render_run_id,
+                "now": to_db_naive(datetime.now(UTC)),
+            },
+        )
+
     async def list_for_task(
         self, session: AsyncSession, *, tenant_id: str, task_id: str
     ) -> list[dict]:

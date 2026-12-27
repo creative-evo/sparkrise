@@ -165,6 +165,15 @@ async def execute_asset_parse_run(
             "run 已收尾",
             extra=log_extra(event_name=f"asset.run.{target}", operation_id=run_id),
         )
+        # 收尾成功后再动钱（仿合规：先钉死结果，再结算/释放）
+        await _bill_parse_outcome(
+            ctx,
+            tenant_id=tenant_id,
+            run_id=run_id,
+            reservation_id=task.get("points_reservation_id"),
+            reserved=task.get("points_reserved"),
+            succeeded=(target == "succeeded"),
+        )
         result = {**result, "run_status": target}
     return result
 
@@ -332,6 +341,55 @@ async def _bill_compliance_outcome(
             "合规结果已收尾但点数收账失败，需人工对账",
             extra=log_extra(
                 event_name="asset.compliance.billing.failed",
+                operation_id=run_id,
+                error_type=type(exc).__name__,
+            ),
+        )
+
+
+async def _bill_parse_outcome(
+    ctx: Any,
+    *,
+    tenant_id: str,
+    run_id: str,
+    reservation_id: str | None,
+    reserved: int | None,
+    succeeded: bool,
+) -> None:
+    """解析收尾后结算/释放预约（66 BUG-10：付费解析费用控制）。
+
+    只在 CAS 收尾成功之后调用（仿 ``_bill_compliance_outcome``）：
+    成功 settle（actual=reserved），失败 release；预约 TTL 兜底，不抛。
+    """
+    if not reservation_id or not isinstance(reserved, int) or reserved <= 0:
+        return
+    ports = getattr(ctx, "ports", None)
+    if ports is None:
+        log.error(
+            "点数端口未装配：解析预约无法收账（worker 须调 set_ports_factory）",
+            extra=log_extra(
+                event_name="asset.parse.billing.no_ports", operation_id=run_id
+            ),
+        )
+        return
+    try:
+        if succeeded:
+            await ports.points.settle_points(
+                tenant_id=tenant_id,
+                reservation_id=str(reservation_id),
+                actual_points=reserved,
+            )
+        else:
+            await ports.points.release_points(
+                tenant_id=tenant_id,
+                reservation_id=str(reservation_id),
+                reason="ASSET_PARSE_NOT_CHARGED",
+            )
+    except Exception as exc:  # noqa: BLE001 - 计费异常不能顶掉已完成的解析结果
+        log.error(
+            "解析已收尾但点数收账失败，需人工对账",
+            extra=log_extra(
+                event_name="asset.parse.billing.failed",
                 operation_id=run_id,
                 error_type=type(exc).__name__,
             ),
