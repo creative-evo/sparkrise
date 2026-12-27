@@ -384,6 +384,17 @@ async def create_plan(
             reason=ReasonCode.VALIDATION_FAILED,
         )
 
+    # 品牌禁用词统一校验（53 §11.1 规则一）：卖点命中品牌禁用词 → 422 E2002
+    brand_rule = brand_rule_of(request)
+    for sp in body.selling_points:
+        await brand_rule.check_banned_words(
+            tenant_id=scope.tenant_id,
+            library_id=lib,
+            business_node_id=lib,
+            text=sp,
+            field="selling_points",
+        )
+
     repo = PlanRepository()
     async with session_scope(engine_of(request)) as db:
         idem = await idem_begin(
@@ -458,6 +469,17 @@ async def update_plan(body: UpdatePlanRequest, request: Request) -> PlanView:
         "brand_constraints": ("brand_constraints", False),
     }
     given = body.model_dump(exclude_unset=True, exclude={"plan_id"})
+    # 品牌禁用词统一校验（53 §11.1）：卖点命中品牌禁用词 → 422 E2002
+    if body.selling_points is not None:
+        brand_rule = brand_rule_of(request)
+        for sp in body.selling_points:
+            await brand_rule.check_banned_words(
+                tenant_id=scope.tenant_id,
+                library_id=library_of(scope),
+                business_node_id=library_of(scope),
+                text=sp,
+                field="selling_points",
+            )
     # 未传的字段不写；显式传 null 的字段要写 null（清空是合法意图）
     sets: list[str] = []
     params: dict[str, Any] = {
@@ -928,6 +950,19 @@ def export_records_of(request: Request):
     if port is None:
         raise DependencyUnavailableError(
             message="跨模块导出端口未装配（DB 未就绪或装配失败），导出不可用",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+    return port
+
+
+def brand_rule_of(request: Request):
+    """取 ``app/ports.py`` 装配的品牌禁用词检查端口（asset 域发布）。"""
+    state = getattr(request.app.state, "sr", None)
+    ports = getattr(state, "ports", None)
+    port = getattr(ports, "brand_rule", None)
+    if port is None:
+        raise DependencyUnavailableError(
+            message="跨模块品牌规则端口未装配（DB 未就绪或装配失败），禁用词校验不可用",
             reason=ReasonCode.DEPENDENCY_TIMEOUT,
         )
     return port

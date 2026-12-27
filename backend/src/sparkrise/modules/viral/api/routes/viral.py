@@ -663,6 +663,16 @@ async def import_viral_item(body: ImportItemRequest, request: Request) -> RunAcc
             message="缺少有效报价（quote），不能受理导入",
             reason=ReasonCode.POLICY_MISSING,
         )
+    # 品牌禁用词统一校验（53 §11.1）：文本导入命中品牌禁用词 → 422 E2002
+    if body.source_text and body.source_text.strip():
+        brand_rule = ports_of(request).brand_rule
+        await brand_rule.check_banned_words(
+            tenant_id=scope.tenant_id,
+            library_id=library_id,
+            business_node_id=body.business_node_id,
+            text=body.source_text,
+            field="source_text",
+        )
     # 合同 ``import_type=file`` 映射到内部仓储/表的 ``object`` 语义（source_object_id）
     source_type = "object" if body.import_type == "file" else body.import_type
     if body.import_type == "url" and not (

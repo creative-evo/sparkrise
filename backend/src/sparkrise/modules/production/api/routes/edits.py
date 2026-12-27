@@ -36,6 +36,7 @@ from sqlalchemy import text
 from sparkrise.common.auth.capabilities import Capability
 from sparkrise.common.contracts.errors import (
     ConflictError,
+    DependencyUnavailableError,
     NotFoundError,
     PolicyNotConfiguredError,
     ReasonCode,
@@ -242,6 +243,21 @@ async def create_edit_version(
                 raise ValidationError(
                     message="parent_edit_id 不属于该任务",
                     reason=ReasonCode.VALIDATION_FAILED,
+                )
+
+        # 品牌禁用词统一校验（53 §11.1）：编辑脚本/字幕命中品牌禁用词 → 422 E2002
+        brand_rule = _brand_rule_of(request)
+        for text, field in (
+            (body.edited_script, "edited_script"),
+            *((s, "subtitles") for s in (body.subtitles or [])),
+        ):
+            if text:
+                await brand_rule.check_banned_words(
+                    tenant_id=scope.tenant_id,
+                    library_id=str(task["library_id"]),
+                    business_node_id=str(task["business_node_id"]),
+                    text=text,
+                    field=field,
                 )
 
         created = await edits.create(
@@ -742,6 +758,19 @@ async def list_edit_versions(
 # ---------------------------------------------------------------------------
 # 内部
 # ---------------------------------------------------------------------------
+
+
+def _brand_rule_of(request: Request) -> Any:
+    """取 ``app/ports.py`` 装配的品牌禁用词检查端口（asset 域发布）。"""
+    state = getattr(request.app.state, "sr", None)
+    ports = getattr(state, "ports", None)
+    port = getattr(ports, "brand_rule", None) if ports is not None else None
+    if port is None:
+        raise DependencyUnavailableError(
+            message="跨模块品牌规则端口未装配（DB 未就绪或装配失败），禁用词校验不可用",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+    return port
 
 
 async def _edit_row(db, *, tenant_id: str, edit_id: str) -> dict[str, Any] | None:
