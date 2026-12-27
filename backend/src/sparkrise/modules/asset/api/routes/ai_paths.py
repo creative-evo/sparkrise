@@ -5,7 +5,7 @@
 | AI-03 | ``GET /api/v1/ai/tasks/{task_id}`` | ✅ |
 | AI-05 | ``GET /api/v1/ai/assets/{asset_uid}`` | ✅（安全结果缺列举能力，见下） |
 | AI-06 | ``POST /api/v1/ai/compliance/check`` | ✅ 202（异步受理；缺服务端定价时 503 ``E0011``） |
-| AS-15 | ``POST /api/v1/ai/search`` | ❌ 未实现（``_search_via_brandvault`` 已写未接线，恒 503 ``E0007``） |
+| AS-15 | ``POST /api/v1/ai/search`` | ✅ 配置 brandvault 时转调其混合检索；未配置 503（以图搜图/标签/日期过滤仍不支持） |
 | AS-16 | ``POST /api/v1/ai/assets/ingest`` | ✅（202 接单 + 投递 ``asset.parse`` 队列） |
 
 ## 路径口径：这五个都是「原六个 /ai 绝对路径」
@@ -1122,16 +1122,23 @@ async def create_compliance_check(
 
 @router.post("/search", response_model=SearchResponse)
 async def search_assets(body: SearchRequest, request: Request) -> SearchResponse:
-    """`AS-15` POST：混合检索（两路召回 + RRF）。
-
-    需要检索索引（文本 + 向量）与融合实现。仓储层只有阶段缓存
-    ``StageCacheRepository``，没有任何倒排/向量检索能力，
-    所以明确报未实现——返回空列表会让用户以为「素材库里没有」。
-    """
+    """`AS-15` POST：混合检索。配置 brandvault 时转调其混合检索（向量+BM25，RRF）；
+    未配置 brandvault 时报 503（能力未就绪，不是「库为空」）。"""
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
-    # GAP-02: provider credentials alone do not authorize customer retrieval.
-    raise not_implemented("素材检索", "授权过滤、版本水位和回源尚未通过正式验收")
+
+    from sparkrise.common.config.settings import get_settings
+    from sparkrise.common.providers.brandvault import (
+        BrandvaultClient,
+        brandvault_config_problem,
+    )
+
+    settings = get_settings()
+    problem = brandvault_config_problem(settings)
+    if problem is not None:
+        raise not_implemented("素材检索", f"brandvault 未配置（{problem}）")
+    client = BrandvaultClient(settings)
+    return await _search_via_brandvault(body, request, scope, client)
 
 
 #: AS-15 ``asset_type`` → brandvault 检索单元 ``kind``
