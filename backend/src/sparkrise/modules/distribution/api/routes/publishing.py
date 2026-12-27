@@ -48,6 +48,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sparkrise.common.contracts.errors import (
     ConflictError,
+    DependencyUnavailableError,
     NotFoundError,
     ReasonCode,
     ValidationError,
@@ -69,6 +70,20 @@ from sparkrise.modules.distribution.infrastructure.persistence.repositories impo
 )
 
 from .deps import current_scope, start_run_record
+
+
+def _brand_rule_of(request: Request) -> Any:
+    """取 ``app/ports.py`` 装配的品牌禁用词检查端口（asset 域发布）。"""
+    state = getattr(request.app.state, "sr", None)
+    ports = getattr(state, "ports", None)
+    port = getattr(ports, "brand_rule", None) if ports is not None else None
+    if port is None:
+        raise DependencyUnavailableError(
+            message="跨模块品牌规则端口未装配（DB 未就绪或装配失败），禁用词校验不可用",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+    return port
+
 
 router = APIRouter(prefix="/api/v1/distribution", tags=["distribution"])
 
@@ -618,6 +633,23 @@ async def create_publish_tasks(
 
     # 2) 重复账号 / 同（账号,产物版本）组合 / 重复 target_key → 422
     validate_no_duplicate_targets(resolved_targets)
+
+    # 品牌禁用词统一校验（53 §11.1）：平台文案命中品牌禁用词 → 422 E2002
+    brand_rule = _brand_rule_of(request)
+    for idx, target in enumerate(resolved_targets):
+        for text, field in (
+            (target.caption.title, f"targets[{idx}].caption.title"),
+            (target.caption.description, f"targets[{idx}].caption.description"),
+            *((t, f"targets[{idx}].caption.tags") for t in (target.caption.tags or [])),
+        ):
+            if text:
+                await brand_rule.check_banned_words(
+                    tenant_id=scope.tenant_id,
+                    library_id=library_id,
+                    business_node_id=scope.node_id,
+                    text=text,
+                    field=field,
+                )
 
     # 3) 整批批准摘要：请求给了必须与复算一致；旧客户端未给时按复算值落快照
     computed_hash = validate_batch_hash(body, targets=resolved_targets)
