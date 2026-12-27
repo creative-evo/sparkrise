@@ -244,6 +244,19 @@ class AssetCreateRequest(BaseModel):
     command_id: str = Field(min_length=1, max_length=150)
 
 
+def _authorization_of(request: Request) -> Any:
+    """取 ``app/ports.py`` 装配的授权复核端口（account 域发布）。"""
+    state = getattr(request.app.state, "sr", None)
+    ports = getattr(state, "ports", None)
+    port = getattr(ports, "authorization", None) if ports is not None else None
+    if port is None:
+        raise DependencyUnavailableError(
+            message="跨模块授权端口未装配（DB 未就绪或装配失败）",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+    return port
+
+
 async def _consume_registration(db: Any, manifest: dict, body: BaseModel, key: str, *,
                                 version_id: str, asset_id: str, first: bool) -> None:
     from sparkrise.common.outbox import IdempotencyRepository
@@ -469,6 +482,23 @@ async def create_asset(
         if node is None or node["deleted_at"] is not None:
             await db.commit()
             raise NotFoundError(message="业务节点不存在于该素材库")
+
+        # 逐节点授权校验（BUG-06 完整落地）：成员必须被授权到该业务节点
+        authorization = _authorization_of(request)
+        decision = await authorization.assert_capability(
+            tenant_id=scope.tenant_id,
+            account_id=scope.account_id,
+            workspace_id=scope.workspace_id,
+            library_id=library_id,
+            capability="asset_manage",
+            business_node_id=body.business_node_id,
+        )
+        if not decision.allowed:
+            await db.commit()
+            raise ForbiddenError(
+                message="未授权操作该业务节点",
+                reason=ReasonCode.AUTH_SCOPE_MISSING,
+            )
 
         if body.category_id is not None and await categories.get(
             db,
