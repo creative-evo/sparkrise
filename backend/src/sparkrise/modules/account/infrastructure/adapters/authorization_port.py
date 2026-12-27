@@ -95,18 +95,23 @@ def _library_grant_allows(
     return False
 
 
-def _node_grant_allows(
+async def _node_grant_allows(
     grants: list[dict[str, Any]],
     *,
+    tenant_id: str,
     library_id: str,
     business_node_id: str,
     capability: str,
     now: datetime,
+    node_subtree: Any,
 ) -> bool:
-    """该成员是否持有目标节点的有效写授权（库级兜底 + 节点级精确）。
+    """该成员是否持有目标节点的有效写授权（库级兜底 + 节点级精确/子树）。
 
-    库级 grant 覆盖库内所有节点；节点级 grant 只认
-    ``resource_type == "business_node"`` 且 ``resource_id == business_node_id`` 的精确行。
+    库级 grant 覆盖库内所有节点；节点级 grant 认
+    ``resource_type == "business_node"`` 且：
+    - ``resource_id == business_node_id`` 的精确行；
+    - ``include_descendants`` 为真且 ``business_node_id`` 在授权节点子树内（经
+      ``node_subtree`` 端口用 asset 闭包表判断）。
     过期授权视为无效但不删行（同 ``_library_grant_allows`` 口径）。
     """
     if _library_grant_allows(
@@ -116,7 +121,19 @@ def _node_grant_allows(
     for g in grants:
         if str(g.get("resource_type")) != "business_node":
             continue
-        if str(g.get("resource_id")) != business_node_id:
+        resource_id = str(g.get("resource_id"))
+        if resource_id == business_node_id:
+            pass  # 精确节点
+        elif g.get("include_descendants") and node_subtree is not None:
+            in_subtree = await node_subtree.is_in_subtree(
+                tenant_id=tenant_id,
+                library_id=library_id,
+                node_id=business_node_id,
+                ancestor_node_id=resource_id,
+            )
+            if not in_subtree:
+                continue
+        else:
             continue
         expires_at = g.get("expires_at")
         if expires_at is not None and expires_at <= now:
@@ -130,8 +147,9 @@ def _node_grant_allows(
 class AccountAuthorizationAdapter:
     """用 account 自己的仓储实现 ``AuthorizationPort``。**只读、自开 UoW**。"""
 
-    def __init__(self, engine: AsyncEngine) -> None:
+    def __init__(self, engine: AsyncEngine, node_subtree: Any = None) -> None:
         self._engine = engine
+        self._node_subtree = node_subtree
 
     async def assert_capability(
         self,
@@ -185,12 +203,14 @@ class AccountAuthorizationAdapter:
                     membership_id=member.membership_id,
                 )
                 if business_node_id is not None:
-                    allowed = _node_grant_allows(
+                    allowed = await _node_grant_allows(
                         grants,
+                        tenant_id=tenant_id,
                         library_id=library_id,
                         business_node_id=business_node_id,
                         capability=capability,
                         now=datetime.now(UTC),
+                        node_subtree=self._node_subtree,
                     )
                 else:
                     allowed = _library_grant_allows(

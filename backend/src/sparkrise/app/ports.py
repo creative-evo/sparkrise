@@ -46,6 +46,9 @@ from sparkrise.modules.account.infrastructure.adapters.pricing_port import (
 from sparkrise.modules.asset.infrastructure.adapters.brand_rule_port import (
     AssetBrandRulePort,
 )
+from sparkrise.modules.asset.infrastructure.adapters.node_subtree_port import (
+    AssetNodeSubtreePort,
+)
 from sparkrise.modules.plan.infrastructure.adapters.workbench_counter import (
     PlanPendingConfirmationCounter,
 )
@@ -157,8 +160,9 @@ def build_ports(engine: AsyncEngine) -> Ports:
     generating_task_counter = ProductionGeneratingTaskCounter(engine)
     pending_publish_counter = DistributionPendingPublishCounter(engine)
     report_counter = InsightReportCounter(engine)
+    node_subtree = AssetNodeSubtreePort(engine)
     private = PrivateRunObservation(engine)
-    authorization = AccountAuthorizationAdapter(engine)
+    authorization = AccountAuthorizationAdapter(engine, node_subtree=node_subtree)
     return Ports(
         points=points,
         pricing=pricing,
