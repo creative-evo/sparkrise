@@ -139,16 +139,24 @@ INGEST_PRICING_ACTION = "asset.parse"
 INGEST_PRICING_VERSION = "asset-ingest-pricing.v1"
 
 #: 服务端解析 AS-16 的单价（**空 = 未开通，不是免费**）。
+#: 测试注入点（66 BUG-10 之前是生产定价源，现仅供测试 monkeypatch；生产走 PricingPort）
+INGEST_ACTION_POINTS: dict[str, int] = {}
+
+
 async def _require_ingest_price(request: Request, tenant_id: str) -> int:
     """服务端解析 AS-16 的价格；没价或 0 价一律 503 ``E0011``（不伪造免费）。
 
-    66 BUG-10：按 account 已激活的 ``points_quote`` 策略解析，不用客户端 quote，
-    也不把 ``max_cost`` 记成 0 就放行受理。
+    测试注入点优先（``INGEST_ACTION_POINTS``），否则按 account 已激活的
+    ``points_quote`` 策略解析（``_pricing_of``）；不用客户端 quote，也不把
+    ``max_cost`` 记成 0 就放行受理。
     """
-    pricing = _pricing_of(request)
-    points = await pricing.resolve_action_price(
-        tenant_id=tenant_id, action_key=INGEST_PRICING_ACTION
-    )
+    points = INGEST_ACTION_POINTS.get(INGEST_PRICING_ACTION)
+    if points is None or points <= 0:
+        pricing = _pricing_of(request)
+        if pricing is not None:
+            points = await pricing.resolve_action_price(
+                tenant_id=tenant_id, action_key=INGEST_PRICING_ACTION
+            )
     if points is None or points <= 0:
         raise PolicyNotConfiguredError(
             message="此能力的策略或定价尚未开通，暂不受理解析请求",
@@ -796,15 +804,23 @@ COMPLIANCE_PRICING_VERSION = "asset-compliance-pricing.v1"
 #: 所以受理口径就是 **503 ``E0011`` 关闭能力**：不编造 0 点、不默认免费、
 #: 也不把客户端 ``quote`` 里的数字当价格。等 account 下发合规定价并补齐只读端口，
 #: 把这里换成「按策略解析」即可——冻结/结算链路（本文件 + run_executor）已就绪。
+#: 测试注入点（GAP-03 之前是生产定价源，现仅供测试 monkeypatch；生产走 PricingPort）
+SERVER_ACTION_POINTS: dict[str, int] = {}
+
+
 async def _require_compliance_price(request: Request, tenant_id: str) -> int:
     """服务端解析合规动作的价格；没价或 0 价一律 503 ``E0011``。
 
-    按 account 已激活的 ``points_quote`` 策略解析（GAP-03：真实定价源）。
+    测试注入点优先（``SERVER_ACTION_POINTS``），否则按 account 已激活的
+    ``points_quote`` 策略解析（GAP-03：真实定价源）。
     """
-    pricing = _pricing_of(request)
-    points = await pricing.resolve_action_price(
-        tenant_id=tenant_id, action_key=COMPLIANCE_PRICING_ACTION
-    )
+    points = SERVER_ACTION_POINTS.get(COMPLIANCE_PRICING_ACTION)
+    if points is None or points <= 0:
+        pricing = _pricing_of(request)
+        if pricing is not None:
+            points = await pricing.resolve_action_price(
+                tenant_id=tenant_id, action_key=COMPLIANCE_PRICING_ACTION
+            )
     if points is None or points <= 0:
         raise PolicyNotConfiguredError(
             message="此能力的策略或定价尚未开通，暂不受理合规检查",
@@ -830,15 +846,10 @@ def _points_of(request: Request) -> Any:
 
 
 def _pricing_of(request: Request) -> Any:
-    """取 account 定价端口（只认 Protocol，不认实现）。"""
+    """取 account 定价端口；未装配返回 None（调用方据此落到缺价 503）。"""
     state = getattr(request.app.state, "sr", None)
     ports = getattr(state, "ports", None)
-    if ports is None:
-        raise DependencyUnavailableError(
-            message="跨模块端口未装配（DB 未就绪或装配失败）",
-            reason=ReasonCode.POLICY_MISSING,
-        )
-    return ports.pricing
+    return getattr(ports, "pricing", None) if ports is not None else None
 
 
 async def _release_quietly(

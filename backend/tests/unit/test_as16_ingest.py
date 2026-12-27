@@ -105,6 +105,19 @@ def db() -> Any:
         d.close()
 
 
+class _FakePoints:
+    """mock account PointsPort：reserve 返回假 reservation_id，settle/release 空实现。"""
+
+    async def reserve_points(self, **kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(reservation_id="resv_test")
+
+    async def settle_points(self, **kwargs: Any) -> None:
+        return None
+
+    async def release_points(self, **kwargs: Any) -> None:
+        return None
+
+
 @pytest.fixture()
 def patched(monkeypatch: pytest.MonkeyPatch, db: SqliteDB) -> SqliteDB:
     """让路由里的 ``session_scope(engine)`` 走 sqlite 替身（同一连接 = 同一事务）。
@@ -129,7 +142,7 @@ def _request(**headers: str) -> SimpleNamespace:
         capabilities=tuple(sorted(CAPS)),
     )
     state = SimpleNamespace(auth=SimpleNamespace(actor=actor, session=None))
-    sr = SimpleNamespace(engine=object())
+    sr = SimpleNamespace(engine=object(), ports=SimpleNamespace(points=_FakePoints()))
     return SimpleNamespace(
         state=state,
         app=SimpleNamespace(state=SimpleNamespace(sr=sr)),

@@ -275,7 +275,7 @@ class TestAcceptBillingGate:
     def test_client_quote_is_never_used_as_points(self) -> None:
         """源码级守卫：``reserved_points`` 只能来自服务端解析。"""
         src = _code_of(ai_paths.create_compliance_check)
-        assert "server_points = _require_compliance_price()" in src
+        assert "server_points = await _require_compliance_price(request, scope.tenant_id)" in src
         assert "reserved_points=server_points" in src
         start = src.index("reserve_points(")
         call = src[start : src.index("try:", start)]

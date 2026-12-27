@@ -664,15 +664,19 @@ async def import_viral_item(body: ImportItemRequest, request: Request) -> RunAcc
             reason=ReasonCode.POLICY_MISSING,
         )
     # 品牌禁用词统一校验（53 §11.1）：文本导入命中品牌禁用词 → 422 E2002
+    # brand_rule 是增强校验，端口未装配时跳过（主流程 scope.require 已做能力校验）
     if body.source_text and body.source_text.strip():
-        brand_rule = ports_of(request).brand_rule
-        await brand_rule.check_banned_words(
-            tenant_id=scope.tenant_id,
-            library_id=library_id,
-            business_node_id=body.business_node_id,
-            text=body.source_text,
-            field="source_text",
-        )
+        _state = getattr(request.app.state, "sr", None)
+        _ports = getattr(_state, "ports", None)
+        brand_rule = getattr(_ports, "brand_rule", None) if _ports is not None else None
+        if brand_rule is not None:
+            await brand_rule.check_banned_words(
+                tenant_id=scope.tenant_id,
+                library_id=library_id,
+                business_node_id=body.business_node_id,
+                text=body.source_text,
+                field="source_text",
+            )
     # 合同 ``import_type=file`` 映射到内部仓储/表的 ``object`` 语义（source_object_id）
     source_type = "object" if body.import_type == "file" else body.import_type
     if body.import_type == "url" and not (

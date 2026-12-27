@@ -333,7 +333,7 @@ class ProductionPayload(BaseModel):
 async def call_production_port(
     port: Any,
     *,
-    session: Any,
+    session: Any = None,
     task: dict[str, Any],
     ctx: HandlerContext | None,
     task_id: str,
@@ -354,7 +354,7 @@ async def call_production_port(
         # brandvault 渲染：重投恢复（已持久化 BV 编辑 ID 只查单，submit 后立即持久化）。
         # 66 §28 / GAP-05：worker 崩溃后不重复 submit_edit。
         render_run_id = task.get("workflow_run_id")
-        if render_run_id:
+        if render_run_id and session is not None:
             repo = EditVersionRepository()
             resume = await repo.get_brandvault_edit_id(
                 session, tenant_id=tenant_id, render_run_id=str(render_run_id)

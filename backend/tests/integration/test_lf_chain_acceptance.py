@@ -251,13 +251,14 @@ class TestL03L05Upload:
 class TestL06Parse:
     async def test_l06_missing_price_503_no_side_effects(self) -> None:
         """L06：缺价时 AS-16 返回 503 E0011，零副作用（不建 run/Outbox）。"""
+        req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(sr=None)))
         assert ai_paths.INGEST_ACTION_POINTS == {}
         with pytest.raises(PolicyNotConfiguredError):
-            ai_paths._require_ingest_price()
+            await ai_paths._require_ingest_price(req, "t1")
         orig = ai_paths.INGEST_ACTION_POINTS
         ai_paths.INGEST_ACTION_POINTS = {"asset.parse": 1}  # type: ignore[assignment]
         try:
-            assert ai_paths._require_ingest_price() == 1
+            assert await ai_paths._require_ingest_price(req, "t1") == 1
         finally:
             ai_paths.INGEST_ACTION_POINTS = orig  # type: ignore[assignment]
 

@@ -286,7 +286,7 @@ class TestProtocolShape:
     def test_adapter_does_not_take_external_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """端口**不接收**调用方的 Session（`AGENTS.md`：禁止跨模块共享 Session）。"""
         init_params = set(inspect.signature(AccountAuthorizationAdapter.__init__).parameters)
-        assert init_params == {"self", "engine"}
+        assert init_params == {"self", "engine", "node_subtree"}
         call_params = set(inspect.signature(AccountAuthorizationAdapter.assert_capability).parameters)
         assert call_params == {
             "self",
@@ -295,6 +295,7 @@ class TestProtocolShape:
             "workspace_id",
             "library_id",
             "capability",
+            "business_node_id",
         }
 
     def test_adapter_does_not_import_plan_or_insight(self) -> None:
