@@ -82,12 +82,14 @@ class AuthorizationPort(Protocol):
         workspace_id: str | None,
         library_id: str | None,
         capability: str,
+        business_node_id: str | None = None,
     ) -> AuthorizationDecision:
         """复核 ``account_id`` 在 ``tenant_id`` 当前是否有 ``capability`` 且覆盖给定范围。
 
         - 账号不存在/停用 → ``ACCOUNT_DISABLED``；租户不存在/非 active → ``TENANT_INACTIVE``
         - ``workspace_id`` 给出 → 必须是本租户 ``active`` 的工作空间
         - ``library_id`` 给出 → 必须有该成员对该库的未过期库级授权且含写动作
+        - ``business_node_id`` 给出 → 库级授权兜底，或该成员对该节点的未过期节点级授权
         - 成员不存在/停用、能力缺失、范围不覆盖一律 ``allowed=False``
         - 依赖异常**不吞**：向上抛，由调用方映射 503
         """

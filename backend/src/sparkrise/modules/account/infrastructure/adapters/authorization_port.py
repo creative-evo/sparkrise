@@ -95,6 +95,38 @@ def _library_grant_allows(
     return False
 
 
+def _node_grant_allows(
+    grants: list[dict[str, Any]],
+    *,
+    library_id: str,
+    business_node_id: str,
+    capability: str,
+    now: datetime,
+) -> bool:
+    """该成员是否持有目标节点的有效写授权（库级兜底 + 节点级精确）。
+
+    库级 grant 覆盖库内所有节点；节点级 grant 只认
+    ``resource_type == "business_node"`` 且 ``resource_id == business_node_id`` 的精确行。
+    过期授权视为无效但不删行（同 ``_library_grant_allows`` 口径）。
+    """
+    if _library_grant_allows(
+        grants, library_id=library_id, capability=capability, now=now
+    ):
+        return True
+    for g in grants:
+        if str(g.get("resource_type")) != "business_node":
+            continue
+        if str(g.get("resource_id")) != business_node_id:
+            continue
+        expires_at = g.get("expires_at")
+        if expires_at is not None and expires_at <= now:
+            continue
+        actions = {str(a) for a in (g.get("actions") or [])}
+        if WRITE_ACTION in actions or capability in actions:
+            return True
+    return False
+
+
 class AccountAuthorizationAdapter:
     """用 account 自己的仓储实现 ``AuthorizationPort``。**只读、自开 UoW**。"""
 
@@ -109,6 +141,7 @@ class AccountAuthorizationAdapter:
         workspace_id: str | None,
         library_id: str | None,
         capability: str,
+        business_node_id: str | None = None,
     ) -> AuthorizationDecision:
         if not tenant_id or not tenant_id.strip():
             return _deny(REASON_TENANT_INACTIVE)
@@ -151,12 +184,22 @@ class AccountAuthorizationAdapter:
                     tenant_id=tenant_id,
                     membership_id=member.membership_id,
                 )
-                if not _library_grant_allows(
-                    grants,
-                    library_id=library_id,
-                    capability=capability,
-                    now=datetime.now(UTC),
-                ):
+                if business_node_id is not None:
+                    allowed = _node_grant_allows(
+                        grants,
+                        library_id=library_id,
+                        business_node_id=business_node_id,
+                        capability=capability,
+                        now=datetime.now(UTC),
+                    )
+                else:
+                    allowed = _library_grant_allows(
+                        grants,
+                        library_id=library_id,
+                        capability=capability,
+                        now=datetime.now(UTC),
+                    )
+                if not allowed:
                     return _deny(REASON_SCOPE_MISSING)
 
         return AuthorizationDecision(allowed=True, reason=REASON_OK)
