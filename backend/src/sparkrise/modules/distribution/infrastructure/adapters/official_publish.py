@@ -30,7 +30,8 @@ asset 对象存储读取端口，因此：
   HTTP 请求之前抛 ``PortNotConfiguredError(CAP_DISTRIBUTION_PUBLISH)``；
 - W2/W3 注入 ``media_loader`` 即可（签名见 :data:`MediaLoader`），无需改本类
   的 HTTP 流程或注册逻辑：
-  ``loader(artifact_id=..., artifact_revision=..., source_snapshot=...) ->
+  ``loader(artifact_id=..., artifact_revision=..., source_snapshot=...,
+  tenant_id=...) ->
   {"video": bytes | {"filename", "content"},
    "images": [bytes | {"filename", "content"}, ...],   # 图文分支按序上传
    "cover": bytes | {"filename", "content"} | None}``
@@ -155,6 +156,7 @@ class OfficialDouyinPublishAdapter:
                 artifact_id=artifact_id,
                 artifact_revision=revision,
                 source_snapshot=snapshot,
+                tenant_id=tenant_id,
             )
             if inspect.isawaitable(bundle):
                 bundle = await bundle

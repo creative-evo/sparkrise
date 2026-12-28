@@ -213,6 +213,18 @@ class ObjectStoragePort(Protocol):
         content_type: str,
     ) -> None: ...
 
+    async def get_object(
+        self, *, bucket: str, object_key: str
+    ) -> bytes:
+        """服务端读对象字节（worker 发平台 / 本地处理用）。
+
+        **不是预签名 URL**：预签名是给浏览器/内网服务「自己去拉」；
+        本方法是后端自己把字节读回内存。失败语义与 ``head_object`` 对齐：
+        404 → :class:`ObjectNotFound`；网络/5xx/超限 → :class:`ObjectReadFailed`
+        （**不返回空串**——空串会让调用方把「读失败」当成「对象是空的」）。
+        """
+        ...
+
 
 # ---------------------------------------------------------------------------
 # 对象键
@@ -327,6 +339,14 @@ class ObjectWriteFailed(DependencyUnavailableError):
 
     **与 ``ValidationError`` 严格区分**：那是「你的 key/类型不合法」，
     本异常是「上游此刻不给写」。前者调用方应改参数，后者应告警或稍后重试。
+    """
+
+
+class ObjectReadFailed(DependencyUnavailableError):
+    """服务端读对象失败（网络/权限/5xx/超限）。
+
+    **与 ``ObjectNotFound`` 严格区分**：那是「确定不存在」（404）；
+    本异常是「上游此刻读不回来」。调用方应告警或稍后重试，不能当成对象缺失。
     """
 
 
@@ -908,6 +928,72 @@ class S3ObjectStorage:
                 message=f"对象存储删除被拒绝（HTTP {resp.status_code}）",
             )
 
+    async def get_object(self, *, bucket: str, object_key: str) -> bytes:
+        """服务端读对象字节（**内网端点**，与 head/put/delete 一致）。
+
+        ## 为什么失败必须抛而不是返回空
+
+        ``media_loader`` 拿空字节会把它当成「对象是空的」继续往下传，最坏把
+        空文件发到平台。所以：404 → ``ObjectNotFound``；网络/非 200/206 → 抛
+        ``ObjectReadFailed``，绝不静默返回 ``b""``。
+
+        ## 读整对象，超时放宽
+
+        ``head_object`` 只读 1 字节用 5s；这里是完整对象（可能几十 MB 视频），
+        用与 ``put_object`` 对齐的 30s 内网传输超时。
+        """
+        assert_safe_object_key(object_key)
+        presigned_url = self._signer.presign(
+            method="GET",
+            bucket=self._bucket_name(bucket),
+            object_key=object_key,
+            expires_in=TTL_GET,
+        )
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.get(presigned_url)
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "读对象网络失败",
+                extra=log_extra(
+                    event_name="storage.get.network_error",
+                    operation_id=object_key,
+                    error_type=type(exc).__name__,
+                ),
+            )
+            raise ObjectReadFailed(
+                message=f"对象存储读取失败（{type(exc).__name__}）",
+            ) from exc
+        if resp.status_code == 404:
+            raise ObjectNotFound(
+                message="对象不存在", reason=ReasonCode.VALIDATION_FAILED
+            )
+        if resp.status_code not in (200, 206):
+            log.warning(
+                "读对象未成功",
+                extra=log_extra(
+                    event_name="storage.get.unexpected_status",
+                    operation_id=object_key,
+                    http_status=resp.status_code,
+                ),
+            )
+            raise ObjectReadFailed(
+                message=f"对象存储读取被拒绝（HTTP {resp.status_code}）",
+            )
+        data = resp.content
+        if len(data) > MAX_OBJECT_BYTES:
+            raise ObjectReadFailed(
+                message=(
+                    f"对象超过上限（{len(data)} > {MAX_OBJECT_BYTES} 字节"
+                    f"= {MAX_OBJECT_BYTES // 1024 // 1024} MiB）"
+                )
+            )
+        log.info(
+            "对象已读取",
+            extra=log_extra(event_name="storage.get.ok", operation_id=object_key),
+        )
+        return data
+
 
 class InMemoryObjectStorage:
     """测试用内存实现：记录调用，不出网。"""
@@ -1016,6 +1102,16 @@ class InMemoryObjectStorage:
         """物理删除（GC / 回收；66 §17.3）。幂等：不存在也当成功。"""
         self.objects.pop((bucket, object_key), None)
         self.contents.pop((bucket, object_key), None)
+
+    async def get_object(self, *, bucket: str, object_key: str) -> bytes:
+        """读服务端写入的字节（roundtrip 用）。缺失抛 ``ObjectNotFound``。"""
+        assert_safe_object_key(object_key)
+        data = self.contents.get((bucket, object_key))
+        if data is None:
+            raise ObjectNotFound(
+                message="对象不存在", reason=ReasonCode.VALIDATION_FAILED
+            )
+        return data
 
 
 def build_object_storage(settings: Settings) -> ObjectStoragePort:

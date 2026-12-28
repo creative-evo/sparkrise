@@ -760,6 +760,17 @@ class TestDS03ContractV2:
         assert "hashlib.sha256(" in src
         assert ".digest()" in src
 
+    def test_open_id_recorded_in_source_snapshot(self) -> None:
+        """open_id 必须从可信的 platform_account.external_account_id 落快照。
+
+        官方直连适配器按 ``snapshot["open_id"]`` 读取；不能落本地 ``pa_id``
+        （内部主键，不是抖音 open_id），也不能落客户端自报值。
+        """
+        src = _code_of(publishing.create_publish_tasks)
+        assert "open_id" in src
+        assert "external_account_id" in src
+        assert "acct[" in src
+
 
 class TestDS04DerivedView:
     """DS-04：只需 publish；返回按证据派生的展示字段（D2 + D3）。"""

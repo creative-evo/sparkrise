@@ -336,6 +336,61 @@ class TestInMemoryImpl:
         assert await s.head_object(bucket="asset", object_key="nope") is None
 
 
+class TestGetObject:
+    """服务端读对象字节（worker 发平台 / 本地处理用）。
+
+    P1：这是 media_loader 的前置——抖音官方直连要后端读成品字节再上传，
+    不能只给签名 URL。
+    """
+
+    def test_declared_on_protocol(self) -> None:
+        """读端口必须在 ``ObjectStoragePort`` 协议上声明，实现才对齐。"""
+        from sparkrise.common.storage import ObjectStoragePort
+
+        assert "get_object" in ObjectStoragePort.__dict__
+
+    @pytest.mark.asyncio
+    async def test_inmemory_roundtrip(self) -> None:
+        """写进去的字节能原样读回。"""
+        s = InMemoryObjectStorage()
+        await s.put_object(
+            bucket="asset", object_key="assets/t/1.mp4",
+            body=b"video-bytes", content_type="video/mp4",
+        )
+        assert await s.get_object(bucket="asset", object_key="assets/t/1.mp4") == b"video-bytes"
+
+    @pytest.mark.asyncio
+    async def test_inmemory_missing_raises_object_not_found(self) -> None:
+        """缺失必须抛 ``ObjectNotFound``，不是返回空串。"""
+        from sparkrise.common.storage import ObjectNotFound
+
+        s = InMemoryObjectStorage()
+        with pytest.raises(ObjectNotFound):
+            await s.get_object(bucket="asset", object_key="assets/t/nope.mp4")
+
+    @pytest.mark.asyncio
+    async def test_inmemory_rejects_unsafe_key(self) -> None:
+        """读同样要走 ``assert_safe_object_key``，防路径穿越。"""
+        s = InMemoryObjectStorage()
+        with pytest.raises(ValidationError):
+            await s.get_object(bucket="asset", object_key="../../etc/passwd")
+
+    def test_s3_get_object_uses_internal_signer(self) -> None:
+        """读对象必须走内网端点 ``self._signer``，不是公网 ``self._public_signer``。
+
+        公网端点是给浏览器签名的（可能带自签证书），worker 读 bytes 绕公网
+        会失败。与 ``put_object`` / ``delete_object`` 同口径。
+        """
+        import inspect
+
+        from sparkrise.common.storage import S3ObjectStorage
+
+        src = inspect.getsource(S3ObjectStorage.get_object)
+        assert "self._signer.presign(" in src
+        assert 'method="GET"' in src
+        assert "self._public_signer" not in src
+
+
 class TestTtlPolicy:
     def test_put_longer_than_get(self) -> None:
         """上传需要更长时间（大文件），下载更快——所以 PUT TTL 应更长。"""

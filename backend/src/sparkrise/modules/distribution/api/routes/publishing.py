@@ -704,6 +704,12 @@ async def create_publish_tasks(
                 "artifact_ref": target.artifact_ref,
                 "artifact_revision": artifact_revision,
                 "artifact_revision_defaulted": rev_defaulted,
+                # open_id：抖音官方直连发布所需的授权用户标识。
+                # ``distribution_platform_account.external_account_id`` 语义上就是
+                # 平台（抖音）侧的用户标识（绑定 DS-01 时登记），官方适配器按
+                # ``snapshot["open_id"]`` 读取；这里在服务端落快照时补上，避免
+                # 官方适配器误用本地 ``pa_id`` 当 open_id。
+                "open_id": str(acct["external_account_id"]),
                 "approved_hash": target.approval_input_hash,
                 "approval_input_hash": target.approval_input_hash,
                 "caption": target.caption.model_dump(),

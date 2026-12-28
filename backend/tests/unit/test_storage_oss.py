@@ -86,3 +86,60 @@ class TestOssFactory:
         from sparkrise.common.storage import InMemoryObjectStorage
         s = _settings(object_driver="oss", object_access_key="", object_secret_key="")
         assert isinstance(build_object_storage(s), InMemoryObjectStorage)
+
+
+class TestOssGetObject:
+    """OSS ``get_object`` 读字节（mock SDK client，不连网）。
+
+    真实桶读写归 M4（凭据后）；这里只验证「把 ``StreamBody`` 读成 bytes」与
+    「404 → ObjectNotFound」的合同。
+    """
+
+    def test_reads_stream_body(self, monkeypatch):
+        class _Body:
+            def read(self):
+                return b"video-bytes"
+
+        class _Result:
+            body = _Body()
+
+        class _Client:
+            def get_object(self, req):
+                return _Result()
+
+        o = OSSObjectStorage(_settings())
+        monkeypatch.setattr(o, "_client", lambda *a, **k: _Client())
+        data = asyncio.run(o.get_object(bucket="asset", object_key="assets/t/1.mp4"))
+        assert data == b"video-bytes"
+
+    def test_404_raises_object_not_found(self, monkeypatch):
+        from sparkrise.common.storage import ObjectNotFound
+
+        class _OssError(Exception):
+            def __init__(self):
+                self._error = SimpleNamespace(status_code=404)
+
+        class _Client:
+            def get_object(self, req):
+                raise _OssError()
+
+        o = OSSObjectStorage(_settings())
+        monkeypatch.setattr(o, "_client", lambda *a, **k: _Client())
+        with pytest.raises(ObjectNotFound):
+            asyncio.run(o.get_object(bucket="asset", object_key="assets/t/1.mp4"))
+
+    def test_other_error_raises_object_read_failed(self, monkeypatch):
+        from sparkrise.common.storage import ObjectReadFailed
+
+        class _OssError(Exception):
+            def __init__(self):
+                self._error = SimpleNamespace(status_code=500)
+
+        class _Client:
+            def get_object(self, req):
+                raise _OssError()
+
+        o = OSSObjectStorage(_settings())
+        monkeypatch.setattr(o, "_client", lambda *a, **k: _Client())
+        with pytest.raises(ObjectReadFailed):
+            asyncio.run(o.get_object(bucket="asset", object_key="assets/t/1.mp4"))

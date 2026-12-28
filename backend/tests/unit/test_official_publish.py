@@ -270,6 +270,33 @@ class TestVideoPublish:
         assert out["error_code"] == "media_not_resolvable"
         assert client.calls == []
 
+    async def test_open_id_from_snapshot_not_pa_id(self) -> None:
+        """open_id 必须取 snapshot 里的抖音 open_id，不是本地 pa_id。
+
+        P3：官方适配器 ``open_id = snapshot.get("open_id") or platform_account_id``，
+        而 ``platform_account_id`` 是本地 pa_id（内部主键），不能当 open_id 外发。
+        """
+        client = FakeClient(
+            [
+                httpx.Response(200, json={"data": {"video": {"video_id": "v_1"}}}),
+                httpx.Response(200, json={"data": {"item_id": "item_1"}}),
+            ]
+        )
+        adapter = OfficialDouyinPublishAdapter(
+            _settings_with_token(), client=client, media_loader=_video_only_loader
+        )
+        out = await adapter(
+            **_call_kwargs(
+                platform_account_id="pa_local_123",
+                source_snapshot={
+                    "open_id": "douyin_open_abc",
+                    "caption": {"title": "标题"},
+                },
+            )
+        )
+        assert out["outcome_state"] == "confirmed"
+        assert client.calls[0]["kwargs"]["params"]["open_id"] == "douyin_open_abc"
+
 
 # ---------------------------------------------------------------------------
 # 图文分支

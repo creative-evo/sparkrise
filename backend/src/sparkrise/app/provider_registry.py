@@ -421,14 +421,19 @@ def _client_for(transport: Any) -> Any:
 def _build_official_publish_adapter(settings: Settings, *, client: Any) -> Any:
     """构造抖音官方直连适配器（63 D4；与网关适配器二选一，不双路同发）。
 
-    P-W1 尚未接入 asset 对象存储读取端口，``media_loader`` 暂不注入：适配器
-    在发起任何 HTTP 前 fail-closed 抛 ``PortNotConfiguredError``；W2/W3 注入
-    ``media_loader=...`` 即可启用真实上传，无需改注册逻辑。
+    P2：注入 ``media_loader``（读成品字节），抖音**视频**分支可真实上传。
+    图文（有序图片组）按用户裁决后置，loader 不返回 ``images``，故图文分支
+    不触达（``is_image_text`` 恒 False）。
     """
+    from sparkrise.modules.distribution.infrastructure.adapters.media_loader import (
+        build_media_loader,
+    )
     from sparkrise.modules.distribution.infrastructure.adapters.official_publish import (
         OfficialDouyinPublishAdapter,
     )
-    return OfficialDouyinPublishAdapter(settings, client=client)
+    return OfficialDouyinPublishAdapter(
+        settings, client=client, media_loader=build_media_loader(settings)
+    )
 
 
 def _filled(value: Any) -> bool:

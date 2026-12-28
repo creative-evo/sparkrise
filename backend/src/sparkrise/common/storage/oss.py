@@ -39,11 +39,13 @@ from sparkrise.common.contracts.errors import (
 )
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.common.storage import (
+    MAX_OBJECT_BYTES,
     TTL_DELETE,
     TTL_GET,
     TTL_HEAD,
     TTL_PUT,
     ObjectNotFound,
+    ObjectReadFailed,
     ObjectWriteFailed,
     PresignedUrl,
     assert_content_type,
@@ -415,6 +417,64 @@ class OSSObjectStorage:
             "etag": (getattr(res, "etag", "") or "").strip('"') or None,
             "version_id": getattr(res, "version_id", None) or None,
         }
+
+    async def get_object(self, *, bucket: str, object_key: str) -> bytes:
+        """服务端读对象字节（SDK ``GetObject``，``to_thread`` 包同步调用）。
+
+        失败语义与 S3 实现对齐：404 → ``ObjectNotFound``；网络/5xx/超限 →
+        ``ObjectReadFailed``。``body`` 是 ``StreamBody``，用 ``read()`` 取 bytes
+        （也可能在非流式配置下直接是 bytes，做防御性兼容）。
+        """
+        assert_safe_object_key(object_key)
+        bucket_name = self._bucket_name(bucket)
+        return await asyncio.to_thread(self._get_sync, bucket_name, object_key)
+
+    def _get_sync(self, bucket_name: str, object_key: str) -> bytes:
+        import alibabacloud_oss_v2 as oss
+
+        client = self._client()
+        req = oss.GetObjectRequest(bucket=bucket_name, key=object_key)
+        try:
+            result = client.get_object(req)
+        except Exception as exc:  # noqa: BLE001
+            status = _oss_status(exc)
+            if status == 404:
+                raise ObjectNotFound(
+                    message="对象不存在", reason=ReasonCode.VALIDATION_FAILED
+                ) from exc
+            log.warning(
+                "OSS 读对象失败",
+                extra=log_extra(
+                    event_name="storage.oss.get.failed",
+                    operation_id=object_key,
+                    http_status=status,
+                    error_type=type(exc).__name__,
+                ),
+            )
+            raise ObjectReadFailed(
+                message=f"对象存储读取失败（HTTP {status}）"
+            ) from exc
+
+        body = getattr(result, "body", None)
+        if body is None:
+            data = b""
+        elif isinstance(body, (bytes, bytearray)):
+            data = bytes(body)
+        else:
+            # StreamBody：同步 SDK 的流式 body，read() 返回 bytes
+            data = body.read()
+        if len(data) > MAX_OBJECT_BYTES:
+            raise ObjectReadFailed(
+                message=(
+                    f"对象超过上限（{len(data)} > {MAX_OBJECT_BYTES} 字节"
+                    f"= {MAX_OBJECT_BYTES // 1024 // 1024} MiB）"
+                )
+            )
+        log.info(
+            "对象已从 OSS 读取",
+            extra=log_extra(event_name="storage.oss.get.ok", operation_id=object_key),
+        )
+        return data
 
     # ------------------------------------------------------------- 签名实现
     async def _presign(
