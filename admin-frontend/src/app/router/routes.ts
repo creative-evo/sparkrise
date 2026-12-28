@@ -50,7 +50,7 @@ export const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
   { routeId: 'AD-006', name: 'operators', label: '平台人员', capability: ADMIN_CAPABILITY.operator },
   { routeId: 'AD-007', name: 'audit', label: '审计', capability: ADMIN_CAPABILITY.audit },
   { routeId: 'AD-008', name: 'runtime', label: '运行摘要', capability: ADMIN_CAPABILITY.runtime },
-  { routeId: 'AD-009', name: 'ai', label: '模型与 Prompt', capability: ADMIN_CAPABILITY.configuration },
+  { routeId: 'AD-009', name: 'models', label: '模型与 Prompt', capability: ADMIN_CAPABILITY.configuration },
   { routeId: 'AD-010', name: 'content', label: '内容默认值', capability: ADMIN_CAPABILITY.configuration },
   { routeId: 'AD-011', name: 'assets', label: '素材策略', capability: ADMIN_CAPABILITY.configuration },
   { routeId: 'AD-012', name: 'integrations', label: '平台集成', capability: ADMIN_CAPABILITY.configuration },
@@ -123,8 +123,8 @@ export const routes: RouteRecordRaw[] = [
       },
       // AD-009~013 已实装（MG-14 目录驱动，共用 ConfigurationDomain）
       {
-        path: 'ai',
-        name: 'ai',
+        path: 'models',
+        name: 'models',
         component: AiConfigPage,
         meta: { title: '模型与 Prompt', capability: ADMIN_CAPABILITY.configuration, routeId: 'AD-009' },
       },

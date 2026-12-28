@@ -84,7 +84,7 @@ describe('管理端路由清单', () => {
         'operators',
         'audit',
         'runtime',
-        'ai',
+        'models',
         'content',
         'assets',
         'integrations',
