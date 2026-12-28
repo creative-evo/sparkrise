@@ -119,9 +119,9 @@ class Settings(BaseSettings):
     qdrant_api_key: SecretStr = SecretStr("")
 
     # ---- 6. 对象存储 ----
-    # 驱动：s3 = 现有 S3 兼容（MinIO / 旧对象）；oss = 阿里云 OSS 原生适配器（66 §8.1/§15.1）。
-    # 切换前保留 s3 读旧对象（按对象记录的后端路由见 common/storage 的选址）；默认 s3 不改旧行为。
-    object_driver: str = "s3"
+    # 驱动：oss = 阿里云 OSS 原生适配器（66 §8.1/§15.1）；s3 = S3 兼容（MinIO，仅本地开发/旧对象兜底）。
+    # 生产统一走 OSS；读旧 MinIO 对象按对象记录的后端路由（见 common/storage 的选址）兜底。
+    object_driver: str = "oss"
     object_endpoint: str = "http://127.0.0.1:9000"
     # 浏览器侧预签名 URL 的对外端点（如 https://<host>/s3；留空 = 沿用 object_endpoint）。
     # 部署在容器网络里时 object_endpoint 是内网名（http://sr-minio:9000），浏览器解析不了；
