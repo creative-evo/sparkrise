@@ -68,6 +68,10 @@ export interface TargetDraft {
   /** IANA 时区（默认取账号 timezone） */
   scheduleTz: string
   mode: 'now' | 'schedule'
+  /** 发布可见性（空串=未选择；枚举见 `PLATFORM_VISIBILITY`） */
+  visibility: string
+  /** 平台特有发布字段（如 B站 `tid`、YouTube `category_id`） */
+  platformOptions: Record<string, string>
 }
 
 export interface DraftPatch {
@@ -79,6 +83,8 @@ export interface DraftPatch {
   scheduleTime?: string
   scheduleTz?: string
   mode?: 'now' | 'schedule'
+  visibility?: string
+  platformOptions?: Record<string, string>
 }
 
 export interface FrozenBatch {
@@ -122,6 +128,8 @@ export function emptyDraft(
     scheduleTime: '',
     scheduleTz: account?.timezone || 'Asia/Shanghai',
     mode: 'now',
+    visibility: '',
+    platformOptions: {},
   }
   if (!defaults) {
     return base
@@ -182,6 +190,8 @@ export function draftApprovalHash(paId: string, draft: TargetDraft): string {
     ratio: draft.ratio || '9:16',
     scheduleTime: draftScheduleIso(draft),
     scheduleTz: draft.scheduleTz || 'Asia/Shanghai',
+    visibility: draft.visibility.trim() || null,
+    platformOptions: draft.platformOptions ?? {},
   })
 }
 
@@ -198,6 +208,10 @@ export function buildTarget(
   const scheduleTz = draft.scheduleTz || account?.timezone || 'Asia/Shanghai'
   const scheduleTime = draftScheduleIso({ ...draft, scheduleTz })
   const caption = captionPayload(draft.caption)
+  const visibility = draft.visibility.trim() || null
+  const platformOptions = draft.platformOptions ?? {}
+  const platformOptionsPayload =
+    Object.keys(platformOptions).length > 0 ? { ...platformOptions } : null
   return {
     target_key: targetKeyOf(paId),
     platform_account_id: paId,
@@ -207,6 +221,8 @@ export function buildTarget(
     ratio: draft.ratio || '9:16',
     schedule_time: scheduleTime,
     schedule_tz: scheduleTz,
+    visibility,
+    platform_options: platformOptionsPayload,
     approval_input_hash: approvalInputHashOf({
       targetKey: targetKeyOf(paId),
       artifactRef,
@@ -215,6 +231,8 @@ export function buildTarget(
       ratio: draft.ratio || '9:16',
       scheduleTime,
       scheduleTz,
+      visibility,
+      platformOptions,
     }),
   }
 }

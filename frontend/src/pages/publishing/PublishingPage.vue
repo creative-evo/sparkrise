@@ -55,7 +55,10 @@ import {
   usePlatformAccounts,
 } from '@/features/connect-platform'
 import {
+  PLATFORM_OPTIONS_KEYS,
   PLATFORM_ORDER,
+  PLATFORM_VISIBILITY,
+  REQUIRED_PLATFORM_OPTIONS,
   approvalInputHashOf,
   artifactMediaLabel,
   computeBatchInputHash,
@@ -73,6 +76,7 @@ import {
   outboundStateLabel,
   listPublishableContents,
   listPublishTasks,
+  missingRequiredPlatformOptions,
   pickUsableArtifact,
   platformSkin,
   platformStateLabel,
@@ -88,6 +92,7 @@ import {
   targetKeyOf,
   taskStatusLabel,
   usePublishDraft,
+  visibilityAllowed,
 } from '@/features/publish'
 import type { ContentCandidate, DraftPatch, TargetDraft } from '@/features/publish'
 import { newBatchId } from '@/features/schedule-publish'
@@ -121,6 +126,75 @@ function asApiError(error: unknown): ApiError {
 
 function inputValue(event: Event): string {
   return (event.target as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value
+}
+
+/** 平台可见性枚举（与后端 `PLATFORM_VISIBILITY` 对齐）。 */
+function visibilityOptions(platform: string): readonly string[] {
+  return PLATFORM_VISIBILITY[platform] ?? []
+}
+
+/** 平台特有字段键（与后端 `PLATFORM_OPTIONS_KEYS` 对齐）。 */
+function platformOptionKeys(platform: string): readonly string[] {
+  return PLATFORM_OPTIONS_KEYS[platform] ?? []
+}
+
+/** 平台特有字段是否必填（与后端 `REQUIRED_PLATFORM_OPTIONS` 对齐）。 */
+function platformOptionRequired(platform: string, key: string): boolean {
+  return (REQUIRED_PLATFORM_OPTIONS[platform] ?? []).includes(key)
+}
+
+/** 平台特有字段的中文标签。 */
+function platformOptionLabel(key: string): string {
+  switch (key) {
+    case 'tid':
+      return 'B站分区 ID'
+    case 'category_id':
+      return 'YouTube 分类 ID'
+    case 'poi_name':
+      return '定位 POI'
+    default:
+      return key
+  }
+}
+
+/** 可见性值的中文标签。 */
+function visibilityLabel(value: string): string {
+  switch (value) {
+    case 'public':
+      return '公开'
+    case 'private':
+      return '私密 / 仅自己'
+    case 'friends':
+      return '好友可见'
+    case 'fans':
+      return '粉丝可见'
+    case 'only_fans':
+      return '仅粉丝'
+    case 'unlisted':
+      return '不公开（仅链接可见）'
+    default:
+      return value
+  }
+}
+
+/** 平台特有字段的输入占位提示。 */
+function platformOptionPlaceholder(key: string): string {
+  switch (key) {
+    case 'tid':
+      return '如 213（知识分区）'
+    case 'category_id':
+      return '如 22（人物与博客）'
+    case 'poi_name':
+      return '如 上海·外滩'
+    default:
+      return ''
+  }
+}
+
+/** 更新单个平台特有字段（不覆盖同平台其它键）。 */
+function patchPlatformOption(key: string, value: string): void {
+  const current = activeDraft.value.platformOptions ?? {}
+  patchActive({ platformOptions: { ...current, [key]: value } })
 }
 
 const notice = ref<string | null>(null)
@@ -329,6 +403,17 @@ function targetBlockers(paId: string): string[] {
         out.push('定时发布需要填写发布时间')
       } else if (Date.parse(res.iso) <= Date.now()) {
         out.push('定时时间已过去，请选择未来时间')
+      }
+    }
+    // 平台特有必填字段（B站 tid、YouTube category_id）+ 可见性枚举
+    const account = accounts.value.find((item) => item.pa_id === paId)
+    if (account) {
+      const missing = missingRequiredPlatformOptions(account.platform, d.platformOptions)
+      for (const key of missing) {
+        out.push(`缺少必填发布字段：${platformOptionLabel(key)}`)
+      }
+      if (d.visibility && !visibilityAllowed(account.platform, d.visibility)) {
+        out.push('可见性取值不合法，请重新选择')
       }
     }
   }
@@ -1513,6 +1598,54 @@ onBeforeUnmount(() => {
                     data-field="schedule-tz"
                     placeholder="Asia/Shanghai"
                     @input="patchActive({ scheduleTz: inputValue($event) })"
+                  />
+                </label>
+              </div>
+
+              <div
+                v-if="
+                  visibilityOptions(activeAccount.platform).length > 0 ||
+                  platformOptionKeys(activeAccount.platform).length > 0
+                "
+                class="form-grid"
+                style="margin-top: 8px"
+              >
+                <label v-if="visibilityOptions(activeAccount.platform).length > 0" class="field">
+                  <span class="label">可见性</span>
+                  <select
+                    :value="activeDraft.visibility"
+                    class="sr-input"
+                    data-field="visibility"
+                    @change="patchActive({ visibility: inputValue($event) })"
+                  >
+                    <option value="">（默认）</option>
+                    <option
+                      v-for="v in visibilityOptions(activeAccount.platform)"
+                      :key="v"
+                      :value="v"
+                    >
+                      {{ visibilityLabel(v) }}
+                    </option>
+                  </select>
+                </label>
+                <label
+                  v-for="key in platformOptionKeys(activeAccount.platform)"
+                  :key="key"
+                  class="field"
+                >
+                  <span class="label">
+                    {{ platformOptionLabel(key) }}
+                    <span v-if="platformOptionRequired(activeAccount.platform, key)" class="warn-text">
+                      *必填
+                    </span>
+                  </span>
+                  <input
+                    :value="activeDraft.platformOptions[key] ?? ''"
+                    class="sr-input"
+                    type="text"
+                    :data-field="`platform-option-${key}`"
+                    :placeholder="platformOptionPlaceholder(key)"
+                    @input="patchPlatformOption(key, inputValue($event))"
                   />
                 </label>
               </div>

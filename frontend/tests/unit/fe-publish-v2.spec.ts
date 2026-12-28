@@ -448,25 +448,25 @@ describe('F2 摘要与 Python compute_batch_input_hash 对齐', () => {
   it('单目标/双目标/乱序：与 Python compute_batch_input_hash 输出逐字一致', () => {
     // 实测：backend/.venv python -c "compute_batch_input_hash([...])"
     expect(computeBatchInputHash([t1])).toBe(
-      '5316da12d70b47b304db305aaebb1ef180c235af28c3863f68728c8d68a8994a',
+      '636d807abbbdcf50a41ce90ae3fa4f625b8435be0ec194d89f9834ba4047a056',
     )
     expect(computeBatchInputHash([t1, t2])).toBe(
-      '8f6e7932e4028ff583ef6c254e9530c95e382a4824033c8cd2718924eac96db1',
+      'da7f403fa83cf0c8b19da1b8d10f20711015cd9abbb55bf2875a082109e53ce0',
     )
     // 排序后集合：输入顺序不影响摘要
     expect(computeBatchInputHash([t2, t1])).toBe(
-      '8f6e7932e4028ff583ef6c254e9530c95e382a4824033c8cd2718924eac96db1',
+      'da7f403fa83cf0c8b19da1b8d10f20711015cd9abbb55bf2875a082109e53ce0',
     )
   })
 
   it('UTC 规范化（偏移/毫秒/None/空正文）与 Python 一致', () => {
     const dst = { ...t1, schedule_time: '2026-03-08T03:30:00-04:00' }
     expect(computeBatchInputHash([dst])).toBe(
-      'd3167081c02c2a458a833dcd65f53afdd9cd52bdd57bb8dfe56e5699ab07b044',
+      '749531fb8d1927e5365871189db65735fe7a65a91977dbc01c839af967c43b6c',
     )
     const ms = { ...t1, schedule_time: '2026-12-23T01:00:00.500Z' }
     expect(computeBatchInputHash([ms])).toBe(
-      'fc3f07f6ea326040e2a64892b94b08951836482c73a17a3fc0a6d199238e2a40',
+      '7d8c63fe9551f721f3f6a480f444969180d4b96672722911ae28fc542904fdfc',
     )
     const none = {
       ...t1,
@@ -474,7 +474,7 @@ describe('F2 摘要与 Python compute_batch_input_hash 对齐', () => {
       caption: { title: null, description: '', tags: ['a b', '中文'] },
     }
     expect(computeBatchInputHash([none])).toBe(
-      '0c1b63b26d9efbc53cd146f3b6a25fbaff06e313b8e12760ecf1c6b6770ac0a2',
+      'dc3398b0a101b4ecd0e7c5491aa634627420d531692e6455ab189cb0079d7395',
     )
   })
 
@@ -498,13 +498,13 @@ describe('F2 摘要与 Python compute_batch_input_hash 对齐', () => {
     expect(target.artifact_ref).toBe('art_1:3')
     expect(target.schedule_time).toBe('2026-12-23T01:00:00.000Z')
     // approval_input_hash = FNV 指纹（TS/Python 同输入同输出；后端只存不重算）
-    expect(target.approval_input_hash).toBe('63ff141f5cca6cf3')
+    expect(target.approval_input_hash).toBe('37294f63ccfe65ed')
     // 实测 Python compute_batch_input_hash([该 target]) 的返回值
     expect(computeBatchInputHash([target])).toBe(
-      '98731dd10487ad9eeffe0966769df111a16e29a2e8853b6a3153b03b96397025',
+      '00a36ab5f69b9619f66c2aeee7f0a4631fb0efec0178e7f082ea202a0e16a0aa',
     )
     expect(draft.batchInputHash.value).toBe(
-      '98731dd10487ad9eeffe0966769df111a16e29a2e8853b6a3153b03b96397025',
+      '00a36ab5f69b9619f66c2aeee7f0a4631fb0efec0178e7f082ea202a0e16a0aa',
     )
     // approvalInputHashOf 覆盖完整文案/封面/时间：任一字段变，指纹必变
     const base = {

@@ -14,7 +14,10 @@ export {
 export { createPublishTasks, listPublishTasks, requestManualExport, requestReconciliation } from './api'
 export type { AssetExportAccepted, AssetExportRequest, ContentCandidate } from './api'
 export {
+  PLATFORM_OPTIONS_KEYS,
   PLATFORM_ORDER,
+  PLATFORM_VISIBILITY,
+  REQUIRED_PLATFORM_OPTIONS,
   approvalInputHash,
   approvalInputHashOf,
   artifactMediaLabel,
@@ -27,13 +30,14 @@ export {
   isPartialSuccess,
   isSafeExternalUrl,
   isTerminalTask,
+  missingRequiredPlatformOptions,
   nextActionLabel,
   outboundStateLabel,
   pickUsableArtifact,
-  platformStateLabel,
-  progressStageLabel,
   platformSkin,
+  platformStateLabel,
   presentTask,
+  progressStageLabel,
   publishReadiness,
   runStatusLabel,
   safePublishedUrl,
@@ -44,6 +48,7 @@ export {
   summarize,
   targetKeyOf,
   taskStatusLabel,
+  visibilityAllowed,
 } from './rules'
 export type {
   PlatformSkin,

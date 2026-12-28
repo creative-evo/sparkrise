@@ -1478,6 +1478,10 @@ export interface PublishTargetV2 {
   schedule_tz?: string
   /** 批准时的输入指纹（1..64 字符）；改动任一批准字段都会变 */
   approval_input_hash: string
+  /** 发布可见性（各平台枚举见 `publish/rules.ts` 的 `PLATFORM_VISIBILITY`） */
+  visibility?: string | null
+  /** 平台特有发布字段（键白名单见 `PLATFORM_OPTIONS_KEYS`） */
+  platform_options?: Record<string, string> | null
 }
 
 /** DS-03 一次外发意图（`targets` 1..20；`confirmed` 必须 true，后端否则 422）。 */

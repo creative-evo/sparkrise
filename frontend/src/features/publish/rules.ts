@@ -68,6 +68,53 @@ const PLATFORM_COLORS: Record<string, string> = {
 /** 未知平台（后端白名单新增、原型未设计）的回退配色与单字。 */
 const FALLBACK_SKIN_COLOR = '#6c4cf6'
 
+// ---------------------------------------------------------------------------
+// 平台特有发布字段白名单（与后端 `publish_rules.py` 逐字对齐）
+// ---------------------------------------------------------------------------
+
+/** 各平台允许的可见性枚举（发布权限设置）。 */
+export const PLATFORM_VISIBILITY: Readonly<Record<string, readonly string[]>> = {
+  douyin: ['public', 'private', 'friends'],
+  xiaohongshu: ['public', 'private'],
+  shipinhao: ['public', 'only_fans'],
+  bilibili: ['public', 'private'],
+  kuaishou: ['public', 'private'],
+  weibo: ['public', 'fans', 'friends'],
+  youtube: ['public', 'unlisted', 'private'],
+}
+
+/** 各平台允许的 `platform_options` 键（未列出的平台不允许任何键）。 */
+export const PLATFORM_OPTIONS_KEYS: Readonly<Record<string, readonly string[]>> = {
+  douyin: ['poi_name'],
+  bilibili: ['tid'],
+  youtube: ['category_id'],
+}
+
+/** 各平台 `platform_options` 的必填键（发布时强制客户填写）。 */
+export const REQUIRED_PLATFORM_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  bilibili: ['tid'],
+  youtube: ['category_id'],
+}
+
+/** 某平台是否允许某个可见性值。 */
+export function visibilityAllowed(platform: string, value: string | null | undefined): boolean {
+  if (!value) {
+    return true // 未选择：允许（visibility 可选）
+  }
+  const allowed = PLATFORM_VISIBILITY[platform]
+  return !!allowed && allowed.includes(value)
+}
+
+/** 某平台是否有必填的 platform_options 键未填。返回缺失的键名（为空表示齐了）。 */
+export function missingRequiredPlatformOptions(
+  platform: string,
+  options: Record<string, string> | null | undefined,
+): string[] {
+  const required = REQUIRED_PLATFORM_OPTIONS[platform] ?? []
+  const values = options ?? {}
+  return required.filter((key) => !(values[key] ?? '').trim())
+}
+
 export function platformSkin(platform: string, label: string): PlatformSkin {
   const meta = platformMeta(platform)
   return {
@@ -812,10 +859,26 @@ interface CanonicalTarget {
   caption: CanonicalCaption
   cover_ref: string | null
   platform_account_id: string
+  platform_options: Record<string, string>
   ratio: string | null
   schedule_time: string | null
   schedule_tz: string
   target_key: string
+  visibility: string | null
+}
+
+/** `platform_options` 规范成 `{string: string}`（与后端 `_platform_options_dict` 对齐）。 */
+function normalizePlatformOptions(
+  raw: PublishTargetV2['platform_options'],
+): Record<string, string> {
+  if (!raw || typeof raw !== 'object') {
+    return {}
+  }
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    out[key] = String(value)
+  }
+  return out
 }
 
 function canonicalTarget(target: Partial<PublishTargetV2>): CanonicalTarget {
@@ -832,10 +895,12 @@ function canonicalTarget(target: Partial<PublishTargetV2>): CanonicalTarget {
     },
     cover_ref: target.cover_ref ?? null,
     platform_account_id: target.platform_account_id ? String(target.platform_account_id) : '',
+    platform_options: normalizePlatformOptions(target.platform_options),
     ratio: target.ratio ?? null,
     schedule_time: canonicalUtcIso(target.schedule_time),
     schedule_tz: target.schedule_tz || 'Asia/Shanghai',
     target_key: target.target_key ? String(target.target_key) : '',
+    visibility: target.visibility ?? null,
   }
 }
 
@@ -891,6 +956,8 @@ export function approvalInputHashOf(input: {
   ratio?: string | null
   scheduleTime?: string | null
   scheduleTz?: string | null
+  visibility?: string | null
+  platformOptions?: Record<string, string> | null
 }): string {
   const caption = input.caption ?? {}
   const tags = Array.isArray(caption.tags) ? caption.tags.map((t) => String(t)) : []
@@ -904,6 +971,8 @@ export function approvalInputHashOf(input: {
     input.ratio ?? '',
     canonicalUtcIso(input.scheduleTime) ?? '',
     input.scheduleTz || 'Asia/Shanghai',
+    input.visibility ?? '',
+    JSON.stringify(normalizePlatformOptions(input.platformOptions)),
   ])
 }
 
