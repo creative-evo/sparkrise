@@ -118,6 +118,15 @@ class PublishTargetV2(BaseModel):
         max_length=64,
         description="批准时的输入指纹，用于证明外发内容与批准内容一致",
     )
+    visibility: str | None = Field(
+        default=None,
+        max_length=32,
+        description="发布可见性（各平台枚举见 PLATFORM_VISIBILITY）",
+    )
+    platform_options: dict[str, Any] | None = Field(
+        default=None,
+        description="平台特有发布字段（键白名单见 PLATFORM_OPTIONS_KEYS）",
+    )
 
     @field_validator("artifact_ref")
     @classmethod
@@ -125,6 +134,82 @@ class PublishTargetV2(BaseModel):
         # 入口就拒绝非法格式，避免坏引用流到仓储/worker 才炸
         parse_artifact_ref(value)
         return value
+
+
+# ---------------------------------------------------------------------------
+# 平台特有发布字段（visibility / platform_options）白名单
+# ---------------------------------------------------------------------------
+
+#: 各平台允许的可见性枚举（发布权限设置）。按用户裁决「各平台独立枚举」。
+PLATFORM_VISIBILITY: dict[str, frozenset[str]] = {
+    "douyin": frozenset({"public", "private", "friends"}),
+    "xiaohongshu": frozenset({"public", "private"}),
+    "shipinhao": frozenset({"public", "only_fans"}),
+    "bilibili": frozenset({"public", "private"}),
+    "kuaishou": frozenset({"public", "private"}),
+    "weibo": frozenset({"public", "fans", "friends"}),
+    "youtube": frozenset({"public", "unlisted", "private"}),
+}
+
+#: 各平台允许的 ``platform_options`` 键（平台特有发布字段白名单）。
+#: 未列出的平台不允许任何键。
+PLATFORM_OPTIONS_KEYS: dict[str, frozenset[str]] = {
+    "douyin": frozenset({"poi_name"}),
+    "bilibili": frozenset({"tid"}),
+    "youtube": frozenset({"category_id"}),
+}
+
+#: 各平台 ``platform_options`` 的**必填**键（发布时强制客户填写）。
+REQUIRED_PLATFORM_OPTIONS: dict[str, frozenset[str]] = {
+    "bilibili": frozenset({"tid"}),
+    "youtube": frozenset({"category_id"}),
+}
+
+
+def validate_platform_fields(
+    platform: str,
+    *,
+    visibility: str | None = None,
+    platform_options: dict[str, Any] | None = None,
+) -> None:
+    """校验平台特有发布字段（visibility 枚举 + platform_options 键白名单 + 必填）。
+
+    - ``visibility``：给了就必须在该平台枚举内，否则 422；
+    - ``platform_options``：键必须在平台白名单内（未配置键的平台拒绝任何键）；
+    - 必填键（B站 ``tid``、YouTube ``category_id``）必须非空。
+    """
+    allowed_visibility = PLATFORM_VISIBILITY.get(platform)
+    if visibility is not None:
+        if allowed_visibility is None or visibility not in allowed_visibility:
+            raise ValidationError(
+                message=(
+                    f"平台 {platform} 不支持的可见性 {visibility!r}；"
+                    f"允许 {sorted(allowed_visibility or [])}"
+                ),
+                reason=ReasonCode.VALIDATION_FAILED,
+                http_status=422,
+            )
+
+    options = {str(k): str(v) for k, v in (platform_options or {}).items()}
+    allowed_keys = PLATFORM_OPTIONS_KEYS.get(platform, frozenset())
+    unknown = sorted(set(options) - allowed_keys)
+    if unknown:
+        raise ValidationError(
+            message=(
+                f"平台 {platform} 不支持的发布字段 {unknown}；"
+                f"允许 {sorted(allowed_keys)}"
+            ),
+            reason=ReasonCode.VALIDATION_FAILED,
+            http_status=422,
+        )
+
+    for key in REQUIRED_PLATFORM_OPTIONS.get(platform, frozenset()):
+        if not options.get(key):
+            raise ValidationError(
+                message=f"平台 {platform} 缺少必填发布字段 {key}",
+                reason=ReasonCode.VALIDATION_FAILED,
+                http_status=422,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +271,13 @@ def _caption_dict(raw: Any) -> dict[str, Any]:
     }
 
 
+def _platform_options_dict(raw: Any) -> dict[str, str]:
+    """platform_options 在摘要里的规范表示（值统一转字符串，键排序交给 json）。"""
+    if isinstance(raw, dict):
+        return {str(k): str(v) for k, v in raw.items()}
+    return {}
+
+
 def _canonical_target(target: Any) -> dict[str, Any]:
     """单个目标在摘要里的规范表示（字段固定、键排序交给 json.dumps）。"""
     return {
@@ -198,6 +290,8 @@ def _canonical_target(target: Any) -> dict[str, Any]:
         "schedule_time": _utc_iso(_field(target, "schedule_time")),
         "schedule_tz": _field(target, "schedule_tz") or "Asia/Shanghai",
         "approval_input_hash": _field(target, "approval_input_hash") or "",
+        "visibility": _field(target, "visibility"),
+        "platform_options": _platform_options_dict(_field(target, "platform_options")),
     }
 
 

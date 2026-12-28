@@ -29,6 +29,7 @@ from sparkrise.modules.distribution.application.publish_rules import (
     target_key_for,
     validate_batch_hash,
     validate_no_duplicate_targets,
+    validate_platform_fields,
 )
 
 
@@ -45,6 +46,8 @@ def _target(
     schedule_time: datetime | None = None,
     schedule_tz: str = "Asia/Shanghai",
     approval_hash: str = "hash_v1",
+    visibility: str | None = None,
+    platform_options: dict | None = None,
 ) -> PublishTargetV2:
     return PublishTargetV2(
         target_key=target_key,
@@ -58,6 +61,8 @@ def _target(
         schedule_time=schedule_time,
         schedule_tz=schedule_tz,
         approval_input_hash=approval_hash,
+        visibility=visibility,
+        platform_options=platform_options,
     )
 
 
@@ -141,6 +146,8 @@ class TestBatchInputHash:
             {"approval_hash": "hash_v2"},
             {"artifact_ref": "art_1:2"},
             {"account": "pa_2"},
+            {"visibility": "public"},
+            {"platform_options": {"tid": "123"}},
         ],
     )
     def test_any_approved_field_change_changes_hash(self, mutate: dict) -> None:
@@ -190,6 +197,65 @@ class TestBatchInputHash:
         with pytest.raises(ValidationError):
             validate_batch_hash(body, targets=[raw])
         assert validate_batch_hash(body, targets=[resolved]) == computed
+
+
+# ---------------------------------------------------------------------------
+# 平台特有发布字段（visibility / platform_options）
+# ---------------------------------------------------------------------------
+
+
+class TestValidatePlatformFields:
+    def test_visibility_none_is_ok(self) -> None:
+        validate_platform_fields("douyin")  # 不抛
+
+    def test_visibility_valid_is_ok(self) -> None:
+        validate_platform_fields("douyin", visibility="public")
+        validate_platform_fields("weibo", visibility="fans")
+        # youtube 有必填 category_id，测 visibility 需同时满足必填
+        validate_platform_fields(
+            "youtube", visibility="unlisted", platform_options={"category_id": "22"}
+        )
+
+    def test_visibility_bad_enum_rejected_422(self) -> None:
+        with pytest.raises(ValidationError) as caught:
+            validate_platform_fields("douyin", visibility="unlisted")
+        assert caught.value.http_status == 422
+        assert "可见性" in caught.value.message
+
+    def test_visibility_unknown_platform_rejected(self) -> None:
+        """未配置 visibility 枚举的平台，给了 visibility 一律拒绝。"""
+        with pytest.raises(ValidationError):
+            validate_platform_fields("nope", visibility="public")
+
+    def test_platform_options_valid_key_ok(self) -> None:
+        validate_platform_fields("bilibili", platform_options={"tid": "123"})
+        validate_platform_fields("douyin", platform_options={"poi_name": "外滩"})
+
+    def test_platform_options_unknown_key_rejected(self) -> None:
+        with pytest.raises(ValidationError) as caught:
+            validate_platform_fields("douyin", platform_options={"tid": "123"})
+        assert caught.value.http_status == 422
+
+    def test_platform_options_rejected_for_platform_without_keys(self) -> None:
+        """白名单里没有该平台时，任何键都拒绝。"""
+        with pytest.raises(ValidationError):
+            validate_platform_fields("weibo", platform_options={"x": "1"})
+
+    def test_required_key_missing_rejected(self) -> None:
+        with pytest.raises(ValidationError) as caught:
+            validate_platform_fields("bilibili")
+        assert "tid" in caught.value.message
+
+    def test_required_key_empty_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            validate_platform_fields("youtube", platform_options={"category_id": ""})
+
+    def test_required_key_satisfied(self) -> None:
+        validate_platform_fields("youtube", platform_options={"category_id": "22"})
+
+    def test_value_coerced_to_str_for_check(self) -> None:
+        """数字分区/分类（客户端可能传数字）按字符串口径校验非空。"""
+        validate_platform_fields("bilibili", platform_options={"tid": 123})
 
 
 # ---------------------------------------------------------------------------

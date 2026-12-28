@@ -62,6 +62,7 @@ from sparkrise.modules.distribution.application.publish_rules import (
     target_key_for,
     validate_batch_hash,
     validate_no_duplicate_targets,
+    validate_platform_fields,
 )
 from sparkrise.modules.distribution.infrastructure.persistence.repositories import (
     PLATFORMS,
@@ -116,6 +117,8 @@ _TARGET_KEYS = frozenset(
         "schedule_time",
         "schedule_tz",
         "approval_input_hash",
+        "visibility",
+        "platform_options",
         # 旧平铺形状（兼容读）
         "artifact_id",
         "artifact_revision",
@@ -204,6 +207,8 @@ def _normalize_target(item: Any, index: int) -> dict[str, Any]:
         "schedule_time": item.get("schedule_time"),
         "schedule_tz": item.get("schedule_tz") or "Asia/Shanghai",
         "approval_input_hash": approval,
+        "visibility": item.get("visibility"),
+        "platform_options": item.get("platform_options"),
     }
 
 
@@ -687,6 +692,13 @@ async def create_publish_tasks(
                 raise NotFoundError(message=f"平台账号 {target.platform_account_id} 不存在")
             _ensure_schedulable(acct)
 
+            # 平台特有发布字段（visibility 枚举 + platform_options 键白名单/必填）
+            validate_platform_fields(
+                str(acct["platform"]),
+                visibility=target.visibility,
+                platform_options=target.platform_options,
+            )
+
             # 每平台独立命令键：uk (tenant, publish_command_id)
             pair_command = f"{command_id}:{index}"
             if target.target_key and target.target_key != pair_command:
@@ -716,6 +728,8 @@ async def create_publish_tasks(
                 "cover_ref": target.cover_ref,
                 "ratio": target.ratio,
                 "schedule_tz": target.schedule_tz,
+                "visibility": target.visibility,
+                "platform_options": target.platform_options,
             }
 
             run = await start_run_record(
