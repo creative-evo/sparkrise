@@ -289,6 +289,10 @@ class Settings(BaseSettings):
     brandvault_config_version_id: str = Field(default="", max_length=150)
     brandvault_download_prefix: str = ""
     brandvault_api_token: SecretStr = SecretStr("")
+    #: 是否校验 brandvault 服务端 TLS 证书。外部联调（自签证书）时可设 false；
+    #: 生产应保持 true 并使用受信 CA 签发证书（66 §18）。仅作用于 brandvault 连接，
+    #: 不影响 307 成片下载目标（仍强制 HTTPS + 主机白名单校验）。
+    brandvault_verify_ssl: bool = True
     #: 单次 HTTP 调用超时（秒）；渲染是异步的，这里不是渲染时长
     brandvault_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     #: 出片轮询间隔与总上限（秒）。超时 = 可重试失败（同 request_id 重投不会重复渲染）

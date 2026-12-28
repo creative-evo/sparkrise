@@ -92,12 +92,14 @@ class BrandvaultClient:
         self._token = _secret(settings.brandvault_api_token)
         self._timeout = float(settings.brandvault_timeout_seconds)
         self._transport = transport
+        self._verify = bool(getattr(settings, "brandvault_verify_ssl", True))
         self._download_prefix = getattr(settings, "brandvault_download_prefix", "")
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url=self._base, timeout=httpx.Timeout(self._timeout), transport=self._transport,
             headers={"Authorization": f"Bearer {self._token}"}, follow_redirects=False,
+            verify=self._verify,
         )
 
     async def _request(self, method: str, path: str, *, json: Any = None) -> dict[str, Any]:
