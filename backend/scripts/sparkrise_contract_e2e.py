@@ -2,7 +2,12 @@
 
 用法（在 sparkrise/backend 的 venv 里跑，brandvault 先起好，素材 HTTP 服务在 127.0.0.1:8099 提供 clip.mp4）：
   .venv/bin/python scripts/sparkrise_contract_e2e.py http://127.0.0.1:8080 <token> <含 clip.mp4 的目录>
-2026-12-28 对 sparkrise main 91a2404：16/16 通过。
+
+可选 env：
+  E2E_SOURCE_URL      B02 入库的 source_url（默认 http://127.0.0.1:8099/clip.mp4）；对 OSS 版 brandvault 传 OSS 预签名 URL
+  E2E_DOWNLOAD_PREFIX 成片 307 下载的前缀（默认 OSS 公网桶 https://sparkrise-assets.oss-cn-shanghai.aliyuncs.com/；
+                      brandvault 用本地存储时设为空 E2E_DOWNLOAD_PREFIX= 即不校验重定向）
+2026-12-28 对 sparkrise main 91a2404：16/16 通过（brandvault OSS 版）。
 """
 import asyncio, hashlib, json, os, sys, time
 from types import SimpleNamespace
@@ -13,7 +18,8 @@ from sparkrise.modules.production.infrastructure.adapters.brandvault_render impo
 
 BASE, TOKEN, MEDIA = sys.argv[1], sys.argv[2], sys.argv[3]
 settings = SimpleNamespace(brandvault_base_url=BASE, brandvault_api_token=SecretStr(TOKEN), brandvault_timeout_seconds=60.0,
-                           brandvault_download_prefix="", brandvault_render_poll_seconds=0.5, brandvault_render_timeout_seconds=300.0)
+                           brandvault_download_prefix=os.environ.get("E2E_DOWNLOAD_PREFIX", "https://sparkrise-assets.oss-cn-shanghai.aliyuncs.com/"),
+                           brandvault_render_poll_seconds=0.5, brandvault_render_timeout_seconds=300.0)
 results = []
 def ok(name, cond, detail=""):
     results.append((name, bool(cond), detail)); print(("PASS " if cond else "FAIL ") + name, detail if not cond else "")
