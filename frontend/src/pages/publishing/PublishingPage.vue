@@ -1274,8 +1274,8 @@ async function requestExport(formats: string[], label: string): Promise<void> {
       newIdempotencyKey(),
     )
     flash(
-      `${label}已登记（记录 ${accepted.record_id}，格式 ${accepted.formats.join('/')}，状态 待生成）。` +
-        '本仓 asset 侧没有导出执行器，记录会停在「待生成」，文件不会自动产出——这一点如实告知，不当成已导出。',
+      `${label}已登记（记录 ${accepted.record_id}，格式 ${accepted.formats.join('/')}）。` +
+        '素材包正在后台生成，生成完成后可在导出记录里下载（导出不等于平台已发布）。',
     )
   } catch (error) {
     fail(error)

@@ -245,15 +245,38 @@ export interface AssetExportAccepted {
   formats: string[]
 }
 
+/** AS-28 导出记录查询（GET /export-requests/{record_id}）。 */
+export interface AssetExportStatus {
+  record_id: string
+  status: string
+  formats: string[]
+  size_bytes?: number | null
+  download_url?: string | null
+  download_expires_at?: string | null
+}
+
 /**
  * `AS-28` 导出申请（202，`status=pending`）。
  *
- * **只是登记**：本仓 asset 侧没有导出执行器，记录会停在 `pending`，
- * 文件不会自动生成。页面按这个事实写文案，不写「已导出」。
+ * 受理后由 `asset.export` run 真产出素材包；查询与下载走
+ * {@link getAssetExportStatus}（`completed` 才给签名 URL）。
  */
 export function requestAssetExport(
   body: AssetExportRequest,
   idempotencyKey: string,
 ): Promise<AssetExportAccepted> {
   return api.post<AssetExportAccepted>(`${ASSET_BASE}/export-requests`, body, { idempotencyKey })
+}
+
+/**
+ * `AS-28` 落地：查导出记录状态与下载地址。
+ *
+ * 只有 `completed` 才给 `download_url`（签名短时效）；`pending` 是「导出中」，
+ * `failed` 是「失败」。调用方按状态轮询，不要用一次 GET 的 `pending` 当终态。
+ */
+export function getAssetExportStatus(
+  recordId: string,
+  signal?: AbortSignal,
+): Promise<AssetExportStatus> {
+  return api.get<AssetExportStatus>(`${ASSET_BASE}/export-requests/${recordId}`, { signal })
 }

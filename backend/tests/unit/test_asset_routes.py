@@ -252,6 +252,7 @@ class TestRoutesRegistered:
             (("PATCH",), "/api/v1/asset/artifacts/{artifact_id}"),
             (("POST",), "/api/v1/asset/download-grants"),
             (("POST",), "/api/v1/asset/export-requests"),
+            (("GET",), "/api/v1/asset/export-requests/{record_id}"),
             (("POST",), "/api/v1/asset/preview-3d-requests"),
             # AS-30 ~ AS-38
             (("GET",), "/api/v1/asset/hierarchy-schemas"),
@@ -280,7 +281,7 @@ class TestRoutesRegistered:
         本仓唯一的例外是清空回收站（批量 purge，见上方 expected 里的说明）：
         它由原型 `emptyRecycle` 按钮驱动，且复用 `AS-13` purge 的落地方式。
         """
-        expected_count = 62
+        expected_count = 63
         assert len(_routes()) == expected_count, [
             r.path for r in _routes()
         ]
@@ -686,24 +687,23 @@ class TestBusinessRules:
         assert _has(src, "status='pending'"), "受理时必须是 pending，不能报成已完成"
         assert "authorization_snapshot" in src, "必须冻结申请当时的授权快照"
 
-    def test_as28_status_query_is_a_known_contract_gap(self) -> None:
-        """`AS-28` 的状态查询是**契约缺口**，不是可以顺手补的接口（`UE-export-01`）。
+    def test_as28_status_query_is_contracted_and_implemented(self) -> None:
+        """`AS-28` 状态查询已补登记（CHG-022）：GET 落地，`completed` 才给签名 URL。
 
-        `03` §2 的 AS-28 只定义了 `POST /export-requests`，没有定义对应的
-        `GET` 查询。所以本项不能靠"加一个 GET 路由"解决——那属于私自发接口，
-        会撞 `test_no_extra_asset_paths`（路径集合必须与 03 §2 完全一致）。
-
-        正确路径：先在 `03-技术方案.md` 补登记查询接口，再实现。
-        在此之前，导出记录确实只能停在 pending——这条测试锁住的就是
-        「不要偷偷加接口」，而不是「这个缺口不存在」。
+        原 ``UE-export-01`` 时 AS-28 只有 POST，``record_id`` 无查询入口。
+        CHG-022 已补登记 ``GET /export-requests/{record_id}``（03 §2），
+        且下载只在 ``completed`` 时给（复用 ``ExportRecordPort.describe``，
+        `AS-27` 同口径）。这条锁的是「查询入口真的存在」，不再是「不许加」。
         """
         import inspect
 
         src = inspect.getsource(artifacts)
-        assert "get_export_request" not in src, (
-            "契约里没有这个 GET，不能私自发接口；要加先改 03 §2"
+        assert "get_export_request" in src, (
+            "AS-28 落地后必须有 record_id 的查询/下载入口"
         )
-        # 但仓储层的查询能力存在（将来补契约后直接可用）
+        # 下载只读：走 ExportRecordPort.describe（completed 才 presign）
+        assert "describe" in src
+
         from sparkrise.modules.asset.infrastructure.persistence.artifact_repository import (
             ExportRepository,
         )

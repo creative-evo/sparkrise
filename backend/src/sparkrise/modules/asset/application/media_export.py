@@ -1,27 +1,24 @@
-"""分发「人工导出」素材包的**渲染器**（DS-06 落地，W4）。
+"""素材包渲染器（DS-06 / AS-28 共用；caption 可选）。
 
-## 与 plan ``export_render`` 的分工
+## 为什么放在 asset
 
-plan 的导出产物是 `.docx`/`.xlsx`（计划文档），这里的产物是**发布素材包**：
-视频 + 可选封面 + 可复制的标题/正文/话题。两者都遵守「纯函数，只做
-数据 → 字节」——执行器负责读媒体、写对象存储、登记导出记录，渲染不碰 DB、
-不碰对象存储、不读配置，因此可以脱离 MySQL/MinIO 全量测。
+「视频 + 可选封面 + 可选 caption 文本」打包成 mp4/zip 是**通用媒体产物渲染**，
+归属 asset 域（asset 拥有成品对象与导出记录）。distribution 的 DS-06 与 asset
+的 AS-28 都从这里取渲染器，依赖方向是 distribution→asset（与 ExportRecordPort
+同向），不出现 asset→distribution 的反向依赖。
 
 ## 支持与不支持
 
-``ManualExportRequest.format`` 白名单是 ``mp4|zip|pdf``。本仓**只实现**
-``mp4``（原视频字节）与 ``zip``（视频 + 封面 + caption.txt）：
+- ``mp4``：视频原字节；
+- ``zip``：视频 + 可选封面 + 可选 caption.txt（caption 为空则不塞该条目）；
+- ``pdf`` 对应图文导出（后置），**没有渲染器 → 显式抛 ``ValueError``**，
+  不静默产出空文件或改扩展名冒充成功（执行器交给 ``run_dispatch`` 的
+  ``retry_or_dead``，run 落 ``dead`` 可 grep）。
 
-- ``pdf`` 对应图文（有序图片组）的导出，图文按用户裁决**后置**，所以这里
-  没有渲染器——**显式失败**（抛 ``ValueError``），不静默产出空文件或
-  改扩展名冒充成功。执行器把异常交给 ``run_dispatch`` 的 ``retry_or_dead``，
-  run 落 ``dead``，运维 grep 得到「这个格式还没有渲染器」。
+## 为什么 zip 里固定时间戳
 
-## 为什么 zip 里的条目用固定时间戳
-
-``ZIP_DEFLATED`` + 固定 ``date_time``：同样的输入产出**同样的字节**，
-导出重试不会产生「内容相同但哈希不同」的产物（与 plan ``export_render``
-同口径，测试可比对两次渲染的一致性）。
+``ZIP_DEFLATED`` + 固定 ``date_time``：同样输入产出**同样字节**，导出重试
+不会产生「内容相同但哈希不同」的产物（与 plan ``export_render`` 同口径）。
 """
 
 from __future__ import annotations
@@ -36,7 +33,7 @@ SUPPORTED_FORMATS: dict[str, tuple[str, str]] = {
     "zip": ("zip", "application/zip"),
 }
 
-#: 视频条目在 zip 里的固定文件名（发布素材包只可能有一个视频）。
+#: zip 条目名（发布素材包只可能有一个视频 / 一个封面 / 一个文案）。
 _VIDEO_ENTRY = "video.mp4"
 _COVER_ENTRY = "cover.jpg"
 _CAPTION_ENTRY = "caption.txt"
@@ -47,13 +44,13 @@ def render_publish_export(
     export_format: str,
     video: Any,
     cover: Any,
-    caption: dict[str, Any] | None,
+    caption: dict[str, Any] | None = None,
 ) -> tuple[bytes, str, str]:
-    """按 ``export_format`` 渲染发布素材包，返回 ``(字节, 内容类型, 扩展名)``。
+    """按 ``export_format`` 渲染素材包，返回 ``(字节, 内容类型, 扩展名)``。
 
-    - ``video`` / ``cover``：media_loader 给的 ``{"filename", "content"}``
-      或裸 ``bytes``（content 是字节）；
-    - ``caption``：``{"title", "description", "tags"}``；
+    - ``video`` / ``cover``：``{"filename", "content"}`` 或裸 ``bytes``；
+    - ``caption``：``{"title", "description", "tags"}``，None/空则 zip 不含
+      caption.txt（AS-28 不传文案，DS-06 传）；
     - 不支持的格式**抛 ``ValueError``**（见模块 docstring）。
     """
     fmt = str(export_format).strip().lower()
@@ -72,14 +69,16 @@ def render_publish_export(
     if fmt == "mp4":
         return video_bytes, content_type, ext
 
-    # zip：视频 + 可选封面 + caption.txt
+    # zip：视频 + 可选封面 + 可选 caption.txt
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         _writestr(zf, _VIDEO_ENTRY, video_bytes)
         cover_bytes = _bytes_of(cover)
         if cover_bytes is not None:
             _writestr(zf, _COVER_ENTRY, cover_bytes)
-        _writestr(zf, _CAPTION_ENTRY, _caption_text(caption).encode("utf-8"))
+        caption_text = _caption_text(caption)
+        if caption_text:
+            _writestr(zf, _CAPTION_ENTRY, caption_text.encode("utf-8"))
     return buf.getvalue(), content_type, ext
 
 
@@ -90,7 +89,7 @@ def _writestr(zf: zipfile.ZipFile, name: str, content: bytes) -> None:
 
 
 def _bytes_of(value: Any) -> bytes | None:
-    """media_loader 的 ``{filename, content}`` 或裸 ``bytes`` → 字节；拿不到返回 None。"""
+    """``{filename, content}`` 或裸 ``bytes`` → 字节；拿不到返回 None。"""
     if value is None:
         return None
     if isinstance(value, (bytes, bytearray)):
@@ -107,7 +106,7 @@ def _bytes_of(value: Any) -> bytes | None:
 
 
 def _caption_text(caption: dict[str, Any] | None) -> str:
-    """caption → 可逐段复制的纯文本（标题/正文/话题分开，空段省略）。"""
+    """caption → 可逐段复制的纯文本；空 caption 返回空串（zip 不含该条目）。"""
     cap = caption if isinstance(caption, dict) else {}
     title = _text(cap.get("title"))
     description = _text(cap.get("description"))
@@ -119,7 +118,7 @@ def _caption_text(caption: dict[str, Any] | None) -> str:
     if description:
         lines.append(f"正文：{description}")
     if tags:
-        lines.append("话题：" + " ".join(t for t in tags if _text(t)))
+        lines.append("话题：" + " ".join(tags))
     return "\n".join(lines) + ("\n" if lines else "")
 
 

@@ -51,9 +51,7 @@ from sparkrise.common.storage import (
     build_object_storage,
 )
 from sparkrise.common.workflow import WorkflowRunRepository
-from sparkrise.modules.distribution.application.publish_export import (
-    render_publish_export,
-)
+from sparkrise.modules.asset.application.media_export import render_publish_export
 from sparkrise.modules.distribution.application.tasks import handle_publish
 from sparkrise.modules.distribution.infrastructure.adapters.media_loader import (
     build_media_loader,

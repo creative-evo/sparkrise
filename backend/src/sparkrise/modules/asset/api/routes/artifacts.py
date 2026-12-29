@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
@@ -41,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sparkrise.common.auth.capabilities import Capability
 from sparkrise.common.contracts.errors import (
     ConflictError,
+    DependencyUnavailableError,
     NotFoundError,
     ReasonCode,
     ValidationError,
@@ -48,6 +50,7 @@ from sparkrise.common.contracts.errors import (
 from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.common.storage import assert_owns_key
+from sparkrise.common.workflow import WorkflowRunRepository
 from sparkrise.modules.asset.api.routes.shared import (
     Page,
     current_scope,
@@ -209,6 +212,21 @@ class ExportAcceptedView(BaseModel):
     accepted: bool
     idempotent: bool
     formats: list[str]
+
+
+class ExportStatusView(BaseModel):
+    """`AS-28` 导出记录查询（状态 + 下载地址）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    record_id: str
+    #: ``pending`` / ``completed`` / ``failed``
+    status: str
+    formats: list[str]
+    size_bytes: int | None = None
+    #: 只有 ``completed`` 才非空（签名短时效）
+    download_url: str | None = None
+    download_expires_at: datetime | None = None
 
 
 class Preview3DRequest(BaseModel):
@@ -568,6 +586,33 @@ async def create_export_request(
             authorization_snapshot=snapshot,
             status="pending",
         )
+
+        # AS-28 落地：起 asset.export run（同 command_id，执行器经
+        # get_record_by_command_id 定位记录；run 落 queued 即派发 sr.run.dispatch.asset）
+        await WorkflowRunRepository("asset").start(
+            db,
+            tenant_id=scope.tenant_id,
+            run_type="asset.export",
+            aggregate_type="asset_export_record",
+            aggregate_id=str(created["record_id"]),
+            aggregate_revision=1,
+            command_id=command_id,
+            input_payload={
+                "record_id": str(created["record_id"]),
+                "source_service": body.source_service,
+            },
+            max_steps=5,
+            max_tokens=1,
+            max_cost=Decimal("0"),
+            workspace_id=workspace_of(scope),
+            library_id=lib,
+            business_node_id=body.business_node_id,
+            scope_snapshot={
+                "tenant_id": scope.tenant_id,
+                "workspace_id": workspace_of(scope),
+                "library_id": lib,
+            },
+        )
         await db.commit()
 
     return ExportAcceptedView(
@@ -576,6 +621,35 @@ async def create_export_request(
         accepted=True,
         idempotent=bool(created.get("idempotent")),
         formats=body.formats,
+    )
+
+
+@router.get("/export-requests/{record_id}", response_model=ExportStatusView)
+async def get_export_request(record_id: str, request: Request) -> ExportStatusView:
+    """`AS-28` 落地：查导出记录状态与下载地址（completed 才给签名 URL）。"""
+    scope = current_scope(request)
+    scope.require(Capability.DATA_VIEW_EXPORT)
+
+    state = getattr(request.app.state, "sr", None)
+    ports = getattr(state, "ports", None)
+    port = getattr(ports, "export_records", None) if ports is not None else None
+    if port is None:
+        raise DependencyUnavailableError(
+            message="跨模块导出端口未装配（DB 未就绪或装配失败），导出查询不可用",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+
+    view = await port.describe(tenant_id=scope.tenant_id, record_id=record_id)
+    if view is None:
+        raise NotFoundError(message="导出记录不存在")
+
+    return ExportStatusView(
+        record_id=record_id,
+        status=str(view.status),
+        formats=list(view.formats),
+        size_bytes=view.size_bytes,
+        download_url=view.download_url,
+        download_expires_at=view.download_expires_at,
     )
 
 

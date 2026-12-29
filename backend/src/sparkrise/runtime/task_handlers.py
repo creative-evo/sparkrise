@@ -224,6 +224,12 @@ RUN_EXECUTOR_MAP: dict[tuple[str, str], tuple[str, str]] = {
         "sparkrise.modules.asset.application.run_executor",
         "execute_asset_compliance_run",
     ),
+    # AS-28 落地（W4）：导出 → 读成品 → 渲染素材包 → 落对象存储 → 登记完成。
+    # 只在 asset 域内（读成品、渲染、complete_export），无跨模块依赖。
+    ("asset", "asset.export"): (
+        "sparkrise.modules.asset.application.run_executor",
+        "execute_asset_export_run",
+    ),
     # ---- distribution ----
     ("distribution", "publish"): (
         "sparkrise.modules.distribution.application.run_executor",

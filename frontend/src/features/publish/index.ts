@@ -3,6 +3,7 @@
  */
 
 export {
+  getAssetExportStatus,
   getContentItem,
   getPublishRun,
   getPublishRuns,
@@ -18,7 +19,12 @@ export {
   requestManualExport,
   requestReconciliation,
 } from './api'
-export type { AssetExportAccepted, AssetExportRequest, ContentCandidate } from './api'
+export type {
+  AssetExportAccepted,
+  AssetExportRequest,
+  AssetExportStatus,
+  ContentCandidate,
+} from './api'
 export {
   PLATFORM_OPTIONS_KEYS,
   PLATFORM_ORDER,

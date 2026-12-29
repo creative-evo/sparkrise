@@ -43,8 +43,20 @@ from typing import Any
 
 from sqlalchemy import text
 
-from sparkrise.common.contracts.errors import NotFoundError, ValidationError
+from sparkrise.common.config.settings import get_settings
+from sparkrise.common.contracts.errors import (
+    DependencyUnavailableError,
+    NotFoundError,
+    ReasonCode,
+    ValidationError,
+)
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.storage import (
+    EXPORT_FILE_BUCKET,
+    ObjectStoragePort,
+    build_object_key,
+    build_object_storage,
+)
 from sparkrise.common.workflow import WorkflowRunRepository
 from sparkrise.modules.asset.application.compliance import (
     RULE_VERSION,
@@ -52,12 +64,21 @@ from sparkrise.modules.asset.application.compliance import (
     ReviewInput,
     evaluate,
 )
+from sparkrise.modules.asset.application.exporting import complete_export
+from sparkrise.modules.asset.application.media_export import render_publish_export
 from sparkrise.modules.asset.application.tasks import handle_parse
+from sparkrise.modules.asset.infrastructure.persistence.artifact_repository import (
+    ArtifactRepository,
+    ExportRepository,
+)
 from sparkrise.modules.asset.infrastructure.persistence.processing_repository import (
     ParseTaskRepository,
 )
 from sparkrise.modules.asset.infrastructure.persistence.profile_repository import (
     BrandProfileRepository,
+)
+from sparkrise.modules.asset.infrastructure.persistence.repositories import (
+    ObjectManifestRepository,
 )
 
 log = get_logger("asset.run_executor")
@@ -526,4 +547,255 @@ async def execute_asset_compliance_run(
     }
 
 
-__all__ = ["execute_asset_parse_run", "execute_asset_compliance_run"]
+# ---------------------------------------------------------------------------
+# asset.export（AS-28 落地：读成品 → 渲染素材包 → 落对象存储 → 登记完成）
+# ---------------------------------------------------------------------------
+
+#: 导出目标存储注入点（与 plan/distribution 执行器同构）。
+_STORAGE_FACTORY: Any = None
+_STORAGE: ObjectStoragePort | None = None
+_STORAGE_RESOLVED = False
+
+
+def set_storage_factory(factory: Any) -> None:
+    """注入导出对象存储工厂（**测试用**，必须在 reset 之后调用）。"""
+    global _STORAGE_FACTORY, _STORAGE, _STORAGE_RESOLVED
+    _STORAGE_FACTORY = factory
+    _STORAGE = None
+    _STORAGE_RESOLVED = False
+
+
+def reset_storage_factory() -> None:
+    global _STORAGE_FACTORY, _STORAGE, _STORAGE_RESOLVED
+    _STORAGE_FACTORY = None
+    _STORAGE = None
+    _STORAGE_RESOLVED = False
+
+
+def _export_storage() -> ObjectStoragePort:
+    """取导出目标存储。拿不到就显式失败（导出的全部价值就是那个文件）。"""
+    global _STORAGE, _STORAGE_RESOLVED
+    if _STORAGE_RESOLVED and _STORAGE is not None:
+        return _STORAGE
+    _STORAGE_RESOLVED = True
+    if _STORAGE_FACTORY is not None:
+        _STORAGE = _STORAGE_FACTORY()
+    else:
+        _STORAGE = build_object_storage(get_settings())
+    if _STORAGE is None:
+        raise DependencyUnavailableError(
+            message="对象存储不可用：导出无法产出文件（不写假产物）",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+    return _STORAGE
+
+
+async def _read_artifact_object(
+    session: Any,
+    settings: Any,
+    *,
+    tenant_id: str,
+    object_id: Any,
+    object_key: Any,
+    label: str,
+) -> dict[str, Any]:
+    """读单个成品对象：manifest 校验 → location → select_storage → get_object。
+
+    返回 ``{"filename": str, "content": bytes}``；任何一步失败抛异常（执行器
+    交给 run_dispatch 落 retrying/dead，不产出半成品）。
+    """
+    from sparkrise.modules.asset.application.object_location import select_storage
+
+    if not object_id or not object_key:
+        raise ValidationError(message=f"导出{label}缺少对象引用")
+
+    repo = ObjectManifestRepository()
+    manifest = await repo.get(session, tenant_id=tenant_id, object_id=str(object_id))
+    if manifest is None:
+        raise ValidationError(message=f"导出{label}对象清单不存在")
+    if manifest["status"] != "active":
+        raise ValidationError(message=f"导出{label}对象清单未激活")
+    if manifest["bucket_alias"] != "artifact":
+        raise ValidationError(message=f"导出{label}对象不在成品桶")
+    if manifest["object_key"] != object_key:
+        raise ValidationError(message=f"导出{label}对象键不一致")
+    location = await repo.location(session, manifest=manifest)
+    if location is None:
+        raise ValidationError(message=f"导出{label}对象缺少物理位置")
+
+    storage = select_storage(settings, manifest["bucket_alias"], location)
+    content = await storage.get_object(
+        bucket=manifest["bucket_alias"], object_key=object_key
+    )
+    return {"filename": _basename(object_key), "content": content}
+
+
+def _basename(object_key: Any) -> str:
+    text = str(object_key)
+    return text.rsplit("/", 1)[-1] if "/" in text else text
+
+
+async def execute_asset_export_run(
+    session: Any,
+    run: dict[str, Any],
+    envelope: Any,
+    ctx: Any = None,
+    *,
+    lease: dict[str, Any],
+) -> dict[str, Any]:
+    """``asset.export``：读成品 → 渲染素材包 → 落对象存储 → 登记完成。
+
+    ## 记录怎么找到
+
+    AS-28 建记录时把 ``command_id`` 与 run 的 ``command_id`` 设为同一个幂等键，
+    ``get_record_by_command_id`` 命中 ``uk (tenant_id, command_id)``。
+
+    ## 只服务 source_service=distribution
+
+    其它 source（如 products 的 docx/xlsx）本仓还没有渲染器，**显式失败**，
+    不产出空文件冒充成功（与 plan ``execute_export_run`` 同口径）。
+    """
+    tenant_id = str(run["tenant_id"])
+    run_id = str(run["run_id"])
+    command_id = str(run.get("command_id") or "")
+    if not command_id:
+        raise NotFoundError(
+            message=f"导出 run {run_id} 没有 command_id，无法定位导出记录"
+        )
+
+    exports = ExportRepository()
+    record = await exports.get_record_by_command_id(
+        session, tenant_id=tenant_id, command_id=command_id
+    )
+    if record is None:
+        raise NotFoundError(
+            message=(
+                f"导出 run {run_id} 找不到对应的导出记录"
+                f"（command_id={command_id}）；不产出无人认领的文件"
+            )
+        )
+
+    source = dict(record.get("source_snapshot") or {})
+    if str(source.get("source_service") or "") != "distribution":
+        raise ValidationError(
+            message=f"导出记录 source_service={source.get('source_service')!r} 本仓还没有渲染器"
+        )
+    artifact_id = str(record.get("artifact_id") or "")
+    if not artifact_id:
+        raise NotFoundError(
+            message=f"导出记录 {record['record_id']} 缺少 artifact_id"
+        )
+
+    formats = record.get("formats") or []
+    export_format = str(formats[0]) if formats else ""
+    if not export_format:
+        raise NotFoundError(message=f"导出记录 {record['record_id']} 缺少 formats")
+
+    settings = get_settings()
+    artifacts = ArtifactRepository()
+    artifact = await artifacts.get(
+        session, tenant_id=tenant_id, artifact_id=artifact_id
+    )
+    if artifact is None or artifact["deleted_at"] is not None:
+        raise NotFoundError(message=f"成品 {artifact_id} 不存在，无法导出")
+    if artifact["status"] != "ready" or artifact["archived"]:
+        raise ValidationError(message="成品不是可导出状态（未就绪/已归档）")
+
+    video = await _read_artifact_object(
+        session,
+        settings,
+        tenant_id=tenant_id,
+        object_id=artifact.get("object_id"),
+        object_key=artifact.get("file_key"),
+        label="视频",
+    )
+    cover = None
+    if artifact.get("cover_key") and artifact.get("cover_object_id"):
+        cover = await _read_artifact_object(
+            session,
+            settings,
+            tenant_id=tenant_id,
+            object_id=artifact.get("cover_object_id"),
+            object_key=artifact.get("cover_key"),
+            label="封面",
+        )
+
+    body, content_type, ext = render_publish_export(
+        export_format=export_format,
+        video=video,
+        cover=cover,
+        caption=None,
+    )
+
+    storage = _export_storage()
+    object_key = build_object_key(
+        bucket=EXPORT_FILE_BUCKET, tenant_id=tenant_id, ext=ext
+    )
+    await storage.put_object(
+        bucket=EXPORT_FILE_BUCKET,
+        object_key=object_key,
+        body=body,
+        content_type=content_type,
+    )
+    size_bytes = len(body)
+    log.info(
+        "素材包已写入对象存储",
+        extra=log_extra(
+            event_name="asset.export.stored",
+            operation_id=run_id,
+            safe_reason=f"{ext},{size_bytes}",
+        ),
+    )
+
+    object_id = await ObjectManifestRepository().register(
+        session,
+        tenant_id=tenant_id,
+        workspace_id=str(record["workspace_id"]),
+        library_id=str(record["library_id"]),
+        bucket_alias=EXPORT_FILE_BUCKET,
+        object_key=object_key,
+        purpose="export",
+        owner_service="asset",
+        size_bytes=size_bytes,
+        mime=content_type,
+        status="active",
+    )
+    await complete_export(
+        session,
+        tenant_id=tenant_id,
+        record_id=str(record["record_id"]),
+        file_key=object_key,
+        size_bytes=size_bytes,
+        object_id=object_id,
+    )
+
+    await WorkflowRunRepository("asset").finish(
+        session,
+        tenant_id=tenant_id,
+        run_id=run_id,
+        lease_epoch=int(lease["lease_epoch"]),
+        status="succeeded",
+        from_status="running",
+        result_ref=object_key,
+    )
+    log.info(
+        "导出 run 已收尾",
+        extra=log_extra(event_name="asset.run.succeeded", operation_id=run_id),
+    )
+    return {
+        "status": "succeeded",
+        "run_status": "succeeded",
+        "record_id": str(record["record_id"]),
+        "object_key": object_key,
+        "size_bytes": size_bytes,
+        "export_format": export_format,
+    }
+
+
+__all__ = [
+    "execute_asset_export_run",
+    "execute_asset_compliance_run",
+    "execute_asset_parse_run",
+    "reset_storage_factory",
+    "set_storage_factory",
+]

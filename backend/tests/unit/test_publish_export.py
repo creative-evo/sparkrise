@@ -11,7 +11,7 @@ import zipfile
 
 import pytest
 
-from sparkrise.modules.distribution.application.publish_export import (
+from sparkrise.modules.asset.application.media_export import (
     render_publish_export,
 )
 
@@ -82,12 +82,14 @@ class TestZip:
         assert "video.mp4" in names
         assert "caption.txt" in names
 
-    def test_zip_without_caption_still_packs_caption_txt(self) -> None:
-        # caption.txt 恒在（即使空）：手机端逐段复制的文案位必须稳定存在
+    def test_zip_without_caption_omits_caption_txt(self) -> None:
+        # caption 为空（AS-28 不传文案）→ 不塞 caption.txt
         body, _, _ = render_publish_export(
             export_format="zip", video=_dict_media(VIDEO), cover=None, caption=None
         )
-        assert "caption.txt" in zipfile.ZipFile(io.BytesIO(body)).namelist()
+        names = zipfile.ZipFile(io.BytesIO(body)).namelist()
+        assert "caption.txt" not in names
+        assert "video.mp4" in names
 
     def test_zip_deterministic_bytes(self) -> None:
         a, _, _ = render_publish_export(
