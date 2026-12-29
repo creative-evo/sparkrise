@@ -2,6 +2,8 @@ import { createHmac } from 'node:crypto'
 
 import { expect, test } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * 管理端真实登录 spec（远程 47.117.60.42）。
  *
@@ -15,10 +17,6 @@ import { expect, test } from '@playwright/test'
 
 const SERVER = '47.117.60.42'
 const CONSOLE = 'https://console.localhost'
-const USERNAME = 'test-op'
-const PASSWORD = 'Test#12345'
-// Keycloak 的 TOTP secret 是 base62（不是 base32），须用其 ASCII 字节做 HMAC key
-const OTP_SECRET = 'CmptP3Mc9m3yHgE2znMN'
 
 function totp(secret: string, nowMs = Date.now()): string {
   const counter = Math.floor(nowMs / 1000 / 30)
@@ -40,6 +38,9 @@ test.use({
 })
 
 test('管理端 OIDC 登录：密码 + TOTP → 进入运营后台 /tenants', async ({ page }) => {
+  const username = requiredEnv('E2E_ADMIN_USER')
+  const password = requiredEnv('E2E_ADMIN_PASSWORD')
+  const otpSecret = requiredEnv('E2E_ADMIN_OTP_SECRET')
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(String(e.message)))
 
@@ -47,13 +48,13 @@ test('管理端 OIDC 登录：密码 + TOTP → 进入运营后台 /tenants', as
   // 前端登录守卫 → OIDC 起点 → Keycloak 登录页
   await page.waitForSelector('#username', { timeout: 20_000 })
 
-  await page.fill('#username', USERNAME)
-  await page.fill('#password', PASSWORD)
+  await page.fill('#username', username)
+  await page.fill('#password', password)
   await page.click('#kc-login, input[type=submit]')
 
   // 密码通过 → TOTP 输入页（test-op 已配 TOTP，不再走 setup）
   await page.waitForSelector('#otp', { timeout: 20_000 })
-  await page.fill('#otp', totp(OTP_SECRET))
+  await page.fill('#otp', totp(otpSecret))
   await page.click('#kc-login, input[type=submit]')
 
   // 回调 → acr=2 MFA 放行 → 303 进后台 /tenants
