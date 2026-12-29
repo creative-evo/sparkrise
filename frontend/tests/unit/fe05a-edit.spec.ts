@@ -844,7 +844,7 @@ describe('确认成品：锁 revision + 指纹', () => {
 // ---------------------------------------------------------------------------
 
 describe('局部再生：父 revision 绑定 + 无报价不提交', () => {
-  it('提交带报价时的 revision（当前看到的），并原样带定价与点数', async () => {
+  it('执行器未落地 → 即使取到报价，提交也禁用，一个再生请求都不发', async () => {
     postMock.mockImplementation(async (path: string) =>
       path === '/api/v1/account/points-quotes' ? QUOTE : REGEN_ACCEPTED,
     )
@@ -855,28 +855,16 @@ describe('局部再生：父 revision 绑定 + 无报价不提交', () => {
     await flushPromises()
     await actionButton(wrapper, '获取报价')?.trigger('click')
     await flushPromises()
-    await actionButton(wrapper, '局部重生成')?.trigger('click')
+    const submit = actionButton(wrapper, '局部重生成')
+    expect(submit?.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('后端尚未实现')
+    await submit?.trigger('click')
     await flushPromises()
-    await flushPromises()
-
-    const calls = shotPosts()
-    expect(calls).toHaveLength(1)
-    const [path, body, options] = calls[0] as [
-      string,
-      Record<string, unknown>,
-      { idempotencyKey?: string },
-    ]
-    expect(path).toBe('/api/v1/production/edit-versions/edit-1/shot-regeneration-requests')
-    expect(body.parent_edit_revision).toBe('5')
-    expect(body.shot_id).toBe('shot-7')
-    expect(body.pricing_policy_id).toBe('policy-shot')
-    expect(body.quoted_points).toBe(8)
-    expect(options.idempotencyKey).toBeTruthy()
-    expect(wrapper.text()).toContain('已受理')
+    expect(shotPosts()).toHaveLength(0)
     wrapper.unmount()
   })
 
-  it('没有报价 → 提交按钮禁用，一个再生请求都不发', async () => {
+  it('执行器未落地 → 提交按钮禁用，写明「后端尚未实现」', async () => {
     const { wrapper } = await mountPage()
     await tabButton(wrapper, '局部重生成')?.trigger('click')
     await flushPromises()
@@ -884,7 +872,7 @@ describe('局部再生：父 revision 绑定 + 无报价不提交', () => {
     await flushPromises()
     const submit = actionButton(wrapper, '局部重生成')
     expect(submit?.attributes('disabled')).toBeDefined()
-    expect(wrapper.text()).toContain('尚未取得报价')
+    expect(wrapper.text()).toContain('后端尚未实现')
     await submit?.trigger('click')
     await flushPromises()
     expect(shotPosts()).toHaveLength(0)

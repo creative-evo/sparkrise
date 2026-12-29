@@ -74,24 +74,12 @@ export function useRegenerateShot(deps: UseRegenerateShotDeps) {
   const busy = computed(() => phase.value === 'quoting' || phase.value === 'submitting')
   const policyMissing = computed(() => failure.value === 'policy_missing')
 
-  /** 没有报价 / revision 已变 / 没有 shot_id → 都不能提交。 */
-  const canSubmit = computed(
-    () =>
-      Boolean(quote.value) &&
-      Boolean(shotId.value.trim()) &&
-      idempotencyKey.value !== null &&
-      boundRevision.value !== null &&
-      deps.revision() === boundRevision.value &&
-      !busy.value,
+  // `production.regen_shot` 执行器在 `RUN_EXECUTOR_DEFERRED`：本仓没有镜头重生成
+  // 处理器。恒不可提交，避免「202 受理但什么都不发生」的假成功（与 IN-07 同理）。
+  const canSubmit = computed(() => false)
+  const submitBlockedReason = computed(
+    () => '后端尚未实现：镜头重生成处理器未落地（PR-07 无执行器），功能暂不可用',
   )
-  const submitBlockedReason = computed(() => {
-    if (!shotId.value.trim()) return '请先选择或填写要重生成的镜头（shot_id）'
-    if (!quote.value) return '尚未取得报价：镜头重生成必须带定价策略与点数'
-    if (boundRevision.value !== null && deps.revision() !== boundRevision.value) {
-      return '父版本在报价后已变化，请重新获取报价（不会自动绑到新版本）'
-    }
-    return undefined
-  })
 
   async function requestQuote(): Promise<void> {
     const editId = deps.editId()

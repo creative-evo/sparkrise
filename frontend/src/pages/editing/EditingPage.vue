@@ -1051,6 +1051,11 @@ const audioQuoteText = computed(() =>
   audioQuote.value ? `报价 ${audioQuote.value.cost_points} 点` : '',
 )
 
+// `production.audio_generate` 执行器在 `RUN_EXECUTOR_DEFERRED`：本仓没有音频重生成
+// 处理器。恒禁用，避免「202 受理但什么都不发生」的假成功（与 IN-07 同理）。
+const AUDIO_REGEN_EXECUTOR_DEFERRED_REASON =
+  '后端尚未实现：音频重生成处理器未落地（PR-08 无执行器），功能暂不可用'
+
 const audioBlockedReason = computed(() => {
   if (!canEdit.value) return '当前角色没有内容编辑能力'
   if (!view.value) return '尚未选择编辑版本'
@@ -1061,7 +1066,7 @@ const audioBlockedReason = computed(() => {
     return '父版本在报价后已变化，请重新取报价（不会自动绑到新版本）'
   }
   if (audioSubmitting.value) return '正在提交…'
-  return undefined
+  return AUDIO_REGEN_EXECUTOR_DEFERRED_REASON
 })
 
 const audioCanSubmit = computed(() => audioBlockedReason.value === undefined)
@@ -1151,7 +1156,8 @@ const audioPrimaryDisabled = computed(
     !view.value ||
     audioPolicyMissing.value ||
     audioProbing.value ||
-    audioSubmitting.value,
+    audioSubmitting.value ||
+    Boolean(audioBlockedReason.value === AUDIO_REGEN_EXECUTOR_DEFERRED_REASON),
 )
 
 async function submitAudio(kind: 'voice' | 'bgm'): Promise<void> {
