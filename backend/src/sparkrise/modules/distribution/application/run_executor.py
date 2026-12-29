@@ -37,10 +37,27 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from sparkrise.common.contracts.errors import NotFoundError
+from sparkrise.common.config.settings import get_settings
+from sparkrise.common.contracts.errors import (
+    DependencyUnavailableError,
+    NotFoundError,
+    ReasonCode,
+)
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.storage import (
+    EXPORT_FILE_BUCKET,
+    ObjectStoragePort,
+    build_object_key,
+    build_object_storage,
+)
 from sparkrise.common.workflow import WorkflowRunRepository
+from sparkrise.modules.distribution.application.publish_export import (
+    render_publish_export,
+)
 from sparkrise.modules.distribution.application.tasks import handle_publish
+from sparkrise.modules.distribution.infrastructure.adapters.media_loader import (
+    build_media_loader,
+)
 from sparkrise.modules.distribution.infrastructure.persistence.repositories import (
     PublishTaskRepository,
 )
@@ -107,4 +124,201 @@ async def execute_publish_run(
     return result
 
 
-__all__ = ["execute_publish_run"]
+# ---------------------------------------------------------------------------
+# distribution.export（DS-06 落地：读媒体 → 渲染 → 落对象存储 → asset 登记）
+# ---------------------------------------------------------------------------
+
+#: 对象存储注入点（与 plan ``execute_export_run`` / production ``tasks`` 同构）。
+#: 单测注入 ``InMemoryObjectStorage``；生产缺省按 settings 构造。
+_STORAGE_FACTORY: Any = None
+_STORAGE: ObjectStoragePort | None = None
+_STORAGE_RESOLVED = False
+
+
+def set_storage_factory(factory: Any) -> None:
+    """注入对象存储工厂（**测试用**，必须在 reset 之后调用）。"""
+    global _STORAGE_FACTORY, _STORAGE, _STORAGE_RESOLVED
+    _STORAGE_FACTORY = factory
+    _STORAGE = None
+    _STORAGE_RESOLVED = False
+
+
+def reset_storage_factory() -> None:
+    global _STORAGE_FACTORY, _STORAGE, _STORAGE_RESOLVED
+    _STORAGE_FACTORY = None
+    _STORAGE = None
+    _STORAGE_RESOLVED = False
+
+
+def _storage() -> ObjectStoragePort:
+    """取对象存储。**拿不到就显式失败**（导出的全部价值就是那个文件）。"""
+    global _STORAGE, _STORAGE_RESOLVED
+    if _STORAGE_RESOLVED and _STORAGE is not None:
+        return _STORAGE
+    _STORAGE_RESOLVED = True
+    if _STORAGE_FACTORY is not None:
+        _STORAGE = _STORAGE_FACTORY()
+    else:
+        _STORAGE = build_object_storage(get_settings())
+    if _STORAGE is None:
+        raise DependencyUnavailableError(
+            message="对象存储不可用：导出无法产出文件（不写假产物）",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+    return _STORAGE
+
+
+class ExportPortMissing(DependencyUnavailableError):
+    """worker 没有装配跨模块端口 → 导出记录无法登记。
+
+    单独一个类只为让日志/测试能点名这条依赖；语义仍是 503
+    ``DEPENDENCY_TIMEOUT``（进程装配问题，不是业务拒绝）。
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            message=(
+                "导出端口未装配：worker 启动须调用 runtime.tasks.set_ports_factory，"
+                "否则产物无法登记为 asset 导出记录"
+            ),
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+
+
+def _export_port(ctx: Any) -> Any:
+    """取 asset 的导出记录端口（``ctx.ports.export_records``）。未装配就 503。"""
+    ports = getattr(ctx, "ports", None)
+    port = getattr(ports, "export_records", None) if ports is not None else None
+    if port is None:
+        raise ExportPortMissing()
+    return port
+
+
+async def execute_export_run(
+    session: Any,
+    run: dict[str, Any],
+    envelope: Any,
+    ctx: Any = None,
+    *,
+    lease: dict[str, Any],
+) -> dict[str, Any]:
+    """``distribution.export``：读媒体 → 渲染 → 落对象存储 → asset 登记完成。
+
+    ## 记录怎么找到
+
+    导出记录在 asset 域（``asset_export_record``），``command_id`` 是两边同一个
+    幂等键（DS-06 建记录时写死），``find_by_command_id`` 命中
+    ``uk (tenant_id, command_id)``——顺带保证「导出的是建记录时冻结的版本」
+    （记录里的 ``source_snapshot`` 是建记录时写死的）。
+
+    ## 失败语义
+
+    本函数**不吞异常**：读媒体失败 / 渲染失败 / 存储不可用 / asset 登记失败
+    都抛，由 ``handle_run_dispatch`` 转 attempt failed + ``retry_or_dead``，
+    run 落 ``dead`` 可 grep。不产出空文件、不标 completed（与 plan
+    ``execute_export_run`` 同口径）。
+    """
+    tenant_id = str(run["tenant_id"])
+    run_id = str(run["run_id"])
+    command_id = str(run.get("command_id") or "")
+    if not command_id:
+        raise NotFoundError(
+            message=f"导出 run {run_id} 没有 command_id，无法定位导出记录"
+        )
+
+    port = _export_port(ctx)
+    record = await port.find_by_command_id(tenant_id=tenant_id, command_id=command_id)
+    if record is None:
+        raise NotFoundError(
+            message=(
+                f"导出 run {run_id} 找不到对应的导出记录"
+                f"（command_id={command_id}）；不产出无人认领的文件"
+            )
+        )
+
+    source = dict(record.source_snapshot or {})
+    artifact_id = str(source.get("artifact_id") or "")
+    artifact_revision = int(source.get("artifact_revision") or 1)
+    export_format = (
+        record.formats[0] if record.formats else str(source.get("export_format") or "")
+    )
+    if not artifact_id or not export_format:
+        raise NotFoundError(
+            message=(
+                f"导出记录 {record.record_id} 的 source_snapshot 不完整"
+                f"（artifact_id={artifact_id!r}, export_format={export_format!r}）"
+            )
+        )
+
+    loader = build_media_loader(get_settings())
+    bundle = await loader(
+        artifact_id=artifact_id,
+        artifact_revision=artifact_revision,
+        source_snapshot=source,
+        tenant_id=tenant_id,
+    )
+    body, content_type, ext = render_publish_export(
+        export_format=export_format,
+        video=bundle.get("video"),
+        cover=bundle.get("cover"),
+        caption=source.get("caption"),
+    )
+
+    storage = _storage()
+    object_key = build_object_key(
+        bucket=EXPORT_FILE_BUCKET, tenant_id=tenant_id, ext=ext
+    )
+    await storage.put_object(
+        bucket=EXPORT_FILE_BUCKET,
+        object_key=object_key,
+        body=body,
+        content_type=content_type,
+    )
+    size_bytes = len(body)
+    log.info(
+        "发布素材包已写入对象存储",
+        extra=log_extra(
+            event_name="distribution.export.stored",
+            operation_id=run_id,
+            safe_reason=f"{ext},{size_bytes}",
+        ),
+    )
+
+    await port.complete(
+        tenant_id=tenant_id,
+        record_id=record.record_id,
+        file_key=object_key,
+        size_bytes=size_bytes,
+        mime=content_type,
+    )
+
+    await WorkflowRunRepository("distribution").finish(
+        session,
+        tenant_id=tenant_id,
+        run_id=run_id,
+        lease_epoch=int(lease["lease_epoch"]),
+        status="succeeded",
+        from_status="running",
+        result_ref=object_key,
+    )
+    log.info(
+        "导出 run 已收尾",
+        extra=log_extra(event_name="distribution.run.succeeded", operation_id=run_id),
+    )
+    return {
+        "status": "succeeded",
+        "run_status": "succeeded",
+        "record_id": record.record_id,
+        "object_key": object_key,
+        "size_bytes": size_bytes,
+        "export_format": export_format,
+    }
+
+
+__all__ = [
+    "ExportPortMissing",
+    "execute_export_run",
+    "execute_publish_run",
+    "reset_storage_factory",
+    "set_storage_factory",
+]

@@ -11,7 +11,13 @@ export {
   listPublishableContents,
   requestAssetExport,
 } from './api'
-export { createPublishTasks, listPublishTasks, requestManualExport, requestReconciliation } from './api'
+export {
+  createPublishTasks,
+  getManualExportStatus,
+  listPublishTasks,
+  requestManualExport,
+  requestReconciliation,
+} from './api'
 export type { AssetExportAccepted, AssetExportRequest, ContentCandidate } from './api'
 export {
   PLATFORM_OPTIONS_KEYS,

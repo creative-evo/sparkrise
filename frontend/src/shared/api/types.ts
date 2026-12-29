@@ -1670,7 +1670,20 @@ export interface ManualExportView {
   accepted: boolean
   note: string
   format?: string | null
+  /** asset 导出记录 ID（DS-06 落地后返回）：轮询状态/下载地址用。 */
+  record_id?: string | null
   session?: ManualExportSession | null
+}
+
+/** DS-06 导出记录查询（GET manual-export-requests/{record_id}）。 */
+export interface ManualExportStatusView {
+  publish_id: string
+  record_id: string
+  status: 'pending' | 'completed' | 'failed' | string
+  format?: string | null
+  size_bytes?: number | null
+  download_url?: string | null
+  download_expires_at?: string | null
 }
 
 /** DS-08 候选文案请求（只读候选，不外发）。 */

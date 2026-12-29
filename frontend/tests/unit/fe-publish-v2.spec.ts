@@ -1448,11 +1448,68 @@ describe('F5 DS-06 202：session 显示到期倒计时、不伪造下载、不�
     const expiry = dialog.find('[data-testid="export-session-expires"]')
     expect(expiry.attributes('data-expires-at')).toBe(expiresAt)
     expect(text).toContain('会话剩余')
-    expect(text).toContain('下载素材文件')
-    expect(text).toContain('文件尚未生成')
+    // 旧后端形状没有 record_id：不渲染下载入口（下载走 record_id 轮询，见下一条用例）
+    expect(text).not.toContain('下载素材文件')
+    expect(text).not.toContain('文件尚未生成')
     // token 只返回一次：不渲染、不落 localStorage、不进日志
     expect(wrapper.text()).not.toContain('tok-secret-once')
     expect(window.localStorage.length).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('返回 record_id：轮询导出状态，completed 才给下载链接', async () => {
+    postMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/distribution/publish-tasks/pub_export/manual-export-requests') {
+        return {
+          publish_id: 'pub_export',
+          mode: 'manual_export',
+          status: 'queued',
+          accepted: true,
+          note: '已转导出（zip），文件由 asset 模块生成；导出不等于平台已发布',
+          format: 'zip',
+          record_id: 'exr_pub_export',
+          session: null,
+        }
+      }
+      throw new Error(`unexpected post ${path}`)
+    })
+
+    const { wrapper } = await mountPage({ accounts: [DY1], tasks: [exportable()] })
+    // 覆盖 GET：描述路径返回 completed + 下载地址，其余委托 prime 的默认 handler
+    const primeGet = getMock.getMockImplementation()!
+    getMock.mockImplementation(
+      async (path: string, opts?: { query?: Record<string, unknown> }) => {
+        if (
+          path ===
+          '/api/v1/distribution/publish-tasks/pub_export/manual-export-requests/exr_pub_export'
+        ) {
+          return {
+            publish_id: 'pub_export',
+            record_id: 'exr_pub_export',
+            status: 'completed',
+            format: 'zip',
+            size_bytes: 1234,
+            download_url: 'https://dl.example/exr_pub_export',
+            download_expires_at: new Date(Date.now() + 900_000).toISOString(),
+          }
+        }
+        return primeGet(path, opts)
+      },
+    )
+
+    await buttonsByText(wrapper, '转导出')[0].trigger('click')
+    await flushPromises()
+    const dialog = openDialog(wrapper)!
+    await dialog.find('select').setValue('zip')
+    await flushPromises()
+    await buttonsByText(wrapper, '确认转导出')[0].trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const link = dialog.find('[data-testid="download-export-file"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('https://dl.example/exr_pub_export')
+    expect(dialog.text()).toContain('素材文件已生成')
     wrapper.unmount()
   })
 

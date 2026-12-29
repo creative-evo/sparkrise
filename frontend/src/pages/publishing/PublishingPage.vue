@@ -34,6 +34,7 @@ import { CAPABILITY } from '@/shared/api/types'
 import type {
   ArtifactView,
   ContentItemView,
+  ManualExportStatusView,
   ManualExportView,
   PlatformAccountView,
   PublishBatchRequest,
@@ -83,6 +84,7 @@ import {
   presentTask,
   progressStageLabel,
   requestAssetExport,
+  getManualExportStatus,
   requestManualExport,
   requestReconciliation,
   runStatusLabel,
@@ -1114,6 +1116,9 @@ const exportBusy = ref(false)
 const exportResult = ref<ManualExportView | null>(null)
 const exportNowMs = ref(Date.now())
 let exportTimer: ReturnType<typeof setInterval> | null = null
+// DS-06 落地：导出记录状态（pending/completed/failed）与下载地址轮询
+const exportStatus = ref<ManualExportStatusView | null>(null)
+let exportPollTimer: ReturnType<typeof setInterval> | null = null
 
 function stopExportTimer(): void {
   if (exportTimer !== null) {
@@ -1130,10 +1135,46 @@ function startExportTimer(): void {
   }, 1000)
 }
 
+function stopExportPoll(): void {
+  if (exportPollTimer !== null) {
+    clearInterval(exportPollTimer)
+    exportPollTimer = null
+  }
+}
+
+async function pollExportStatus(): Promise<void> {
+  const task = exportTarget.value
+  const recordId = exportResult.value?.record_id
+  if (!task || !recordId) {
+    return
+  }
+  try {
+    const status = await getManualExportStatus(task.publish_id, recordId)
+    exportStatus.value = status
+    if (status.status === 'completed' || status.status === 'failed') {
+      stopExportPoll()
+    }
+  } catch {
+    // 单次轮询失败不打断：网络抖动不该把「导出中」错标成失败，下次再试
+  }
+}
+
+function startExportPoll(): void {
+  stopExportPoll()
+  if (exportResult.value?.record_id) {
+    void pollExportStatus()
+    exportPollTimer = setInterval(() => {
+      void pollExportStatus()
+    }, 3000)
+  }
+}
+
 function closeExportDialog(): void {
   exportTarget.value = null
   exportResult.value = null
+  exportStatus.value = null
   stopExportTimer()
+  stopExportPoll()
 }
 
 function onExportDialogOpen(open: boolean): void {
@@ -1147,7 +1188,9 @@ function openTaskExport(task: PublishTaskView): void {
   exportFormat.value = 'mp4'
   exportError.value = null
   exportResult.value = null
+  exportStatus.value = null
   stopExportTimer()
+  stopExportPoll()
 }
 
 async function submitTaskExport(): Promise<void> {
@@ -1164,9 +1207,13 @@ async function submitTaskExport(): Promise<void> {
       newIdempotencyKey(),
     )
     exportResult.value = view
+    exportStatus.value = null
     flash(`${view.note}（导出不等于平台已发布）`)
     if (view.session) {
       startExportTimer()
+    }
+    if (view.record_id) {
+      startExportPoll()
     }
     await tasksQuery.refetch()
   } catch (error) {
@@ -2096,19 +2143,32 @@ onBeforeUnmount(() => {
             <p class="small muted">
               会话令牌只在本次响应返回一次，本页只在内存持有、不展示、不落本地存储。
             </p>
-            <button
-              type="button"
-              class="link"
-              disabled
-              title="当前后端仅登记导出，素材文件由资产模块生成；文件尚未生成，不伪造下载"
-              data-testid="download-export-file"
-            >
-              下载素材文件（文件尚未生成）
-            </button>
           </div>
-          <p class="small muted">
-            当前环境后端仅登记导出（无真实文件执行器）：未拿到文件前不会显示「已下载 / 已导出」。
-          </p>
+          <div v-if="exportResult.record_id" class="session-box" data-testid="export-record-status">
+            <template v-if="exportStatus === null">
+              <p class="small muted">正在查询素材文件进度…</p>
+            </template>
+            <template v-else-if="exportStatus.status === 'pending'">
+              <p class="small muted">素材文件生成中，请稍候…</p>
+            </template>
+            <template v-else-if="exportStatus.status === 'failed'">
+              <p class="small warn-text">素材文件生成失败，请重试或联系管理员。</p>
+            </template>
+            <template v-else-if="exportStatus.status === 'completed'">
+              <p class="small">素材文件已生成。</p>
+              <a
+                v-if="exportStatus.download_url"
+                :href="exportStatus.download_url"
+                target="_blank"
+                rel="noopener"
+                class="link"
+                data-testid="download-export-file"
+              >
+                下载素材文件
+              </a>
+              <p v-else class="small warn-text">文件已生成但下载地址缺失，请稍后重新打开本弹窗查询。</p>
+            </template>
+          </div>
         </template>
       </template>
       <template #footer>

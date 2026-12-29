@@ -2,6 +2,7 @@ export {
   CAPTION_PATH,
   PUBLISH_TASKS_PATH,
   createPublishTasks,
+  getManualExportStatus,
   listPublishTasks,
   requestCaptionCandidates,
   requestManualExport,

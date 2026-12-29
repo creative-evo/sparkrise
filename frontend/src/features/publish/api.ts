@@ -40,6 +40,7 @@ const DISTRIBUTION_BASE = '/api/v1/distribution'
 
 export {
   createPublishTasks,
+  getManualExportStatus,
   listPublishTasks,
   requestManualExport,
   requestReconciliation,

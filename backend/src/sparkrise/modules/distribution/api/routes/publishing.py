@@ -41,6 +41,7 @@ import hashlib
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, Query, Request, Response
@@ -55,6 +56,7 @@ from sparkrise.common.contracts.errors import (
 )
 from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.contracts.run_refs import run_links
+from sparkrise.common.workflow import WorkflowRunRepository
 from sparkrise.modules.distribution.application.publish_rules import (
     PublishTargetV2,
     derive_publish_view,
@@ -81,6 +83,19 @@ def _brand_rule_of(request: Request) -> Any:
     if port is None:
         raise DependencyUnavailableError(
             message="跨模块品牌规则端口未装配（DB 未就绪或装配失败），禁用词校验不可用",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+        )
+    return port
+
+
+def _export_port_of(request: Request) -> Any:
+    """取 ``app/ports.py`` 装配的导出记录端口（asset 域发布，DS-06 落地）。"""
+    state = getattr(request.app.state, "sr", None)
+    ports = getattr(state, "ports", None)
+    port = getattr(ports, "export_records", None) if ports is not None else None
+    if port is None:
+        raise DependencyUnavailableError(
+            message="跨模块导出端口未装配（DB 未就绪或装配失败），导出不可用",
             reason=ReasonCode.DEPENDENCY_TIMEOUT,
         )
     return port
@@ -466,7 +481,25 @@ class ManualExportView(BaseModel):
     accepted: bool
     note: str
     format: str | None = None
+    #: asset 导出记录 ID（DS-06 落地后返回）：客户端拿它轮询状态与下载地址。
+    record_id: str | None = None
     session: ManualExportSession | None = None
+
+
+class ManualExportStatusView(BaseModel):
+    """DS-06 导出记录查询结果（DS-06 落地：轮询状态 + 下载地址）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    publish_id: str
+    record_id: str
+    #: ``pending``（导出中）/ ``completed``（可下载）/ ``failed``（失败）
+    status: str
+    format: str | None = None
+    size_bytes: int | None = None
+    #: 只有 ``completed`` 才非空（签名 URL 短时效，到期需重新查询）
+    download_url: str | None = None
+    download_expires_at: datetime | None = None
 
 
 class CaptionRequest(BaseModel):
@@ -998,6 +1031,72 @@ async def request_manual_export(
             )
         )
 
+    # 幂等键：同一发布任务转导出只建一条记录（重放复用原记录）
+    export_key = f"publish_export:{publish_id}"
+    snapshot = dict(row["source_snapshot"] or {})
+    caption = snapshot.get("caption") if isinstance(snapshot.get("caption"), dict) else {}
+    source_snapshot = {
+        "source_service": "distribution",
+        "publish_id": publish_id,
+        "artifact_id": str(row["artifact_id"]),
+        "artifact_revision": int(row["artifact_revision"]),
+        "export_format": body.format,
+        "caption": {
+            "title": str(caption.get("title") or row["title"] or ""),
+            "description": str(caption.get("description") or row["description"] or ""),
+            "tags": [str(t) for t in (caption.get("tags") or row["tags"] or [])],
+        },
+    }
+
+    # 1) asset 侧登记（幂等：同 command_id 复用原记录；port 用自己的 UoW）
+    export_port = _export_port_of(request)
+    record_id = await export_port.create_record(
+        tenant_id=scope.tenant_id,
+        workspace_id=scope.require_workspace(),
+        library_id=scope.require_library(),
+        command_id=export_key,
+        operator=scope.account_id,
+        formats=[body.format],
+        source_snapshot=source_snapshot,
+        authorization_snapshot={
+            "account_id": scope.account_id,
+            "capabilities": sorted(scope.capabilities),
+            "publish_id": publish_id,
+        },
+        business_node_id=scope.node_id,
+    )
+
+    # 2) 本域 run（run.command_id 与导出记录 command_id 一致，执行器经
+    #    find_by_command_id 定位记录；run 落 queued 即派发 sr.run.dispatch.distribution）
+    runs = WorkflowRunRepository("distribution")
+    async with session_scope(state.engine) as db:
+        await runs.start(
+            db,
+            tenant_id=scope.tenant_id,
+            run_type="distribution.export",
+            aggregate_type="distribution_publish_task",
+            aggregate_id=publish_id,
+            aggregate_revision=1,
+            command_id=export_key,
+            input_payload={
+                "publish_id": publish_id,
+                "record_id": record_id,
+                "export_format": body.format,
+            },
+            max_steps=5,
+            max_tokens=1,
+            max_cost=Decimal("0"),
+            workspace_id=scope.workspace_id,
+            library_id=scope.library_id,
+            business_node_id=scope.node_id,
+            scope_snapshot={
+                "tenant_id": scope.tenant_id,
+                "workspace_id": scope.workspace_id,
+                "library_id": scope.library_id,
+            },
+        )
+        await db.commit()
+
     ttl_seconds = MANUAL_EXPORT_SESSION_TTL_SECONDS
     expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
     session_token = secrets.token_urlsafe(24)
@@ -1008,11 +1107,49 @@ async def request_manual_export(
         accepted=True,
         note=f"已转导出（{body.format}），文件由 asset 模块生成；导出不等于平台已发布",
         format=body.format,
+        record_id=record_id,
         session=ManualExportSession(
             token=session_token,
             expires_at=expires_at,
             ttl_seconds=ttl_seconds,
         ),
+    )
+
+
+@router.get(
+    "/publish-tasks/{publish_id}/manual-export-requests/{record_id}",
+    response_model=ManualExportStatusView,
+)
+async def get_manual_export(
+    publish_id: str, record_id: str, request: Request
+) -> ManualExportStatusView:
+    """DS-06 落地：查导出记录状态与下载地址。
+
+    只有 ``completed`` 才给 ``download_url``（签名短时效）；``pending`` 是
+    「导出中」，``failed`` 是「失败」。导出成功**不等于**平台已发布。
+    """
+    scope = current_scope(request)
+    scope.require("publish")
+
+    view = await _export_port_of(request).describe(
+        tenant_id=scope.tenant_id, record_id=record_id
+    )
+    if view is None:
+        raise NotFoundError(message="导出记录不存在")
+
+    # 归属校验：记录必须是这个发布任务的导出（防同租户跨任务串读）
+    snapshot = dict(getattr(view, "source_snapshot", None) or {})
+    if snapshot.get("publish_id") != publish_id:
+        raise NotFoundError(message="导出记录不存在")
+
+    return ManualExportStatusView(
+        publish_id=publish_id,
+        record_id=record_id,
+        status=str(view.status),
+        format=(view.formats[0] if view.formats else None),
+        size_bytes=view.size_bytes,
+        download_url=view.download_url,
+        download_expires_at=view.download_expires_at,
     )
 
 

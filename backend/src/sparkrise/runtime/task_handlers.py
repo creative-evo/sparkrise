@@ -229,6 +229,12 @@ RUN_EXECUTOR_MAP: dict[tuple[str, str], tuple[str, str]] = {
         "sparkrise.modules.distribution.application.run_executor",
         "execute_publish_run",
     ),
+    # DS-06 落地（W4）：人工导出 → 渲染素材包 → 落对象存储 → asset 登记完成。
+    # 归属边界不变：渲染在 distribution 执行器，登记走 asset 的 ExportRecordPort。
+    ("distribution", "distribution.export"): (
+        "sparkrise.modules.distribution.application.run_executor",
+        "execute_export_run",
+    ),
     # ---- viral ----
     # VR-01 受理时建真实 run（viral_analyze）：取可读文本 → handle_viral 回写结构；
     # 缺文本/端口未配置显式失败，不写假结构。

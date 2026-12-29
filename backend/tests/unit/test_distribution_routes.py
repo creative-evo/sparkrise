@@ -102,6 +102,11 @@ class TestRoutesRegistered:
                 "/api/v1/distribution/publish-tasks/{publish_id}"
                 "/manual-export-requests",
             ),
+            (
+                ("GET",),
+                "/api/v1/distribution/publish-tasks/{publish_id}"
+                "/manual-export-requests/{record_id}",
+            ),
             (("POST",), "/api/v1/distribution/caption-generation-requests"),
         }
         assert expected.issubset(paths)
@@ -288,6 +293,22 @@ class TestNoFakeSuccess:
         src = _code_of(publishing.request_manual_export)
         assert "artifact_revision" in src
         assert "ConflictError" in src
+
+    def test_manual_export_creates_record_and_run(self) -> None:
+        """DS-06 落地：转导出必须建导出记录 + 起 run + 回 record_id。"""
+        src = _code_of(publishing.request_manual_export)
+        assert "create_record(" in src
+        assert "distribution.export" in src
+        assert "record_id=record_id" in src
+
+    def test_manual_export_models_have_record_and_status(self) -> None:
+        """DS-06 落地：响应带 record_id，查询返回状态 + 下载地址。"""
+        assert "record_id" in publishing.ManualExportView.model_fields
+        assert "session" in publishing.ManualExportView.model_fields
+        status = publishing.ManualExportStatusView.model_fields
+        assert "status" in status
+        assert "download_url" in status
+        assert "download_expires_at" in status
 
     def test_account_must_be_authorized_before_publish(self) -> None:
         src = _code_of(publishing.create_publish_tasks)

@@ -10,6 +10,7 @@ import type {
   CaptionRequest,
   CaptionView,
   ManualExportRequest,
+  ManualExportStatusView,
   ManualExportView,
   PublishBatchRequest,
   PublishTaskListResponse,
@@ -74,6 +75,23 @@ export function requestManualExport(
     `${PUBLISH_TASKS_PATH}/${publishId}/manual-export-requests`,
     body,
     { idempotencyKey },
+  )
+}
+
+/**
+ * DS-06 落地：查导出记录状态与下载地址。
+ *
+ * 只有 `completed` 才给 `download_url`（签名短时效）；`pending` 是「导出中」，
+ * `failed` 是「失败」。调用方按状态轮询，不要用一次 GET 的 `pending` 当终态。
+ */
+export function getManualExportStatus(
+  publishId: string,
+  recordId: string,
+  signal?: AbortSignal,
+): Promise<ManualExportStatusView> {
+  return api.get<ManualExportStatusView>(
+    `${PUBLISH_TASKS_PATH}/${publishId}/manual-export-requests/${recordId}`,
+    { signal },
   )
 }
 
