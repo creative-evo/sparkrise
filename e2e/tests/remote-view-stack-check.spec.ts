@@ -9,7 +9,7 @@ import { requiredEnv } from '../fixtures/env'
 const BASE = 'https://47.117.60.42'
 const CANDIDATES: Array<[string, string]> = [
   ['e2e_full_01', requiredEnv('E2E_USER_PASSWORD')],
-  ['test', 'Admin#2026xK9m'],
+  ['test', requiredEnv('E2E_USER_PASSWORD_ALT')],
 ]
 
 test.use({ ignoreHTTPSErrors: true, launchOptions: { args: ['--no-proxy-server'] } })

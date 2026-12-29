@@ -67,7 +67,7 @@ test.use({
 async function login(page: Page): Promise<boolean> {
   const candidates: Array<[string, string]> = [
     ['e2e_full_01', requiredEnv('E2E_USER_PASSWORD')],
-    ['test', 'Admin#2026xK9m'],
+    ['test', requiredEnv('E2E_USER_PASSWORD_ALT')],
   ]
   for (const [account, password] of candidates) {
     await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded', timeout: 30_000 })
