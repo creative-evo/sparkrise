@@ -344,6 +344,36 @@ export interface BusinessContextView {
   query_mode: 'path' | 'subtree'
 }
 
+/** `AS-34` 影响集预览（`POST /hierarchy-change-previews`）。 */
+export interface HierarchyPreviewView {
+  preview_token: string
+  expires_at: string
+  expected_tree_revision: Revision
+  hash: string
+  operation: string
+  target_id: string
+  executable: boolean
+  impact_summary: Record<string, unknown>
+  affected_node_ids: string[]
+  permissions: Record<string, unknown>
+  active_refs: Array<Record<string, unknown>>
+  blocking_refs: Array<Record<string, unknown>>
+  blocking_reasons: Array<Record<string, string>>
+  config_compat: Record<string, unknown>
+}
+
+/** `AS-35/36` 已提交变更（最小不可变审计）。 */
+export interface HierarchyChangeView {
+  change_id: string
+  operation: string
+  target_node_id: string
+  before_tree_revision: Revision
+  after_tree_revision: Revision
+  after_schema_id: string | null
+  applied_at: string
+  idempotent: boolean
+}
+
 // ---------------------------------------------------------------------------
 // FE-02C：知识 / 数字人 / 模型（`03` AS-17 ~ AS-23）
 // 字段逐个对齐后端 asset/api/routes/{knowledge,avatars,models}.py 的 View 模型。

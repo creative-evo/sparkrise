@@ -13,6 +13,8 @@ import type {
   BrandUpsertRequest,
   BrandView,
   BusinessNodeView,
+  HierarchyChangeView,
+  HierarchyPreviewView,
   Page,
   Revision,
 } from '@/shared/api/types'
@@ -136,6 +138,50 @@ export function requestBrandRetirement(
     body,
     { idempotencyKey: true },
   )
+}
+
+// ---------------------------------------------------------------------------
+// `AS-34`/`AS-35`：结构变更预览 + 原子执行（项目删除走这里）
+// ---------------------------------------------------------------------------
+
+const PREVIEWS = '/api/v1/asset/hierarchy-change-previews'
+const CHANGES = '/api/v1/asset/hierarchy-changes'
+
+/** `AS-34` 预览请求体（target 走 `target_id`，删项目 = `retire_node`）。 */
+export interface HierarchyPreviewBody {
+  operation: 'retire_node' | 'move_node' | 'restore_node' | 'activate_schema'
+  target_id?: string | null
+  payload?: Record<string, unknown>
+  expected_tree_revision: Revision
+  command_id?: string | null
+}
+
+export function createHierarchyChangePreview(
+  body: HierarchyPreviewBody,
+  libraryId?: string | null,
+): Promise<HierarchyPreviewView> {
+  return api.post<HierarchyPreviewView>(PREVIEWS, body, {
+    query: { library_id: libraryId ?? undefined },
+  })
+}
+
+/** `AS-35` 执行请求体（operation/target 由 preview_token 携带，可重报须一致）。 */
+export interface HierarchyChangeBody {
+  preview_token: string
+  expected_tree_revision: Revision
+  operation?: string
+  payload?: Record<string, unknown>
+  command_id?: string | null
+}
+
+export function createHierarchyChange(
+  body: HierarchyChangeBody,
+  libraryId?: string | null,
+): Promise<HierarchyChangeView> {
+  return api.post<HierarchyChangeView>(CHANGES, body, {
+    query: { library_id: libraryId ?? undefined },
+    idempotencyKey: true,
+  })
 }
 
 // ---------------------------------------------------------------------------

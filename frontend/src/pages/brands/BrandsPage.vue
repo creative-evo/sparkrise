@@ -53,9 +53,11 @@ import {
   listAllBusinessNodes,
 } from '@/features/manage-business-tree'
 import { probeAvailableWorkspaces } from '@/features/switch-scope/api'
-import type { BusinessNodeView, LibraryView, WorkspaceBrief } from '@/shared/api/types'
+import type { BusinessNodeView, HierarchyPreviewView, LibraryView, WorkspaceBrief } from '@/shared/api/types'
 import {
   createBusinessNode,
+  createHierarchyChange,
+  createHierarchyChangePreview,
   getNodeProfile,
   listBrands,
   patchBusinessNode,
@@ -1204,9 +1206,70 @@ async function retryArchive() {
 // 项目：品牌节点的子节点（`node_type_code === 'project'`）
 // ---------------------------------------------------------------------------
 
-/** 删除项目：后端没有删节点的接口（删节点要走 AS-34/AS-35 影响集）。 */
-const DELETE_PROJECT_REASON =
-  '删除项目需要先看影响集（避免误删被素材/计划引用的节点），当前后端未提供该入口'
+// 删除项目（AS-34 影响集预览 + AS-35 原子执行；后端已实现，这里只是接线）
+const deleteProjectOpen = ref(false)
+const deleteProjectTarget = ref<BusinessNodeView | null>(null)
+const deleteProjectPreview = ref<HierarchyPreviewView | null>(null)
+const deleteProjectLoading = ref(false)
+const deleteProjectExecuting = ref(false)
+const deleteProjectError = ref<string | null>(null)
+const deleteProjectErrorRaw = ref<string | null>(null)
+
+async function openDeleteProject(project: BusinessNodeView) {
+  deleteProjectError.value = null
+  deleteProjectErrorRaw.value = null
+  deleteProjectPreview.value = null
+  deleteProjectTarget.value = project
+  deleteProjectOpen.value = true
+  const revision = nodesTreeRevision.value
+  if (revision === null) {
+    deleteProjectError.value = '取不到库树版本，请刷新后重试'
+    deleteProjectErrorRaw.value = 'business-nodes 未返回 tree_revision'
+    return
+  }
+  deleteProjectLoading.value = true
+  try {
+    deleteProjectPreview.value = await createHierarchyChangePreview(
+      {
+        operation: 'retire_node',
+        target_id: project.node_id,
+        expected_tree_revision: revision,
+      },
+      libraryId.value,
+    )
+  } catch (error) {
+    deleteProjectError.value = humanMessage(error)
+    deleteProjectErrorRaw.value = rawCodeOf(error)
+  } finally {
+    deleteProjectLoading.value = false
+  }
+}
+
+async function confirmDeleteProject() {
+  const preview = deleteProjectPreview.value
+  if (!preview || !preview.executable) {
+    return
+  }
+  deleteProjectExecuting.value = true
+  deleteProjectError.value = null
+  deleteProjectErrorRaw.value = null
+  try {
+    await createHierarchyChange(
+      {
+        preview_token: preview.preview_token,
+        expected_tree_revision: preview.expected_tree_revision,
+      },
+      libraryId.value,
+    )
+    deleteProjectOpen.value = false
+    await refreshScoped()
+  } catch (error) {
+    deleteProjectError.value = humanMessage(error)
+    deleteProjectErrorRaw.value = rawCodeOf(error)
+  } finally {
+    deleteProjectExecuting.value = false
+  }
+}
 
 const projectOpen = ref(false)
 const projectSaving = ref(false)
@@ -1602,8 +1665,7 @@ watch(brands, (items) => {
               <Button variant="ghost" class="bm-link" @click="openProjectDialog(brand.brand_id, project)">
                 编辑
               </Button>
-              <!-- 后端没有删节点接口：如实禁用并说明，不做一个点了就 500 的按钮 -->
-              <Button variant="ghost" class="bm-link" disabled :disabled-reason="DELETE_PROJECT_REASON">
+              <Button variant="ghost" class="bm-link" @click="openDeleteProject(project)">
                 删除
               </Button>
             </div>
@@ -1929,6 +1991,37 @@ watch(brands, (items) => {
           确认退役
         </Button>
         <Button @click="retireOpen = false">取消</Button>
+      </div>
+    </Dialog>
+
+    <!-- 删除项目（AS-34/AS-35）：先预览影响集，确认后原子执行 -->
+    <Dialog v-model:open="deleteProjectOpen" title="删除项目">
+      <p class="bm-dialog-note">
+        删除会退役该项目节点及其全部后代；有素材/计划引用时会先展示影响集，由你确认。
+      </p>
+      <p v-if="deleteProjectLoading" class="muted">正在计算影响集…</p>
+      <template v-else-if="deleteProjectPreview">
+        <p class="muted">
+          受影响节点 <b>{{ deleteProjectPreview.affected_node_ids.length }}</b> ·
+          活跃引用 <b>{{ deleteProjectPreview.active_refs.length }}</b> ·
+          阻断引用 <b>{{ deleteProjectPreview.blocking_refs.length }}</b>
+        </p>
+        <p v-if="deleteProjectPreview.executable" class="muted">没有阻断引用，可以安全删除。</p>
+        <p v-else class="sr-field__error" role="alert">
+          有 {{ deleteProjectPreview.blocking_refs.length }} 处活跃引用（素材/计划仍挂在上面），需先解绑后才能删除。
+        </p>
+      </template>
+      <p v-if="deleteProjectError" class="sr-field__error" role="alert">{{ deleteProjectError }}</p>
+      <div class="row bm-dialog-actions">
+        <Button
+          variant="danger"
+          :loading="deleteProjectExecuting"
+          :disabled="!deleteProjectPreview?.executable"
+          @click="confirmDeleteProject()"
+        >
+          确认删除
+        </Button>
+        <Button @click="deleteProjectOpen = false">取消</Button>
       </div>
     </Dialog>
   </div>
