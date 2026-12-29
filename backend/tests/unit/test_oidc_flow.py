@@ -469,6 +469,47 @@ class TestMfaGate:
             require_mfa(claims)
 
     @pytest.mark.asyncio
+    async def test_acr_loa2_accepted_when_amr_absent(self) -> None:
+        """Keycloak 只吐 acr：acr=LoA2("2") 且 amr 无 MFA → 放行。"""
+        config = _config()
+        client = OidcClient(config, transport=httpx.ASGITransport(app=idp.app))
+        claims = await client.verify_id_token(
+            idp.make_jwt(self._claims(amr=["pwd"], acr="2")), nonce="n1"
+        )
+        require_mfa(claims)  # acr=2 表明 LoA2 → 通过，不抛异常
+
+    @pytest.mark.asyncio
+    async def test_acr_loa3_accepted(self) -> None:
+        config = _config()
+        client = OidcClient(config, transport=httpx.ASGITransport(app=idp.app))
+        claims = await client.verify_id_token(
+            idp.make_jwt(self._claims(amr=[], acr="3")), nonce="n1"
+        )
+        require_mfa(claims)  # LoA3 也视为 MFA
+
+    @pytest.mark.asyncio
+    async def test_acr_loa1_refused_when_amr_absent(self) -> None:
+        """acr=LoA1("1") 且 amr 无 MFA → 仍拒绝，不把密码登录当 MFA。"""
+        config = _config()
+        client = OidcClient(config, transport=httpx.ASGITransport(app=idp.app))
+        claims = await client.verify_id_token(
+            idp.make_jwt(self._claims(amr=["pwd"], acr="1")), nonce="n1"
+        )
+        with pytest.raises(ForbiddenError) as ei:
+            require_mfa(claims)
+        assert ei.value.data.reason is ReasonCode.AUTH_MFA_REQUIRED
+
+    @pytest.mark.asyncio
+    async def test_amr_still_wins_over_acr(self) -> None:
+        """amr 含 MFA 时，无论 acr 是什么都放行（amr 优先，行为不回退）。"""
+        config = _config()
+        client = OidcClient(config, transport=httpx.ASGITransport(app=idp.app))
+        claims = await client.verify_id_token(
+            idp.make_jwt(self._claims(amr=["pwd", "totp"], acr="1")), nonce="n1"
+        )
+        require_mfa(claims)  # amr 有 totp → 通过，acr=1 不影响
+
+    @pytest.mark.asyncio
     async def test_stale_auth_time_refused(self) -> None:
         config = _config()
         client = OidcClient(config, transport=httpx.ASGITransport(app=idp.app))

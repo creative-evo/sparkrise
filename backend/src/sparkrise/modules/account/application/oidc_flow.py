@@ -40,7 +40,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from sparkrise.common.auth.mfa import has_mfa_amr
+from sparkrise.common.auth.mfa import has_mfa
 from sparkrise.common.auth.oidc_jwt import (
     IdTokenClaims,
     IdTokenInvalid,
@@ -533,7 +533,7 @@ def require_mfa(claims: IdTokenClaims) -> None:
 
     **不允许**在缺 MFA 时降级成普通登录：拒绝，且用注册 reason。
     """
-    if not has_mfa_amr(claims.amr):
+    if not has_mfa(claims.amr, claims.acr):
         log.warning(
             "OIDC 声明缺少 MFA 标记",
             extra=log_extra(event_name="admin.oidc.mfa_missing"),

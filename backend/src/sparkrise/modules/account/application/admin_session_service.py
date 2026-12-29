@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sparkrise.common.auth.mfa import has_mfa_amr
+from sparkrise.common.auth.mfa import has_mfa
 from sparkrise.common.crypto_stream import seal, unseal
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.modules.account.application.session_service import csrf_master_key
@@ -170,11 +170,11 @@ class AdminSessionData:
         return (now or datetime.now(UTC)) - auth > STEP_UP_WINDOW
 
     def has_mfa(self) -> bool:
-        """是否真的做过 MFA（看 amr 是否含 mfa/otp/webauthn）。
+        """是否真的做过 MFA（amr 含 MFA 方法，或 acr 表明 LoA2+）。
 
         `27` §5：不能把「OIDC 成功」当作「MFA 已生效」。
         """
-        return has_mfa_amr(self.amr)
+        return has_mfa(self.amr, self.acr)
 
 
 @dataclass
@@ -222,12 +222,12 @@ class AdminSessionService:
     ) -> IssuedAdminSession:
         """签发后台会话。
 
-        **强制要求 MFA**：``amr`` 里没有 MFA 标记时拒绝签发。
+        **强制要求 MFA**：``amr``/``acr`` 都不含 MFA 标记时拒绝签发。
         `27` §5：「声明缺失或不可信即拒绝，不能把 OIDC 成功当 MFA 已生效」。
         """
-        if not has_mfa_amr(amr):
+        if not has_mfa(amr, acr):
             raise _MfaRequired(
-                f"后台登录要求 MFA，但 amr={list(amr)} 不含 MFA 标记"
+                f"后台登录要求 MFA，但 amr={list(amr)}/acr={acr} 均不含 MFA 标记"
             )
 
         # 岗位必须都在受控集合内
@@ -321,7 +321,7 @@ class AdminSessionService:
 
         只有真正带 MFA 标记的再认证才会刷新。
         """
-        if not has_mfa_amr(amr):
+        if not has_mfa(amr, acr):
             return False
         raw = await self._cache.get(self._key(token))
         if raw is None:

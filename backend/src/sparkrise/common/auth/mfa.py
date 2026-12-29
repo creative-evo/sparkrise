@@ -19,8 +19,10 @@
 
 ## 判定的保守性
 
-- **只看 amr**，不把 ``acr`` 单独当证据：``acr`` 是「承诺的保证级别」，
-  ``amr`` 才是「实际用过的方法」。只信前者等于信 IdP 的口头保证。
+- **amr 优先，acr 兜底**：``amr`` 是「实际用过的方法」，``acr`` 是
+  「承诺的保证级别」。``amr`` 命中直接放行；``amr`` 缺失时，仅当 ``acr``
+  命中白名单（Keycloak LoA2/LoA3，`27 §4` 契约把 ``acr`` 列入）才放行。
+  两者都不命中即拒绝——不把「OIDC 成功」当「MFA 已生效」。
 - 大小写不敏感归一（不同 IdP 对 ``mfa``/``MFA`` 写法不一），
   但仍**必须命中白名单**：未知标记不算数。
 """
@@ -51,3 +53,32 @@ def has_mfa_amr(amr: Iterable[str] | None) -> bool:
     if not amr:
         return False
     return any(str(a).strip().lower() in MFA_AMR_MARKERS for a in amr)
+
+
+#: 视为「已做过第二因子」的 acr 标记（Keycloak 的 LoA 级别）。
+#:
+#: `27` §4 原文要求「验证约定 acr/amr/auth_time」——契约把 ``acr`` 也列进去了，
+#: 而 Keycloak 原生只在 ``acr`` 上表达认证级别（``amr`` 默认不吐）。LoA2 =
+#: 密码 + 第二因子（OTP/WebAuthn 等），LoA3 = LoA2 + 硬件密钥，两者均视为已 MFA。
+#: ``issuer`` 受控配置固定指向 Keycloak，所以这里的数值语义不会漂到别的 IdP。
+MFA_ACR_MARKERS: frozenset[str] = frozenset({"2", "3"})
+
+
+def has_mfa_acr(acr: str | None) -> bool:
+    """``acr`` 是否确实表明已做过第二因子（Keycloak LoA2+）。
+
+    ``acr`` 是「承诺的保证级别」，比 ``amr``（实际用过的方法）弱，所以它
+    只在 ``amr`` 缺失时兜底（见 :func:`has_mfa`），不单独作为唯一证据。
+    """
+    if not acr:
+        return False
+    return str(acr).strip() in MFA_ACR_MARKERS
+
+
+def has_mfa(amr: Iterable[str] | None, acr: str | None = None) -> bool:
+    """是否真的做过 MFA：``amr`` 命中，或 ``acr`` 表明 LoA2+。
+
+    保守次序：先认 ``amr``（实际用过的方法），``acr`` 只在 Keycloak 这类
+    原生只吐 acr 的 IdP 上兜底——绝不把「OIDC 成功」当「MFA 已生效」。
+    """
+    return has_mfa_amr(amr) or has_mfa_acr(acr)
