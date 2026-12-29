@@ -69,6 +69,13 @@ import {
   resolveLibraryForNewBrand,
 } from './libraryProvision'
 import type { BrandLibrary } from './libraryProvision'
+import {
+  amountFromProfile,
+  buildProductFields,
+  hasProductInput,
+  parsePriceAmount,
+  viewsFromProfile,
+} from '@/features/brand-context/productProfile'
 
 const session = useSessionStore()
 const context = useContextStore()
@@ -406,66 +413,6 @@ function formOf(brand: BrandView): BrandForm {
   }
 }
 
-/**
- * 「产品价格 / 优惠信息」是**自由文本**（原型 placeholder：`¥29.9 起 · 第二件半价`），
- * 而后端 `price_amount` 是 `DECIMAL(18,6)` 且必须与 `currency` 成对。
- *
- * 只认两种确定形态，其余一律**不写价格**——宁可少存，也不把「第2件半价」
- * 里的 2 当成价钱：
- * 1. 紧跟币种符号的金额：`¥29.9`、`￥ 30`
- * 2. 以数字开头的：`29.9 起`
- *
- * 抽不到就返回 `null`，调用方跳过价格并给用户轻提示，不阻塞保存。
- */
-function parsePriceAmount(text: string): string | null {
-  const source = text.trim()
-  if (!source) {
-    return null
-  }
-  const matched =
-    source.match(/[¥￥$€]\s*(\d+(?:\.\d+)?)/) ?? source.match(/^(\d+(?:\.\d+)?)/)
-  if (matched === null) {
-    return null
-  }
-  const amount = matched[1]!
-  // `DECIMAL(18,6)` 整数部分最多 12 位，超了后端 400——提前按「识别不出」处理
-  const integerPart = amount.split('.')[0]!.replace(/^0+/, '') || '0'
-  return integerPart.length > 12 ? null : amount
-}
-
-/** 消费场景按 `/`、`、`、`,` 拆成数组（后端 `scenes` 是 JSON 数组）。 */
-function parseScenes(value: string): string[] {
-  return value
-    .split(/[/、,，]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-}
-
-/**
- * 后端 `product_views` 是 JSON（`dict | None`）。这里用最小结构 `{"views": 3|6}`，
- * 只记用户选的张数，不编造展示角度/对象引用。
- */
-function toProductViews(value: '3' | '6'): Record<string, number> {
-  return { views: Number(value) }
-}
-
-/** 回填：`{"views":3}` 读回 `'3'`；别的写入形态（裸数字等）也给一个确定值。 */
-function viewsFromProfile(raw: unknown): '3' | '6' {
-  const value =
-    raw !== null && typeof raw === 'object' ? (raw as Record<string, unknown>).views : raw
-  return String(value) === '3' ? '3' : '6'
-}
-
-/** `DECIMAL(18,6)` 读回来是 `29.900000`，显示前去掉无意义的尾零。 */
-function amountFromProfile(raw: unknown): string {
-  const text = String(raw ?? '').trim()
-  if (!text) {
-    return ''
-  }
-  const parsed = Number(text)
-  return Number.isFinite(parsed) ? String(parsed) : text
-}
-
 const form = reactive<BrandForm>(emptyForm())
 
 /** 色卡预览圆点：抽不到 hex 时给原型默认双色（`renderBrandProfileTab`）。 */
@@ -566,11 +513,6 @@ const priceHint = computed<string | null>(() =>
     ? '未识别到金额，保存时不写入价格'
     : null,
 )
-
-/** 用户是否真填了产品级内容（三项全空且视图仍是默认 6 → 没有可写的东西）。 */
-function hasProductInput(): boolean {
-  return form.price_info.trim() !== '' || form.scene.trim() !== '' || form.product_views !== '6'
-}
 
 /**
  * 上一次「从档案回填」之后的三字段快照。当前值 == 快照 = 用户没动过。
@@ -881,7 +823,11 @@ function validateFields(): BrandFieldErrors {
   if (
     formProjectNodes.value.length > 1 &&
     productNodeId.value === null &&
-    hasProductInput()
+    hasProductInput({
+      productViews: form.product_views,
+      priceInfo: form.price_info,
+      scene: form.scene,
+    })
   ) {
     errors.project = '请选择这三个产品字段归属的项目'
   }
@@ -968,18 +914,6 @@ async function renameBrandNode(brand: BrandView, name: string): Promise<string |
   return brand.brand_id
 }
 
-/** 三项产品级字段 → `AS-37` product 资料；字段名照后端 `_upsert_profile` 的 product 分支。 */
-function buildProductFields(): Record<string, unknown> {
-  const amount = parsePriceAmount(form.price_info)
-  return {
-    product_views: toProductViews(form.product_views),
-    // 金额与币种**必须成对**（后端仓储强制）；识别不出金额就两个都留空，不瞎猜
-    price_amount: amount,
-    currency: amount === null ? null : 'CNY',
-    scenes: parseScenes(form.scene),
-  }
-}
-
 /**
  * 写产品级资料到归属项目节点。
  *
@@ -989,7 +923,14 @@ function buildProductFields(): Record<string, unknown> {
  */
 async function saveProductProfile(): Promise<void> {
   const nodeId = productNodeId.value
-  if (nodeId === null || !hasProductInput()) {
+  if (
+    nodeId === null ||
+    !hasProductInput({
+      productViews: form.product_views,
+      priceInfo: form.price_info,
+      scene: form.scene,
+    })
+  ) {
     return
   }
   // 读不到档案行就拿不到它真实的 revision，盲写会覆盖别人的改动——宁可不写
@@ -1003,7 +944,14 @@ async function saveProductProfile(): Promise<void> {
   try {
     const view = await patchNodeProfile(
       nodeId,
-      { profile_kind: 'product', fields: buildProductFields() },
+      {
+        profile_kind: 'product',
+        fields: buildProductFields({
+          productViews: form.product_views,
+          priceInfo: form.price_info,
+          scene: form.scene,
+        }),
+      },
       { libraryId: libraryId.value, revision: productProfileRevision.value },
     )
     productProfileRevision.value = view.revision

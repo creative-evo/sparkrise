@@ -475,6 +475,22 @@ const selectedBrandNode = computed<BusinessNodeView | null>(
 )
 
 /**
+ * 当前选中品牌下的项目节点——产品级三字段（图片视图 / 价格 / 消费场景）在
+ * `asset_product_profile` 里，主键是项目 `node_id`，所以这是它们的唯一合法落点。
+ * 品牌下没有项目时为空数组，右侧「品牌档案」据此把这三项置灰（与 `BrandsPage`
+ * 的 `formProjectNodes` 同一规则）。
+ */
+const selectedBrandProjects = computed<BusinessNodeView[]>(() => {
+  const brandId = selectedBrand.value?.brand_id
+  if (!brandId) {
+    return []
+  }
+  return nodes.value.filter(
+    (node) => node.node_type_code === 'project' && node.parent_node_id === brandId,
+  )
+})
+
+/**
  * 品牌展示名：真实名称在业务节点的 `display_name`。
  *
  * `asset_brand_profile` 没有 name 列（实测两行 `logo_rules` 都是 `{}`、`slogan` 为
@@ -2287,6 +2303,7 @@ onBeforeUnmount(() => {
               :tree-revision="treeRevision"
               :initial-tab="initialTab"
               :all-project-tags="projectTagPool"
+              :projects="selectedBrandProjects"
               @updated="onAssetUpdated"
               @brand-updated="onBrandUpdated"
               @dirty-change="setInspectorDirty"

@@ -27,6 +27,7 @@ import type {
   AssetVersionView,
   AssetView,
   BrandView,
+  BusinessNodeView,
   CategoryView,
   Page,
   Revision,
@@ -53,6 +54,8 @@ const props = defineProps<{
   initialTab?: 'detail' | 'brand'
   /** 可勾选的项目标签候选（来自本页已加载素材的汇总，不在前端编造词表）。 */
   allProjectTags?: string[]
+  /** 当前品牌下的项目节点——品牌档案里产品级三字段的唯一合法落点。 */
+  projects?: BusinessNodeView[]
 }>()
 
 const emit = defineEmits<{
@@ -487,6 +490,7 @@ const shape = computed(() => {
       :brand-name="props.brandName"
       :unavailable-reason="props.brandUnavailableReason"
       :tree-revision="props.treeRevision"
+      :projects="props.projects"
       @updated="(brand) => emit('brand-updated', brand)"
       @dirty-change="(value) => (brandDirty = value)"
     />
