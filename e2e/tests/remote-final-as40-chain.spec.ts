@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * AS-40 metadata 409 修复后的真实页面验收（47.117.60.42）。
  *
@@ -11,7 +13,7 @@ import { expect, test, type Page } from '@playwright/test'
  */
 const BASE = 'https://47.117.60.42'
 const ACCOUNT = 'e2e_full_01'
-const PASSWORD = 'E2e#2026xK9mZ'
+const PASSWORD = requiredEnv('E2E_USER_PASSWORD')
 
 test.use({ ignoreHTTPSErrors: true, launchOptions: { args: ['--no-proxy-server'] } })
 

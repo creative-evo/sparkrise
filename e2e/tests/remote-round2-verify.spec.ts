@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * 第二轮原型修复的线上点击复测（47.117.60.42，IP 兜底访问）。
  * 前置：临时工作空间 临时验证空间2 + 空素材库 临时验证库2 已建并选中。
@@ -12,7 +14,7 @@ import { expect, test, type Page } from '@playwright/test'
  */
 const BASE = 'https://47.117.60.42'
 const ACCOUNT = 'e2e_full_01'
-const PASSWORD = 'E2e#2026xK9mZ'
+const PASSWORD = requiredEnv('E2E_USER_PASSWORD')
 
 test.use({
   ignoreHTTPSErrors: true,

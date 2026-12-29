@@ -1,12 +1,14 @@
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * 远程真机页面冒烟（47.117.60.42）。
  * 账号 test / Admin#2026xK9m（如失效会尝试 e2e_full_01）。
  */
 const BASE = 'https://47.117.60.42'
 const CANDIDATES: Array<[string, string]> = [
-  ['e2e_full_01', 'E2e#2026xK9mZ'],
+  ['e2e_full_01', requiredEnv('E2E_USER_PASSWORD')],
   ['test', 'Admin#2026xK9m'],
 ]
 

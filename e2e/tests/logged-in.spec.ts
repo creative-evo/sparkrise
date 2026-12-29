@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * 登录态 E2E：**有数据时页面真能用吗**。
  *
@@ -45,7 +47,7 @@ const AUTH_FILE = resolve(AUTH_DIR, 'user.json')
 const OUT_JSON = resolve(HERE, '../reports/logged-in.json')
 
 const ACCOUNT_NAME = process.env.E2E_USER_NAME ?? 'e2e_full_01'
-const ACCOUNT_PASSWORD = process.env.E2E_USER_PASSWORD ?? 'E2e#2026xK9mZ'
+const ACCOUNT_PASSWORD = requiredEnv('E2E_USER_PASSWORD')
 
 /**
  * 覆盖各能力域：资产 / 素材库 / 规划 / 成品 / 数据 / 设置 / 品牌。

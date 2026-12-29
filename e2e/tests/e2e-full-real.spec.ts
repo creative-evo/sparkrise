@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * 线上全功能真机测试（真实字节上传，不绕过）。
  *
@@ -20,7 +22,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 const BASE = 'https://47.117.60.42'
 const ACCOUNT = 'e2e_full_01'
-const PASSWORD = 'E2e#2026xK9mZ'
+const PASSWORD = requiredEnv('E2E_USER_PASSWORD')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const OUT_DIR = resolve(HERE, '../reports/e2e-full-real')

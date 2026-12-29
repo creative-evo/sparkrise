@@ -10,9 +10,11 @@ import { fileURLToPath } from 'node:url'
 
 import type { Browser, BrowserContext, Page } from '@playwright/test'
 
+import { requiredEnv } from './env'
+
 export const BASE = 'https://47.117.60.42'
 export const ACCOUNT = 'e2e_full_01'
-export const PASSWORD = 'E2e#2026xK9mZ'
+export const PASSWORD = requiredEnv('E2E_USER_PASSWORD')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const OUT_DIR = resolve(HERE, '../reports/real-audit')

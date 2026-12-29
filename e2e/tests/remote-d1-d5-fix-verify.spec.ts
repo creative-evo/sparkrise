@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * D-1~D-5 修复后的线上真实页面回归（47.117.60.42，账号 e2e_full_01）。
  *
@@ -9,7 +11,7 @@ import { expect, test, type Page } from '@playwright/test'
  */
 const BASE = 'https://47.117.60.42'
 const ACCOUNT = 'e2e_full_01'
-const PASSWORD = 'E2e#2026xK9mZ'
+const PASSWORD = requiredEnv('E2E_USER_PASSWORD')
 
 test.use({ ignoreHTTPSErrors: true, launchOptions: { args: ['--no-proxy-server'] } })
 

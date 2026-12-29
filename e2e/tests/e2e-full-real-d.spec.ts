@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * 全功能真机测试（续）：规划页全部功能 + 其余页面路由/控件遍历。
  * 账号 e2e_full_01（已注册、已建 E2E品牌/E2E项目、已真实上传 1 张图）。
@@ -11,7 +13,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 const BASE = 'https://47.117.60.42'
 const ACCOUNT = 'e2e_full_01'
-const PASSWORD = 'E2e#2026xK9mZ'
+const PASSWORD = requiredEnv('E2E_USER_PASSWORD')
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const OUT_DIR = resolve(HERE, '../reports/e2e-full-real-d')

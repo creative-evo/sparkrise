@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { BASE, flush, flushTo, loginState, pageFor, record, shot, watch } from '../fixtures/audit'
+import { BASE, PASSWORD, flush, flushTo, loginState, pageFor, record, shot, watch } from '../fixtures/audit'
 
 /**
  * 线上全站路由巡检（47.117.60.42）：把 27 条客户侧路由 + 别名/公开页/404 全打开一遍。
@@ -221,7 +221,7 @@ test('F-05 设置页：打开/关闭、账号与点数页签、退出登录', as
   await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(700)
   await page.locator('#account-name').fill('e2e_full_01')
-  await page.locator('#password').fill('E2e#2026xK9mZ')
+  await page.locator('#password').fill(PASSWORD)
   await page.locator('button[type=submit]').click()
   await page.waitForTimeout(2600)
   const landed = page.url().replace(BASE, '')

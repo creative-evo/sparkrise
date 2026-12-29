@@ -1,12 +1,14 @@
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * W5 页面 + 真实页面连通检查（47.117.60.42，r20261225b 回退后）。
  * 只读：登录 → 品牌页/素材页/规划页/生产页 渲染 + 无 JS 错误 + 进度/状态元素存在性。
  */
 const BASE = 'https://47.117.60.42'
 const CANDIDATES: Array<[string, string]> = [
-  ['e2e_full_01', 'E2e#2026xK9mZ'],
+  ['e2e_full_01', requiredEnv('E2E_USER_PASSWORD')],
   ['test', 'Admin#2026xK9m'],
 ]
 

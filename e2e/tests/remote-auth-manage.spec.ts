@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { requiredEnv } from '../fixtures/env'
+
 /**
  * 线上真机验证（47.117.60.42，部署 r20261215-6799e27）：「授权管理」对齐原型。
  *
@@ -64,7 +66,7 @@ test.use({
  */
 async function login(page: Page): Promise<boolean> {
   const candidates: Array<[string, string]> = [
-    ['e2e_full_01', 'E2e#2026xK9mZ'],
+    ['e2e_full_01', requiredEnv('E2E_USER_PASSWORD')],
     ['test', 'Admin#2026xK9m'],
   ]
   for (const [account, password] of candidates) {
