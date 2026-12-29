@@ -119,10 +119,17 @@ archive/process-docs/remediation58-*.tar.gz
 /e2e/.nyc_output/
 /e2e/ROUTES-REPORT.md
 
-# 用户裁决（2026-12-14）：整个 e2e/ 目录不入库、不提交远程。
-# 带前导 / 只匹配仓库根的 e2e/，避免误伤其它层级同名目录。
-# 上方针对 e2e 的细粒度规则因此冗余，保留作为历史痕迹不删。
-/e2e/
+# 用户裁决（2026-12-29）：e2e 测试源码入库（spec/配置/fixtures/acceptance/scripts 基础设施）。
+# 运行产物（test-results/reports/.auth 等，上方细粒度规则已忽略）与
+# 一次性调试/审计/临时脚本继续忽略，不入库。
+/e2e/dbg_*.mjs
+/e2e/.w2-tools/
+/e2e/scripts/real-audit-*
+/e2e/scripts/fd-*
+/e2e/scripts/click-*
+/e2e/scripts/verify-*
+/e2e/scripts/fe-edit-*
+/e2e/scripts/viral-*
 
 # 用户裁决（2026-12-14，CHG-011）：整个 ops/ 目录不入库、不提交远程。
 # 该裁决覆盖 AGENTS.md「临时文件存放位置 WL-237」中原「ops/data-migrations 整套入库」要求。

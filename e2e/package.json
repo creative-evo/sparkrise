@@ -1,0 +1,16 @@
+{
+  "name": "sparkrise-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "SparkRise v2 E2E（Playwright）。独立目录，不污染 frontend 主依赖；只连独立库 sparkrise_e2e",
+  "scripts": {
+    "test": "playwright test",
+    "test:smoke": "playwright test tests/smoke.spec.ts",
+    "test:routes": "playwright test tests/routes.spec.ts",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.62.1"
+  }
+}
