@@ -50,6 +50,11 @@ describe('错误码 → 中文（唯一映射表）', () => {
     expect(errorCodeWithRaw('E0007')).toContain('（E0007）')
     expect(errorCodeWithRaw('E9999')).toBe('原因未知（E9999）')
   })
+
+  it('E3002 点数不足有映射，不回显「原因未知」', () => {
+    expect(errorCodeLabel('E3002')).toBe('可用点数不足，请调整任务或联系管理员')
+    expect(errorCodeWithRaw('E3002')).toBe('可用点数不足，请调整任务或联系管理员（E3002）')
+  })
 })
 
 describe('页面模板不把机器码当正文', () => {

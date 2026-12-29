@@ -47,6 +47,7 @@ const ERROR_CODE_LABELS: Record<string, string> = {
 const BUSINESS_CODE_LABELS: Record<string, string> = {
   E1002: '解析/判定未完成，需要人工复核或补充资料后重试',
   E2002: '内容不符合当前品牌规则',
+  E3002: '可用点数不足，请调整任务或联系管理员',
   E3003: '内容审核未通过，请修改后重新提交',
 }
 
