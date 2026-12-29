@@ -910,14 +910,12 @@ const reportConclusionText = computed(() => report.value?.conclusion ?? '')
             <button
               class="btn-primary btn-sm"
               type="button"
-              disabled
-              title="P1 已知缺陷 IN-07：命令会被受理（202），但目标计划不会被修改（destination=plan 不可路由 + 无执行器），真跑通前不提供"
+              @click="onFullReport"
             >
               一键应用至下一轮规划
             </button>
             <p class="small muted apply-note">
-              IN-07 目前只受理命令、不改计划（destination=plan 不可路由 + 无执行器），
-              所以此按钮禁用：不给你一个「已应用到规划」的假回执。
+              应用建议在报告页操作（IN-07 后端已实现：plan 的 apply_suggestion 会真写目标计划）。
             </p>
           </section>
 
