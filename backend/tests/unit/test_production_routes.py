@@ -172,6 +172,10 @@ class TestResponseWhitelist:
             src = _code_of(fn)
             assert "return rows" not in src, fn.__name__
 
+    def test_list_response_has_summary(self) -> None:
+        """`FE-P04-01`：列表响应带 `summary.by_status`，供首页工作台「生成中任务」计数。"""
+        assert "summary" in tasks.GenerationTaskListResponse.model_fields
+
 
 class TestPointsThreeStage:
     """点数三段式的**顺序与归属**。"""

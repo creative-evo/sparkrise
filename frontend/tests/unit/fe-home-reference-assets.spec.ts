@@ -92,6 +92,9 @@ function primeApis(options: { assets?: AssetView[] } = {}): void {
     if (path === '/api/v1/distribution/publish-tasks') {
       return { items: [], next_cursor: null, summary: { by_status: {} } }
     }
+    if (path === '/api/v1/production/generation-tasks') {
+      return { items: [], next_cursor: null, summary: { total: 0, by_status: {} } }
+    }
     if (path === '/api/v1/insight/metric-observations') {
       return { items: [], next_cursor: null }
     }
@@ -309,6 +312,9 @@ describe('提示词卡片读库（不写死示例模板）', () => {
       if (path === '/api/v1/distribution/publish-tasks') {
         return { items: [], next_cursor: null, summary: { by_status: {} } }
       }
+      if (path === '/api/v1/production/generation-tasks') {
+        return { items: [], next_cursor: null, summary: { total: 0, by_status: {} } }
+      }
       if (path === '/api/v1/insight/metric-observations') return { items: [], next_cursor: null }
       if (path === '/api/v1/asset/assets') return { items: [], next_cursor: null }
       throw new Error(`unexpected GET ${path}`)
@@ -354,6 +360,33 @@ describe('提示词卡片读库（不写死示例模板）', () => {
 
     await tile.trigger('click')
     expect((wrapper.find('#home-prompt').element as HTMLTextAreaElement).value).toContain('真实条目标题')
+    wrapper.unmount()
+  })
+})
+
+describe('工作台聚合卡（FE-P04-01）', () => {
+  it('「生成中任务」显示 summary.by_status.generating 计数', async () => {
+    getMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/asset/brands') return { items: [], next_cursor: null }
+      if (path === '/api/v1/plan/plans') return { items: [], next_cursor: null }
+      if (path === '/api/v1/distribution/publish-tasks') {
+        return { items: [], next_cursor: null, summary: { by_status: {} } }
+      }
+      if (path === '/api/v1/production/generation-tasks') {
+        return { items: [], next_cursor: null, summary: { total: 2, by_status: { generating: 2 } } }
+      }
+      if (path === '/api/v1/insight/metric-observations') return { items: [], next_cursor: null }
+      if (path === '/api/v1/asset/assets') return { items: [], next_cursor: null }
+      throw new Error(`unexpected GET ${path}`)
+    })
+
+    const { wrapper } = await mountHome()
+    await flushPromises()
+
+    const cards = wrapper.findAll('.wb-item')
+    const generating = cards.find((card) => card.find('.l').text() === '生成中任务')
+    expect(generating).toBeTruthy()
+    expect(generating!.find('.n').text()).toBe('2')
     wrapper.unmount()
   })
 })

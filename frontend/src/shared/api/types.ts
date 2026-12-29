@@ -1128,6 +1128,8 @@ export interface GenerationTaskSummary {
 export interface GenerationTaskListResponse {
   items: GenerationTaskSummary[]
   next_cursor: string | null
+  /** 聚合：`total` 为当前页条数，`by_status` 按状态计数（对齐 publish 的 summary.by_status）。 */
+  summary?: { total: number; by_status: Record<string, number> }
 }
 
 // ---------------------------------------------------------------------------

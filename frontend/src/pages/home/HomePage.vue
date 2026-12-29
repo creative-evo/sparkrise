@@ -14,8 +14,8 @@
  * - 待发布内容：`GET /distribution/publish-tasks` 的 `summary.by_status`
  *   里 `queued + publishing`（summary 是聚合值，不受单页 limit 影响）
  * - 数据报告：`GET /insight/metric-observations` 有没有数据（有没有 = 1/0）
- * - 生成中任务：生成任务只能按 `content_id` 单条查，首页没有聚合口径
- *   → **显示 `—`**，不显示 0（0 会被读成「确实没有任务」）
+ * - 生成中任务：`GET /production/generation-tasks` 的 `summary.by_status.generating`
+ *   （FE-P04-01 已补聚合；拿不到仍显示 `—`，不显示 0）
  *
  * ## 为什么品牌列表直接写 `api.get` 而不是 import `pages/brands/api`
  *
@@ -44,6 +44,7 @@ import type {
 import { listContentItems, listPlans } from '@/features/plan-calendar/api'
 import { assetDisplayName, contentTypeLabel, itemStatusLabel } from '@/features/plan-calendar/labels'
 import { listPublishTasks } from '@/features/schedule-publish'
+import { listRecentGenerationTasks } from '@/features/submit-generation/api'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import Dialog from '@/shared/ui/Dialog/Dialog.vue'
 import { RAIL_ICONS } from '@/app/layouts/railIcons'
@@ -484,6 +485,20 @@ const observationsQuery = useQuery({
 const hasReport = computed(() => (observationsQuery.data.value?.items?.length ?? 0) > 0)
 
 // ---------------------------------------------------------------------------
+// 生成任务聚合（FE-P04-01：首页工作台「生成中任务」计数）
+// ---------------------------------------------------------------------------
+
+const canEdit = computed(() => session.hasCapability(CAPABILITY.CONTENT_EDIT))
+
+const generationTasksQuery = useQuery({
+  queryKey: computed(() => scopedQueryKey(context.scopeKey, 'production', 'home-generating-tasks')),
+  queryFn: ({ signal }) => listRecentGenerationTasks({ limit: 50 }, signal),
+  enabled: computed(() => session.authenticated && canEdit.value),
+})
+
+const generatingCount = computed(() => generationTasksQuery.data.value?.summary?.by_status?.generating ?? null)
+
+// ---------------------------------------------------------------------------
 // 工作台四卡
 // ---------------------------------------------------------------------------
 
@@ -513,10 +528,10 @@ const workbench = computed<WorkbenchCard[]>(() => [
   },
   {
     label: '生成中任务',
-    value: '—',
+    value: canEdit.value ? fmt(generationTasksQuery.isPending.value ? null : generatingCount.value) : '—',
     action: '查看任务',
     to: '/generate',
-    hint: visitorHint.value ?? '生成任务只能按内容维度查询，首页暂无工作台聚合接口（P0-4）',
+    hint: visitorHint.value ?? (canEdit.value ? undefined : '当前角色没有生成权限'),
   },
   {
     label: '待发布内容',

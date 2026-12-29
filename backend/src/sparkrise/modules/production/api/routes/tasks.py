@@ -196,6 +196,7 @@ class GenerationTaskListResponse(BaseModel):
 
     items: list[GenerationTaskSummary]
     next_cursor: str | None
+    summary: dict[str, Any]
 
 
 class GenerationTaskDetail(BaseModel):
@@ -541,9 +542,13 @@ async def list_generation_tasks(
         if has_more and page
         else None
     )
+    by_status: dict[str, int] = {}
+    for row in page:
+        by_status[row["status"]] = by_status.get(row["status"], 0) + 1
     return GenerationTaskListResponse(
         items=[_summary(dict(r)) for r in page],
         next_cursor=next_cursor,
+        summary={"total": len(page), "by_status": by_status},
     )
 
 
