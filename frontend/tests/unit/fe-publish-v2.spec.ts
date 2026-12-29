@@ -1537,6 +1537,93 @@ describe('F5 DS-06 202：session 显示到期倒计时、不伪造下载、不�
 })
 
 // ---------------------------------------------------------------------------
+// F5b AS-28 独立素材导出：登记后轮询状态，completed 才给下载链接
+// ---------------------------------------------------------------------------
+
+describe('AS-28 独立素材导出：登记后轮询，completed 才给下载链接', () => {
+  it('登记后轮询：completed 亮下载链接', async () => {
+    postMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/asset/export-requests') {
+        return {
+          record_id: 'exp_as28',
+          status: 'pending',
+          accepted: true,
+          idempotent: false,
+          formats: ['mp4'],
+        }
+      }
+      throw new Error(`unexpected post ${path}`)
+    })
+    const { wrapper } = await mountPage({})
+    // 覆盖 GET：描述路径返回 completed + 下载地址，其余委托 prime 的默认 handler
+    const primeGet = getMock.getMockImplementation()!
+    getMock.mockImplementation(
+      async (path: string, opts?: { query?: Record<string, unknown> }) => {
+        if (path === '/api/v1/asset/export-requests/exp_as28') {
+          return {
+            record_id: 'exp_as28',
+            status: 'completed',
+            formats: ['mp4'],
+            size_bytes: 2048,
+            download_url: 'https://dl.example/exp_as28',
+            download_expires_at: new Date(Date.now() + 900_000).toISOString(),
+          }
+        }
+        return primeGet(path, opts)
+      },
+    )
+
+    await buttonsByText(wrapper, '导出 MP4')[0].trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const box = wrapper.find('[data-testid="asset-export-status"]')
+    expect(box.exists()).toBe(true)
+    const link = box.find('[data-testid="download-asset-export-file"]')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('href')).toBe('https://dl.example/exp_as28')
+    expect(box.text()).toContain('素材包已生成')
+    expect(exportPostCalls()).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('pending 只显示生成中，不伪造下载链接', async () => {
+    postMock.mockImplementation(async (path: string) => {
+      if (path === '/api/v1/asset/export-requests') {
+        return {
+          record_id: 'exp_as28',
+          status: 'pending',
+          accepted: true,
+          idempotent: false,
+          formats: ['mp4'],
+        }
+      }
+      throw new Error(`unexpected post ${path}`)
+    })
+    const { wrapper } = await mountPage({})
+    // 覆盖 GET：描述路径持续返回 pending，断言不伪造下载链接
+    const primeGet = getMock.getMockImplementation()!
+    getMock.mockImplementation(
+      async (path: string, opts?: { query?: Record<string, unknown> }) => {
+        if (path === '/api/v1/asset/export-requests/exp_as28') {
+          return { record_id: 'exp_as28', status: 'pending', formats: ['mp4'] }
+        }
+        return primeGet(path, opts)
+      },
+    )
+
+    await buttonsByText(wrapper, '导出 MP4')[0].trigger('click')
+    await flushPromises()
+
+    const box = wrapper.find('[data-testid="asset-export-status"]')
+    expect(box.exists()).toBe(true)
+    expect(box.text()).toContain('素材包正在后台生成')
+    expect(box.find('[data-testid="download-asset-export-file"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+// ---------------------------------------------------------------------------
 // F6 容量与数据：批次聚合、限并发、终态停止、换 scope / 权限变化
 // ---------------------------------------------------------------------------
 

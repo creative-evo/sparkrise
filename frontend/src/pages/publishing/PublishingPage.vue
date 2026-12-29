@@ -84,6 +84,7 @@ import {
   presentTask,
   progressStageLabel,
   requestAssetExport,
+  getAssetExportStatus,
   getManualExportStatus,
   requestManualExport,
   requestReconciliation,
@@ -96,7 +97,7 @@ import {
   usePublishDraft,
   visibilityAllowed,
 } from '@/features/publish'
-import type { ContentCandidate, DraftPatch, TargetDraft } from '@/features/publish'
+import type { AssetExportStatus, ContentCandidate, DraftPatch, TargetDraft } from '@/features/publish'
 import { newBatchId } from '@/features/schedule-publish'
 import Button from '@/shared/ui/Button/Button.vue'
 import Dialog from '@/shared/ui/Dialog/Dialog.vue'
@@ -795,6 +796,12 @@ async function confirmSubmit(): Promise<void> {
             status: exported.status,
             formats: exported.formats,
           }
+          assetExportStatus.value = {
+            record_id: exported.record_id,
+            status: exported.status,
+            formats: exported.formats,
+          }
+          startAssetExportPoll()
           pendingExportRetry.value = null
         } catch (error) {
           exportFailed = asApiError(error).message
@@ -870,6 +877,12 @@ async function retryPendingExport(): Promise<void> {
       status: exported.status,
       formats: exported.formats,
     }
+    assetExportStatus.value = {
+      record_id: exported.record_id,
+      status: exported.status,
+      formats: exported.formats,
+    }
+    startAssetExportPoll()
     pendingExportRetry.value = null
     notice.value = `素材包导出已登记（记录 ${exported.record_id}，状态 待生成）：文件由资产模块生成，导出不等于平台已发布。`
   } catch (error) {
@@ -1251,6 +1264,43 @@ function formatCountdown(seconds: number): string {
 
 const exporting = ref(false)
 
+// AS-28 落地：素材包导出记录状态（pending/completed/failed）与下载地址轮询
+const assetExportStatus = ref<AssetExportStatus | null>(null)
+let assetExportPollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopAssetExportPoll(): void {
+  if (assetExportPollTimer !== null) {
+    clearInterval(assetExportPollTimer)
+    assetExportPollTimer = null
+  }
+}
+
+async function pollAssetExportStatus(): Promise<void> {
+  const recordId = assetExportStatus.value?.record_id
+  if (!recordId) {
+    return
+  }
+  try {
+    const status = await getAssetExportStatus(recordId)
+    assetExportStatus.value = status
+    if (status.status === 'completed' || status.status === 'failed') {
+      stopAssetExportPoll()
+    }
+  } catch {
+    // 单次轮询失败不打断：网络抖动不该把「导出中」错标成失败，下次再试
+  }
+}
+
+function startAssetExportPoll(): void {
+  stopAssetExportPoll()
+  if (assetExportStatus.value?.record_id) {
+    void pollAssetExportStatus()
+    assetExportPollTimer = setInterval(() => {
+      void pollAssetExportStatus()
+    }, 3000)
+  }
+}
+
 async function requestExport(formats: string[], label: string): Promise<void> {
   if (assetExportBlocker.value) {
     return
@@ -1273,9 +1323,15 @@ async function requestExport(formats: string[], label: string): Promise<void> {
       },
       newIdempotencyKey(),
     )
+    assetExportStatus.value = {
+      record_id: accepted.record_id,
+      status: accepted.status,
+      formats: accepted.formats,
+    }
+    startAssetExportPoll()
     flash(
       `${label}已登记（记录 ${accepted.record_id}，格式 ${accepted.formats.join('/')}）。` +
-        '素材包正在后台生成，生成完成后可在导出记录里下载（导出不等于平台已发布）。',
+        '素材包正在后台生成，生成完成后可在右侧「素材导出」面板下载（导出不等于平台已发布）。',
     )
   } catch (error) {
     fail(error)
@@ -1286,6 +1342,7 @@ async function requestExport(formats: string[], label: string): Promise<void> {
 
 onBeforeUnmount(() => {
   stopExportTimer()
+  stopAssetExportPoll()
 })
 </script>
 
@@ -1826,6 +1883,34 @@ onBeforeUnmount(() => {
               >
                 导出文案脚本
               </Button>
+            </div>
+
+            <div
+              v-if="assetExportStatus"
+              class="session-box"
+              style="margin-top: 12px"
+              data-testid="asset-export-status"
+            >
+              <template v-if="assetExportStatus.status === 'pending'">
+                <p class="small muted">素材包正在后台生成，请稍候…</p>
+              </template>
+              <template v-else-if="assetExportStatus.status === 'failed'">
+                <p class="small warn-text">素材包生成失败，请重试或联系管理员。</p>
+              </template>
+              <template v-else-if="assetExportStatus.status === 'completed'">
+                <p class="small">素材包已生成（格式 {{ assetExportStatus.formats.join('/') }}）。</p>
+                <a
+                  v-if="assetExportStatus.download_url"
+                  :href="assetExportStatus.download_url"
+                  target="_blank"
+                  rel="noopener"
+                  class="link"
+                  data-testid="download-asset-export-file"
+                >
+                  下载素材包
+                </a>
+                <p v-else class="small warn-text">文件已生成但下载地址缺失，请稍后重试导出。</p>
+              </template>
             </div>
           </section>
         </aside>
