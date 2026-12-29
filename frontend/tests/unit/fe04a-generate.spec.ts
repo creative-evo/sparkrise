@@ -29,6 +29,11 @@ import {
 } from '@/features/submit-generation/generationRules'
 import type { ContentItemView, GenerationTaskSummary, PlanView } from '@/shared/api/types'
 
+const openRunStreamMock = vi.fn()
+vi.mock('@/app/providers/sse', () => ({
+  openRunStream: (...args: unknown[]) => openRunStreamMock(...args),
+}))
+
 vi.mock('@/app/providers/http', () => ({
   api: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), request: vi.fn(), delete: vi.fn() },
   ENDPOINTS: {},
@@ -259,6 +264,7 @@ beforeEach(() => {
   queryClient.clear()
   getMock.mockReset()
   postMock.mockReset()
+  openRunStreamMock.mockReset()
   primeReads()
   postMock.mockResolvedValue(QUOTE)
   vi.spyOn(window, 'confirm').mockImplementation(() => true)
@@ -692,6 +698,11 @@ describe('报价 → 确认 → 幂等提交', () => {
     postMock.mockImplementation(async (path: string) =>
       path === '/api/v1/account/points-quotes' ? QUOTE : ACCEPTED,
     )
+    let sseOpts: any = null
+    openRunStreamMock.mockImplementation((_url: string, opts: any) => {
+      sseOpts = opts
+      return { close: vi.fn(), lastSeq: 0 }
+    })
     const wrapper = await mountPage()
     await openQuote(wrapper)
     await dialogButton(wrapper, '确认生成')?.trigger('click')
@@ -699,6 +710,11 @@ describe('报价 → 确认 → 幂等提交', () => {
     await flushPromises()
 
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    // SSE 断线 → 回退 status_url 轮询（地址来自 202 响应，不自己拼 /runs/{id}）
+    sseOpts.onFatal(new Error('sse down'))
+    await flushPromises()
+    await flushPromises()
+
     expect(getMock.mock.calls.some((call) => call[0] === ACCEPTED.status_url)).toBe(true)
     // 进度只能来自服务端快照：30% 与 status_url 都要如实出现在页面上
     expect(wrapper.text()).toContain('进度来自服务端')
