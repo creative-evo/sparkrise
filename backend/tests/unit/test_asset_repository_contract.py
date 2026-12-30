@@ -171,7 +171,7 @@ class TestStatusEnums:
 
     def test_rights_status_values(self) -> None:
         assert {r.value for r in RightsStatus} == {
-            "unknown", "cleared", "restricted", "expired"
+            "pending", "valid", "revoked", "expired"
         }
 
     def test_library_status_default(self) -> None:

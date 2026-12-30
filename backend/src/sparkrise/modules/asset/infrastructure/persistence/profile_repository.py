@@ -875,7 +875,7 @@ class AvatarRepository:
         channels: list[str] | None = None,
         copyright: str | None = None,
         params_schema_version: str = "v1",
-        rights_status: str = "unknown",
+        rights_status: str = "pending",
         license_evidence_object_id: str | None = None,
     ) -> dict:
         """建头像档案。

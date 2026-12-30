@@ -68,12 +68,29 @@ class AssetStatus(StrEnum):
 
 
 class RightsStatus(StrEnum):
-    """``asset_asset.rights_status``（NOT NULL，无默认，应用必须显式写）。"""
+    """``asset_asset.rights_status``（NOT NULL，无默认，应用必须显式写）。
 
-    UNKNOWN = "unknown"
-    CLEARED = "cleared"
-    RESTRICTED = "restricted"
+    `26` 唯一字段源允许值：``pending`` / ``valid`` / ``revoked`` / ``expired``。
+    历史代码值 ``unknown``/``cleared``/``restricted`` 已归一（见 ``_missing_``）。
+    """
+
+    PENDING = "pending"
+    VALID = "valid"
+    REVOKED = "revoked"
     EXPIRED = "expired"
+
+    @classmethod
+    def _missing_(cls, value: object) -> RightsStatus:
+        """历史值归一：unknown→pending、cleared→valid、restricted→revoked。
+
+        兼容存量行，读路径不因旧枚举值崩掉。
+        """
+        legacy = {
+            "unknown": cls.PENDING,
+            "cleared": cls.VALID,
+            "restricted": cls.REVOKED,
+        }
+        return legacy.get(value, cls.PENDING)
 
 
 @dataclass(frozen=True, slots=True)

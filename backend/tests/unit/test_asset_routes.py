@@ -272,6 +272,8 @@ class TestRoutesRegistered:
             (("GET",), "/api/v1/asset/assets/{asset_id}/versions"),
             # AS-41（CHG 登记：版本许可写路径）
             (("POST",), "/api/v1/asset/assets/{asset_id}/versions/{version_id}/licenses"),
+            # AS-41（CHG 登记：版本许可审核，确定性规则 pending→valid/revoked）
+            (("POST",), "/api/v1/asset/assets/{asset_id}/versions/{version_id}/licenses/{license_id}/review"),
         }
         assert expected.issubset(paths)
 
@@ -283,7 +285,7 @@ class TestRoutesRegistered:
         本仓唯一的例外是清空回收站（批量 purge，见上方 expected 里的说明）：
         它由原型 `emptyRecycle` 按钮驱动，且复用 `AS-13` purge 的落地方式。
         """
-        expected_count = 64
+        expected_count = 65
         assert len(_routes()) == expected_count, [
             r.path for r in _routes()
         ]
@@ -619,7 +621,7 @@ class TestBusinessRules:
     def test_as17_license_claim_needs_evidence(self) -> None:
         """`AS-17`：声明「有权使用」必须带证据对象。"""
         src = _code_of(knowledge._require_license_evidence)
-        assert "cleared" in src
+        assert "valid" in src
         assert "license_evidence_object_id" in src
 
     def test_as17_content_change_bumps_source_revision(self) -> None:

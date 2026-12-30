@@ -9,9 +9,9 @@
 
 ## 版权声明必须带证据
 
-`AS-17` 原文「版权声明需验证」。``rights_status='cleared'`` 表示
+`AS-17` 原文「版权声明需验证」。``rights_status='valid'`` 表示
 「我确认有权使用」，这是个法律声明——没有证据对象就是空口声明。
-所以声明 cleared 时必须同时给 ``license_evidence_object_id``。
+所以声明 valid 时必须同时给 ``license_evidence_object_id``。
 
 ## 退役为什么不能清空历史脚本输入
 
@@ -110,7 +110,7 @@ class KnowledgeCreateRequest(BaseModel):
     license_evidence_object_id: str | None = Field(default=None, max_length=150)
     license_snapshot: dict[str, Any] = Field(default_factory=dict)
     rights_status: str = Field(
-        default="unknown", pattern="^(unknown|cleared|restricted|expired)$"
+        default="pending", pattern="^(pending|valid|revoked|expired)$"
     )
     workflow_run_id: str | None = Field(default=None, max_length=150)
     command_id: str | None = Field(default=None, max_length=150)
@@ -348,9 +348,9 @@ async def request_knowledge_retirement(
 
 def _require_license_evidence(rights_status: str, evidence: str | None) -> None:
     """声明「有权使用」必须有证据对象（`AS-17`「版权声明需验证」）。"""
-    if rights_status == "cleared" and not evidence:
+    if rights_status == "valid" and not evidence:
         raise ValidationError(
-            message="rights_status=cleared 必须提供 license_evidence_object_id",
+            message="rights_status=valid 必须提供 license_evidence_object_id",
             reason=ReasonCode.VALIDATION_FAILED,
         )
 

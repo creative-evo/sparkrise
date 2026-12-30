@@ -163,7 +163,7 @@ class KnowledgeRepository:
         object_id: str | None = None,
         license_evidence_object_id: str | None = None,
         license_snapshot: dict | None = None,
-        rights_status: str = "unknown",
+        rights_status: str = "pending",
         workflow_run_id: str | None = None,
         source_revision: int = 1,
     ) -> dict:

@@ -84,8 +84,8 @@ def brand_payload(row: dict[str, Any]) -> dict[str, Any]:
 
 
 #: 视为「已确认可用」的状态值（见模块 docstring 的枚举不一致说明）
-LICENSE_OK = frozenset({"valid", "active"})
-RIGHTS_OK = frozenset({"cleared", "valid"})
+LICENSE_OK = frozenset({"valid"})
+RIGHTS_OK = frozenset({"valid"})
 
 
 def license_payload(row: dict[str, Any] | None) -> dict[str, Any] | None:

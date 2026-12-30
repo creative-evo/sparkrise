@@ -8,7 +8,7 @@
 - 许可**版本化**（每提交一条新许可版本，不覆盖）；
 - ``commercial=true`` 必须给 ``evidence_object_id``（31「用户声明不等于有效授权」
   的最小落地）；
-- ``status`` 由服务端写 ``valid``，客户端不自报。
+- ``status`` 由服务端写 ``pending``，客户端不自报（``valid`` 需经审核端点）。
 
 真 SQL（DDL 转 sqlite）+ 真仓储 + 路由函数直接调用（同 `test_as40_metadata_revision.py`）。
 """
@@ -200,7 +200,7 @@ class TestAssetLicenseRoute:
     async def test_create_license_returns_201(self, fake_db: SqliteDB) -> None:
         view = await _call(_body())
         assert view.license_id
-        assert view.status == "valid"
+        assert view.status == "pending"
         assert view.license_version == 1
         assert view.commercial is True
         assert view.channels == ["douyin"]
@@ -210,7 +210,7 @@ class TestAssetLicenseRoute:
         row = fake_db.fetch("asset_asset_license")
         assert row is not None
         assert row["license_id"] == view.license_id
-        assert row["status"] == "valid"
+        assert row["status"] == "pending"
         assert row["asset_version_id"] == VER
 
     async def test_commercial_requires_evidence(self, fake_db: SqliteDB) -> None:
@@ -220,7 +220,7 @@ class TestAssetLicenseRoute:
     async def test_non_commercial_without_evidence_ok(self, fake_db: SqliteDB) -> None:
         view = await _call(_body(commercial=False, evidence_object_id=None))
         assert view.commercial is False
-        assert view.status == "valid"
+        assert view.status == "pending"
         assert fake_db.count("asset_asset_license") == 1
 
     async def test_evidence_must_exist(self, fake_db: SqliteDB) -> None:

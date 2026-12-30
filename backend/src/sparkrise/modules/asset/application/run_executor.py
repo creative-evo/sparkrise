@@ -61,6 +61,7 @@ from sparkrise.common.workflow import WorkflowRunRepository
 from sparkrise.modules.asset.application.compliance import (
     RULE_VERSION,
     BannedWords,
+    BrandvaultCheckResult,
     ReviewInput,
     evaluate,
 )
@@ -302,6 +303,72 @@ async def _banned_words_of(
     return BannedWords(zh=zh, en=en)
 
 
+async def _brandvault_check(
+    session: Any, *, tenant_id: str, brand_id: str | None, text: str
+) -> BrandvaultCheckResult | None:
+    """B06：调 brandvault 同步基础规则检查（`66` §2 B06：只能作为规则证据）。
+
+    - 未配置 brandvault / 无 brand_id / 未同步出远端品牌 → ``None``（不产生 BV 检查）。
+    - 配置了但调用失败/超时 → ``BrandvaultCheckResult(unavailable=True)``（引擎据此 needs_review）。
+    - 成功 → 透传 compliance_score 与 violations 消息（不回显正文）。
+    """
+    if not brand_id:
+        return None
+    from sparkrise.common.config.settings import get_settings
+    from sparkrise.common.contracts.errors import AppError
+    from sparkrise.common.providers.brandvault import (
+        BrandvaultClient,
+        brandvault_config_problem,
+    )
+
+    settings = get_settings()
+    if brandvault_config_problem(settings) is not None:
+        return None
+    namespace = str(getattr(settings, "brandvault_namespace_id", "") or "")
+    if not namespace:
+        return None
+    row = (
+        await session.execute(
+            text(
+                """
+                SELECT bv_brand_id FROM asset_bv_brand_binding
+                 WHERE tenant_id = :t AND namespace_id = :ns AND brand_id = :b
+                 ORDER BY revision DESC
+                 LIMIT 1
+                """
+            ),
+            {"t": tenant_id, "ns": namespace, "b": brand_id},
+        )
+    ).mappings().first()
+    if not row or not row.get("bv_brand_id"):
+        return None
+    try:
+        client = BrandvaultClient(settings)
+        result = await client.check_compliance(
+            {"brand_id": str(row["bv_brand_id"]), "text": text}
+        )
+    except AppError:
+        return BrandvaultCheckResult(unavailable=True)
+    except Exception:  # noqa: BLE001 - BV 不可用不能阻断本地判定
+        return BrandvaultCheckResult(unavailable=True)
+    raw_violations = result.get("violations") or []
+    messages: list[str] = []
+    for v in raw_violations:
+        if isinstance(v, str):
+            messages.append(v)
+        elif isinstance(v, dict):
+            messages.append(
+                str(v.get("message") or v.get("safe_message") or v.get("description") or v)
+            )
+        else:
+            messages.append(str(v))
+    score = result.get("compliance_score")
+    return BrandvaultCheckResult(
+        score=str(score) if score is not None else None,
+        violations=messages,
+    )
+
+
 def _trace_id(envelope: Any) -> str:
     return str(
         getattr(envelope, "trace_id", None) or getattr(envelope, "task_id", "") or "-"
@@ -457,6 +524,12 @@ async def execute_asset_compliance_run(
             brand_id=(str(snapshot["brand_id"]) if snapshot.get("brand_id") else None),
             banned_words=await _banned_words_of(
                 session, tenant_id, snapshot.get("brand_id")
+            ),
+            brandvault=await _brandvault_check(
+                session,
+                tenant_id=tenant_id,
+                brand_id=(str(snapshot["brand_id"]) if snapshot.get("brand_id") else None),
+                text=text_value,
             ),
             evaluated_at=datetime.now(UTC).isoformat(),
         )

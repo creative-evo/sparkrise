@@ -537,18 +537,18 @@ class TestAssetSync:
         assert await self._ingested(seeded) == {}
 
     async def test_license_status_variants(self, seeded: SqliteDB) -> None:
-        """审查项 4：仓库里写许可的代码用 active，数据字典写 valid —— 两者都认。"""
-        seeded.conn.execute("UPDATE asset_asset_license SET status = 'active'")
+        """审查项 4：LICENSE_OK 只认 valid（active 已退正典，读取侧不再宽容）。"""
+        seeded.conn.execute("UPDATE asset_asset_license SET status = 'valid'")
         assert (await self._ingested(seeded))["license"]["license_id"] == "lic_1"
         seeded.conn.execute("UPDATE asset_asset_license SET status = 'revoked'")
-        seeded.conn.execute("UPDATE asset_asset SET rights_status = 'cleared'")
+        seeded.conn.execute("UPDATE asset_asset SET rights_status = 'valid'")
         # 有许可行但已撤销：就是不可用，不回落到主档的「已确认」
         assert await self._ingested(seeded) == {}
 
     async def test_falls_back_to_asset_rights_when_no_license_row(self, seeded: SqliteDB) -> None:
         seeded.conn.execute("DELETE FROM asset_asset_license")
-        assert await self._ingested(seeded) == {}  # rights_status=unknown
-        seeded.conn.execute("UPDATE asset_asset SET rights_status = 'cleared', channels = '[\"xhs\"]', "
+        assert await self._ingested(seeded) == {}  # rights_status=pending
+        seeded.conn.execute("UPDATE asset_asset SET rights_status = 'valid', channels = '[\"xhs\"]', "
                             "auth_expire = '2027-06-30T00:00:00'")
         assert (await self._ingested(seeded))["license"] == {
             "license_id": "asset-rights-a1", "scope": "commercial", "channels": ["xhs"], "valid_until": "2027-06-30"}

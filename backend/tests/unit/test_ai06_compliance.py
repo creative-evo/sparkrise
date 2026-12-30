@@ -143,3 +143,45 @@ class TestDecisionStructure:
         r = engine.evaluate(_review(text, zh=["第一"]))
         assert len(r.violations) == engine.MAX_VIOLATIONS
         assert r.next_violation_cursor == "2"
+
+
+class TestBrandvaultEvidence:
+    """B06：brandvault 基础规则作为额外证据（66 §2 B06）。"""
+
+    def test_bv_violation_rejects(self) -> None:
+        r = engine.evaluate(
+            _review(
+                "普通文案",
+                brandvault=engine.BrandvaultCheckResult(violations=["含违禁色差"]),
+            )
+        )
+        assert r.decision == "reject"
+        bv_check = next(c for c in r.checks if c.rule_id == engine.RULE_BV)
+        assert bv_check.status == "fail"
+        assert any(v.rule_id == engine.RULE_BV for v in r.violations)
+
+    def test_bv_unavailable_needs_review(self) -> None:
+        r = engine.evaluate(
+            _review("普通文案", brandvault=engine.BrandvaultCheckResult(unavailable=True))
+        )
+        assert r.decision == "needs_review"
+        bv_check = next(c for c in r.checks if c.rule_id == engine.RULE_BV)
+        assert bv_check.status == "unknown"
+
+    def test_bv_pass_keeps_local_decision(self) -> None:
+        r = engine.evaluate(
+            _review(
+                "普通文案",
+                zh=[],
+                en=[],
+                brandvault=engine.BrandvaultCheckResult(),
+            )
+        )
+        assert r.decision == "allow"
+        bv_check = next(c for c in r.checks if c.rule_id == engine.RULE_BV)
+        assert bv_check.status == "pass"
+
+    def test_no_bv_check_when_absent(self) -> None:
+        r = engine.evaluate(_review("普通文案", zh=[], en=[]))
+        assert not any(c.rule_id == engine.RULE_BV for c in r.checks)
+        assert engine.RULE_BV not in r.rule_refs

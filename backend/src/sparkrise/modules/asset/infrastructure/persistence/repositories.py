@@ -1354,7 +1354,7 @@ class AssetRepository:
         business_node_id: str,
         size_bytes: int = 0,
         category_id: str | None = None,
-        rights_status: RightsStatus = RightsStatus.UNKNOWN,
+        rights_status: RightsStatus = RightsStatus.PENDING,
     ) -> Asset:
         """创建素材主档（**``current_version_id`` 为 NULL**，`26` §2.3）。"""
         if len(sha256) != 32:
@@ -2491,7 +2491,7 @@ def _row_to_asset(row) -> Asset:  # type: ignore[no-untyped-def]
         uploader=row["uploader"],
         rights_status=RightsStatus(row["rights_status"])
         if row["rights_status"] in {r.value for r in RightsStatus}
-        else RightsStatus.UNKNOWN,
+        else RightsStatus.PENDING,
         business_node_id=row["business_node_id"],
         created_at=ensure_utc(row["created_at"]),  # type: ignore[arg-type]
         updated_at=ensure_utc(row["updated_at"]),  # type: ignore[arg-type]

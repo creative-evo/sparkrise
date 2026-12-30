@@ -109,7 +109,7 @@ class AvatarCreateRequest(BaseModel):
     copyright: str | None = Field(default=None, max_length=255)
     params_schema_version: str = Field(default="v1", max_length=32)
     rights_status: str = Field(
-        default="unknown", pattern="^(unknown|cleared|restricted|expired)$"
+        default="pending", pattern="^(pending|valid|revoked|expired)$"
     )
     license_evidence_object_id: str | None = Field(default=None, max_length=150)
     command_id: str | None = Field(default=None, max_length=150)

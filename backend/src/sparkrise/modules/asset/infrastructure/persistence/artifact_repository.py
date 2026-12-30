@@ -953,7 +953,7 @@ class AssetLicenseRepository:
         valid_until: datetime | None = None,
         channels: list[str] | None = None,
         evidence_object_id: str | None = None,
-        status: str = "valid",
+        status: str = "pending",
     ) -> dict:
         """建许可（版本号自动 +1）。
 
@@ -1060,6 +1060,91 @@ class AssetLicenseRepository:
         d["valid_from"] = ensure_utc(d["valid_from"])
         d["valid_until"] = ensure_utc(d["valid_until"])
         return d
+
+    async def get_by_id(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        asset_version_id: str,
+        license_id: str,
+    ) -> dict | None:
+        """按 id 取许可（不限状态，用于建版后回读与审核定位）。"""
+        row = (
+            await session.execute(
+                text(
+                    """
+                    SELECT license_id, asset_version_id, license_version,
+                           commercial, valid_from, valid_until, channels,
+                           rights_holder, evidence_object_id, status, revision
+                      FROM asset_asset_license
+                     WHERE tenant_id = :t AND asset_version_id = :av
+                       AND license_id = :lid
+                     LIMIT 1
+                    """
+                ),
+                {"t": tenant_id, "av": asset_version_id, "lid": license_id},
+            )
+        ).mappings().first()
+        if not row:
+            return None
+        d = dict(row)
+        d["channels"] = _json_out(d["channels"])
+        d["valid_from"] = ensure_utc(d["valid_from"])
+        d["valid_until"] = ensure_utc(d["valid_until"])
+        return d
+
+    async def transition_status(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        asset_version_id: str,
+        license_id: str,
+        from_status: str,
+        to_status: str,
+        expected_revision: int,
+    ) -> dict | None:
+        """状态 CAS 转换（审核：``pending`` → ``valid``/``revoked``）。
+
+        同时校验 ``status=from_status`` 与 ``revision=expected_revision``，
+        任一不匹配返回 ``None``（调用方据此报 404/409），避免并发覆盖。
+        """
+        if to_status not in LICENSE_STATUS:
+            raise ValidationError(
+                message=f"非法许可状态 {to_status}",
+                reason=ReasonCode.VALIDATION_FAILED,
+            )
+        now = datetime.now(UTC)
+        result = await session.execute(
+            text(
+                """
+                UPDATE asset_asset_license
+                   SET status = :to_status, updated_at = :now,
+                       revision = revision + 1
+                 WHERE tenant_id = :t AND asset_version_id = :av
+                   AND license_id = :lid AND status = :from_status
+                   AND revision = :expected_revision
+                """
+            ),
+            {
+                "to_status": to_status,
+                "now": to_db_naive(now),
+                "t": tenant_id,
+                "av": asset_version_id,
+                "lid": license_id,
+                "from_status": from_status,
+                "expected_revision": expected_revision,
+            },
+        )
+        if result.rowcount != 1:
+            return None
+        return await self.get_by_id(
+            session,
+            tenant_id=tenant_id,
+            asset_version_id=asset_version_id,
+            license_id=license_id,
+        )
 
     async def check_usable(
         self,

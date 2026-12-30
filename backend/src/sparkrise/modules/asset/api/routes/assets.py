@@ -46,7 +46,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -59,12 +59,14 @@ from sparkrise.common.contracts.errors import (
     IdempotencyKeyReusedError,
     NotFoundError,
     ReasonCode,
+    ReviewRejectedError,
     RevisionMismatchError,
     ValidationError,
 )
 from sparkrise.common.contracts.revision import RevisionInt
 from sparkrise.common.db import session_scope
 from sparkrise.common.db_cas import lock_row
+from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.common.outbox import IdempotencyRepository
 from sparkrise.modules.asset.api.routes.shared import (
     Page,
@@ -109,6 +111,11 @@ _CLEAR_PAGE_SIZE = 200
 #: 只为防「游标异常导致死循环」；真超过时**报错回滚**而不是静默截断
 #: （同 ``clamp_limit`` 不悄悄改写调用方意图）。
 _CLEAR_MAX_PAGES = 100
+
+log = get_logger("asset.routes.assets")
+
+#: 许可审核确定性规则版本（对应 31「实际合规由确定性规则」）。
+_LICENSE_REVIEW_RULE_VERSION = "asset-license-review.v1"
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +292,20 @@ class LicenseView(BaseModel):
     evidence_object_id: str | None
     status: str
     revision: RevisionInt
+
+
+class LicenseReviewRequest(BaseModel):
+    """`AS-41` 审核：把 ``pending`` 许可经确定性规则转为 ``valid`` 或 ``revoked``。
+
+    ``decision`` 最终由服务端规则裁决：``approve`` 仅在证据/权利规则全过时
+    才落 ``valid``（规则不过返回 422）；``reject`` 直接把许可置为 ``revoked``。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approve", "reject"]
+    reason: str | None = Field(default=None, max_length=1024)
+    command_id: str | None = Field(default=None, max_length=150)
 
 
 def _authorization_of(request: Request) -> Any:
@@ -1023,10 +1044,10 @@ async def create_asset_license(
     「用户声明不等于有效授权」的最小落地：至少要求一份证据对象，
     真正的受控审核流后置。
 
-    ## status 由服务端写 valid，不自报
+    ## status 由服务端写 pending，不自报
 
     客户端不能把许可状态写成 ``valid``（31：状态是服务端字段）。
-    本次自服务直接落 ``valid``，``pending`` 留给后置审核流。
+    本次自服务落 ``pending``，``valid`` 须经审核端点（确定性规则）确认。
     """
     scope = current_scope(request)
     scope.require(Capability.ASSET_MANAGE)
@@ -1091,7 +1112,7 @@ async def create_asset_license(
                 )
             return LicenseView.model_validate(claim["response"])
 
-        await licenses.create(
+        lic_result = await licenses.create(
             db,
             tenant_id=scope.tenant_id,
             workspace_id=str(asset.workspace_id),
@@ -1102,10 +1123,13 @@ async def create_asset_license(
             valid_until=body.valid_until,
             channels=body.channels,
             evidence_object_id=body.evidence_object_id,
-            status="valid",
+            status="pending",
         )
-        row = await licenses.get_active(
-            db, tenant_id=scope.tenant_id, asset_version_id=version_id
+        row = await licenses.get_by_id(
+            db,
+            tenant_id=scope.tenant_id,
+            asset_version_id=version_id,
+            license_id=lic_result["license_id"],
         )
         if row is None:
             raise DependencyUnavailableError(
@@ -1117,6 +1141,176 @@ async def create_asset_license(
             record_id=claim["record_id"],
             owner_token=claim["owner_token"],
             http_status=201,
+            response=view.model_dump(mode="json"),
+        )
+        await db.commit()
+    return view
+
+
+@router.post(
+    "/assets/{asset_id}/versions/{version_id}/licenses/{license_id}/review",
+    response_model=LicenseView,
+)
+async def review_asset_license(
+    asset_id: str,
+    version_id: str,
+    license_id: str,
+    body: LicenseReviewRequest,
+    request: Request,
+) -> LicenseView:
+    """`AS-41` 审核：确定性规则把 ``pending`` 许可转 ``valid``/``revoked``。
+
+    ## 为什么是「确定性规则」而非「人工」
+
+    31：「用户声明不等于有效许可或审核通过……实际合规由确定性规则/受控审核流程」。
+    本端点先落地**确定性规则**（证据已就绪/权利人在/期限合法），人工审批
+    （``asset_workflow_approval``）留作后置缝。
+
+    ## 状态机
+
+    - ``pending`` → ``valid``：``decision=approve`` 且规则全过。
+    - ``pending`` → ``revoked``：``decision=reject``；approve 但规则不过则 422（不回退状态）。
+    - 非 ``pending`` 拒绝审核（409）。
+
+    ``If-Match`` = 许可 revision，防并发审核覆盖。
+    """
+    scope = current_scope(request)
+    scope.require(Capability.ASSET_MANAGE)
+    key = idempotency_key(request, body.command_id)
+
+    assets = AssetRepository()
+    versions = AssetVersionRepository()
+    licenses = AssetLicenseRepository()
+    manifests = ObjectManifestRepository()
+    idem = IdempotencyRepository("asset")
+
+    async with session_scope(engine_of(request)) as db:
+        await lock_row(
+            db,
+            table="asset_asset",
+            scope={"tenant_id": scope.tenant_id, "asset_id": asset_id},
+        )
+        asset = await assets.get(db, tenant_id=scope.tenant_id, asset_id=asset_id)
+        if asset is None or asset.deleted_at is not None:
+            raise NotFoundError(message="素材不存在")
+        version = await versions.get_by_id(
+            db, tenant_id=scope.tenant_id, asset_id=asset_id, version_id=version_id
+        )
+        if version is None:
+            raise NotFoundError(message="版本不存在")
+
+        lic = await licenses.get_by_id(
+            db,
+            tenant_id=scope.tenant_id,
+            asset_version_id=version_id,
+            license_id=license_id,
+        )
+        if lic is None:
+            raise NotFoundError(message="许可不存在")
+
+        # 幂等先于状态/修订校验：重放返回原结果，不因对象已推进重新做状态预检
+        # （31 §15「仅新意图再检查当前 If-Match」）。
+        payload = body.model_dump(mode="json", exclude={"command_id"})
+        claim = await idem.begin(
+            db,
+            caller_service="asset",
+            operation="asset.license.review",
+            idempotency_key=key,
+            request_payload=payload,
+            tenant_id=scope.tenant_id,
+            workspace_id=str(asset.workspace_id),
+            library_id=str(asset.library_id),
+        )
+        if claim["state"] == "mismatch":
+            raise IdempotencyKeyReusedError(
+                message="同一 Idempotency-Key 的审核参数不同（异 hash）"
+            )
+        if claim["state"] == "in_flight":
+            raise ConflictError(message="同一请求正在处理中，请稍后重试")
+        if claim["state"] == "replay":
+            await db.commit()
+            if not claim.get("response"):
+                raise DependencyUnavailableError(
+                    message="幂等回执缺失，请重新提交审核"
+                )
+            return LicenseView.model_validate(claim["response"])
+
+        # 仅新意图校验当前状态与修订号
+        if lic["status"] != "pending":
+            raise ConflictError(message="仅 pending 许可可审核")
+        expected_revision = if_match_revision(request)
+        if expected_revision != lic["revision"]:
+            raise RevisionMismatchError(message="许可 revision 已变，请重取后重试")
+
+        # 确定性规则：证据已就绪 / 权利人在 / 期限合法（均为建版时已校验项，
+        # 审核时再验一次，防建版后证据被撤或对象失活）。
+        violations: list[str] = []
+        if lic["commercial"]:
+            if not lic["evidence_object_id"]:
+                violations.append("commercial_license_requires_evidence")
+            else:
+                manifest = await manifests.get(
+                    db,
+                    tenant_id=scope.tenant_id,
+                    object_id=lic["evidence_object_id"],
+                )
+                if manifest is None or manifest["status"] != "active":
+                    violations.append("evidence_object_not_ready")
+        if not (lic["rights_holder"] or "").strip():
+            violations.append("rights_holder_required")
+        if (
+            lic["valid_from"]
+            and lic["valid_until"]
+            and lic["valid_until"] <= lic["valid_from"]
+        ):
+            violations.append("valid_until_must_follow_valid_from")
+
+        if body.decision == "approve":
+            if violations:
+                log.info(
+                    "许可审核未通过",
+                    extra=log_extra(
+                        event_name="asset.license.reviewed",
+                        operation_id=license_id,
+                        safe_code=_LICENSE_REVIEW_RULE_VERSION,
+                        safe_reason="reject:" + "；".join(violations),
+                    ),
+                )
+                raise ReviewRejectedError(
+                    message="许可证据未通过确定性规则：" + "；".join(violations)
+                )
+            to_status = "valid"
+        else:
+            to_status = "revoked"
+
+        updated = await licenses.transition_status(
+            db,
+            tenant_id=scope.tenant_id,
+            asset_version_id=version_id,
+            license_id=license_id,
+            from_status="pending",
+            to_status=to_status,
+            expected_revision=expected_revision,
+        )
+        if updated is None:
+            raise RevisionMismatchError(message="许可已被并发修改，请重试")
+
+        log.info(
+            "许可审核完成",
+            extra=log_extra(
+                event_name="asset.license.reviewed",
+                operation_id=license_id,
+                safe_code=_LICENSE_REVIEW_RULE_VERSION,
+                safe_reason=f"{body.decision}:{to_status}",
+            ),
+        )
+
+        view = _license_view(updated)
+        await idem.commit_result(
+            db,
+            record_id=claim["record_id"],
+            owner_token=claim["owner_token"],
+            http_status=200,
             response=view.model_dump(mode="json"),
         )
         await db.commit()

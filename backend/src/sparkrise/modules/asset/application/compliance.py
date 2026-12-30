@@ -44,6 +44,7 @@ CheckStatus = Literal["pass", "fail", "unknown", "not_applicable"]
 SCHEMA_VERSION = "safety-review.v1"
 RULE_ZH = "banned_words.zh"
 RULE_EN = "banned_words.en"
+RULE_BV = "brandvault"
 RULE_VERSION = "v1"
 
 #: `31:537` violations 每页 ≤100；超出的部分用 cursor 指示，不在本页塞满。
@@ -58,6 +59,21 @@ class BannedWords(BaseModel):
 
     zh: list[str] = Field(default_factory=list)
     en: list[str] = Field(default_factory=list)
+
+
+class BrandvaultCheckResult(BaseModel):
+    """B06：brandvault 同步基础规则检查结果（`66` §2 B06：只能作为规则证据）。
+
+    ``violations`` 是 brandvault 返回的违规说明（安全透传，不回显正文）。
+    ``unavailable`` 表示 brandvault 未配置/调用失败——这是需要复核的缺口，
+    不是「无违规」，不能把 missing 当 pass。
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    score: str | None = None
+    violations: list[str] = Field(default_factory=list)
+    unavailable: bool = False
 
 
 class ReviewInput(BaseModel):
@@ -76,6 +92,7 @@ class ReviewInput(BaseModel):
     purpose: str = Field(default="publish", max_length=64)
     brand_id: str | None = Field(default=None, max_length=150)
     banned_words: BannedWords | None = None
+    brandvault: BrandvaultCheckResult | None = None
     evaluated_at: str = Field(min_length=1, max_length=64)
 
 
@@ -279,6 +296,46 @@ def evaluate(review: ReviewInput) -> SafetyReviewView:
         for rule, word, start, end in page
     ]
 
+    # B06：brandvault 同步基础规则作为额外证据（66 §2 B06：只能作为规则证据）。
+    bv = review.brandvault
+    if bv is not None:
+        if bv.unavailable:
+            checks.append(
+                ComplianceCheck(
+                    rule_id=RULE_BV, status="unknown",
+                    reason="brandvault 基础规则不可用，需人工复核",
+                )
+            )
+        elif bv.violations:
+            checks.append(
+                ComplianceCheck(
+                    rule_id=RULE_BV, status="fail",
+                    reason=f"brandvault 命中 {len(bv.violations)} 条",
+                )
+            )
+            for i, msg in enumerate(bv.violations[: MAX_VIOLATIONS - len(violations)]):
+                violations.append(
+                    ComplianceViolation(
+                        violation_id="bv_" + _digest([review.source_ref, RULE_BV, i, msg])[:16],
+                        rule_id=RULE_BV,
+                        target_ref=review.source_ref,
+                        locator=TextRange(char_start=0, char_end=len(review.text)),
+                        severity="error",
+                        safe_message=f"brandvault 基础规则：{msg[:MAX_MESSAGE]}",
+                        remediation="请按 brandvault 提示修改后重新提交检查",
+                    )
+                )
+        else:
+            checks.append(
+                ComplianceCheck(
+                    rule_id=RULE_BV, status="pass", reason="brandvault 基础规则未命中",
+                )
+            )
+
+    rule_refs = [f"{RULE_ZH}@{RULE_VERSION}", f"{RULE_EN}@{RULE_VERSION}"]
+    if bv is not None:
+        rule_refs.append(f"{RULE_BV}@{RULE_VERSION}")
+
     decision = _decide(checks)
     context_hash = _digest(
         {
@@ -287,6 +344,7 @@ def evaluate(review: ReviewInput) -> SafetyReviewView:
             "purpose": review.purpose,
             "brand_id": review.brand_id,
             "banned": None if words is None else {"zh": words.zh, "en": words.en},
+            "brandvault": None if bv is None else bv.model_dump(mode="json"),
         }
     )
     decision_hash = _digest(
@@ -301,10 +359,12 @@ def evaluate(review: ReviewInput) -> SafetyReviewView:
     return SafetyReviewView(
         source_ref=review.source_ref,
         context_hash=context_hash,
-        rule_refs=[f"{RULE_ZH}@{RULE_VERSION}", f"{RULE_EN}@{RULE_VERSION}"],
+        rule_refs=rule_refs,
         evaluated_at=review.evaluated_at,
         decision_hash=decision_hash,
         decision=decision,
+        compliance_score=bv.score if (bv is not None and bv.score is not None) else None,
+        score_method_ref="brandvault" if (bv is not None and bv.score is not None) else None,
         checks=checks,
         violations=violations,
         next_violation_cursor="2" if len(hits) > MAX_VIOLATIONS else None,
