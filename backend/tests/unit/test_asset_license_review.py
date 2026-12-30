@@ -36,6 +36,7 @@ TABLES = (
     "asset_object_manifest",
     "asset_asset_license",
     "asset_idempotency_record",
+    "asset_audit_record",
 )
 
 

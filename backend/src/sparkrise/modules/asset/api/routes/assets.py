@@ -82,6 +82,9 @@ from sparkrise.modules.asset.infrastructure.persistence.artifact_repository impo
     AssetLicenseRepository,
     AssetReferenceRepository,
 )
+from sparkrise.modules.asset.infrastructure.persistence.audit_repository import (
+    AssetAuditRepository,
+)
 from sparkrise.modules.asset.infrastructure.persistence.category_repository import (
     CategoryRepository,
 )
@@ -1183,6 +1186,7 @@ async def review_asset_license(
     licenses = AssetLicenseRepository()
     manifests = ObjectManifestRepository()
     idem = IdempotencyRepository("asset")
+    audits = AssetAuditRepository()
 
     async with session_scope(engine_of(request)) as db:
         await lock_row(
@@ -1294,6 +1298,20 @@ async def review_asset_license(
         )
         if updated is None:
             raise RevisionMismatchError(message="许可已被并发修改，请重试")
+
+        await audits.record_license_review(
+            db,
+            tenant_id=scope.tenant_id,
+            workspace_id=str(asset.workspace_id),
+            library_id=str(asset.library_id),
+            business_node_id=str(asset.business_node_id),
+            license_id=license_id,
+            target_revision=int(updated["revision"]),
+            result="pass" if to_status == "valid" else "reject",
+            violations=[],
+            evidence_ref=lic.get("evidence_object_id"),
+            decision_note=body.reason,
+        )
 
         log.info(
             "许可审核完成",
