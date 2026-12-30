@@ -755,7 +755,7 @@ async def test_permission_recheck_uses_asset_rights_fallback(seeded, monkeypatch
         )
         client.get_asset = AsyncMock(return_value={
             "asset_uid": UID, "status": "ready", "brand_id": BRAND, "sha256": SHA,
-            "license": client.calls[0][1]["license"],
+            "license": {**client.calls[0][1]["license"], "valid_from": None, "valid_until": None, "note": ""},
             "chunks": [{"chunk_id": "one"}],
         })
         result = await tasks._query_brandvault_task(

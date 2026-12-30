@@ -126,6 +126,22 @@ def effective_license(lic_row: dict[str, Any] | None, asset: dict[str, Any] | No
     return asset_rights_license(asset)
 
 
+def license_equivalent(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
+    """比较两份许可的语义内容，忽略 brandvault 归一化追加的空字段。
+
+    brandvault 存储许可时会补齐 ``valid_from`` / ``valid_until`` / ``note`` 空字段，
+    而本端 ``license_payload`` / ``asset_rights_license`` 只在有值时带日期字段，直接 ``==``
+    会因这些空字段误判为不一致；此处只按语义内容（含空值等价）比对。
+    """
+
+    def _norm(d: dict[str, Any] | None) -> Any:
+        if not isinstance(d, dict):
+            return d
+        return {k: v for k, v in d.items() if v not in (None, "", [])}
+
+    return _norm(a) == _norm(b)
+
+
 def ingest_object_key(*, tenant_id: str, asset_id: str, version_id: str, source_key: str) -> str:
     """brandvault 侧的存放位置：按租户 / 素材 / 版本唯一，扩展名沿用源对象（决定素材类型）。"""
     ext = os.path.splitext(source_key)[1].lower()
@@ -382,5 +398,5 @@ async def unusable_timeline_assets(session: Any, *, tenant_id: str, asset_uids: 
 
 
 __all__ = ["asset_rights_license", "asset_uid_for", "brand_for_node", "brand_payload", "effective_license",
-           "resolve_render_media", "unusable_timeline_assets", "ingest_object_key", "license_payload", "load_sync_inputs",
-           "map_hits_to_versions", "sha_range_for", "sync_version"]
+           "license_equivalent", "resolve_render_media", "unusable_timeline_assets", "ingest_object_key",
+           "license_payload", "load_sync_inputs", "map_hits_to_versions", "sha_range_for", "sync_version"]

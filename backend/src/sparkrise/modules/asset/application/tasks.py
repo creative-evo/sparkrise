@@ -307,7 +307,7 @@ async def _query_brandvault_task(
         # B04：done 才回源取详情（不把远端字段当本地状态）
         try:
             a = await client.get_asset(asset_uid)
-            from sparkrise.modules.asset.application.brandvault_sync import load_sync_inputs, effective_license
+            from sparkrise.modules.asset.application.brandvault_sync import load_sync_inputs, effective_license, license_equivalent
             inputs = await load_sync_inputs(session, tenant_id=tenant_id, asset_version_id=asset_version_id)
             if not inputs or not inputs["brand"] or not inputs["manifest"] or not inputs["asset"]:
                 return {**out, "brandvault_status": "blocked"}
@@ -324,7 +324,7 @@ async def _query_brandvault_task(
             if (a.get("status") != "ready" or a.get("asset_uid") != asset_uid
                     or a.get("brand_id") != inputs["brand"]["brand_id"]
                     or a.get("sha256") != bytes(version["sha256"]).hex()
-                    or not license_now or a.get("license") != license_now
+                    or not license_now or not license_equivalent(a.get("license"), license_now)
                     or not isinstance(a.get("chunks"), list) or not a["chunks"]
                     or any(not isinstance(c, dict) or not isinstance(c.get("chunk_id"), str)
                            or not 0 < len(c["chunk_id"]) <= 255 for c in a["chunks"])
