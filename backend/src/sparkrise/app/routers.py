@@ -167,11 +167,13 @@ def build_router() -> APIRouter:
 
     # production 业务路由（生成任务 / 编辑版本 / 镜头与音频重生成）
     # 覆盖 03 §2 的 PR-01~PR-09
+    from sparkrise.modules.production.api.routes.batches import router as production_batches
     from sparkrise.modules.production.api.routes.edits import router as production_edits
     from sparkrise.modules.production.api.routes.tasks import router as production_tasks
 
     router.include_router(production_tasks)
     router.include_router(production_edits)
+    router.include_router(production_batches)
 
     # viral 客户路由（爆款素材 / 结构 / 改写 / 确认 / 交接）
     # 覆盖 03 §2 的 VR-01 ~ VR-08，另含 1 个补充软删（未登记进 §2，见模块文档）
