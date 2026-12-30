@@ -77,6 +77,7 @@ from sparkrise.modules.asset.api.routes.shared import (
 )
 from sparkrise.modules.asset.domain.entities import AssetStatus
 from sparkrise.modules.asset.infrastructure.persistence.artifact_repository import (
+    AssetLicenseRepository,
     AssetReferenceRepository,
 )
 from sparkrise.modules.asset.infrastructure.persistence.category_repository import (
@@ -242,6 +243,48 @@ class AssetCreateRequest(BaseModel):
     channels: list[str] = Field(default_factory=list)
     #: 幂等键（也接受 ``Idempotency-Key`` 头）
     command_id: str = Field(min_length=1, max_length=150)
+
+
+class LicenseCreateRequest(BaseModel):
+    """`AS-41` POST：给素材版本登记商业许可（自服务，证据必填）。
+
+    许可**版本化**（26 DBT-017）：每提交一次建一条新许可版本，不覆盖旧许可，
+    历史产物按旧许可发布的「当时是否有权用」仍可查。
+
+    ``status`` 由服务端写 ``valid``，客户端不自报（31：状态是服务端字段）。
+    受控审核流（``pending`` → 规则/人工确认 → ``valid``）为后置项，本次自服务
+    直接落 ``valid`` 是有意裁剪，风险已登记。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rights_holder: str = Field(min_length=1, max_length=255)
+    commercial: bool = True
+    channels: list[str] = Field(default_factory=list)
+    valid_from: datetime | None = None
+    valid_until: datetime | None = None
+    #: 商业使用时必填；给值必须指向已就绪对象（REL-205 是 FK）
+    evidence_object_id: str | None = Field(default=None, max_length=150)
+    #: 幂等键（也接受 ``Idempotency-Key`` 头）
+    command_id: str | None = Field(default=None, max_length=150)
+
+
+class LicenseView(BaseModel):
+    """`AS-41`：版本许可安全元数据。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    license_id: str
+    asset_version_id: str
+    license_version: int
+    commercial: bool
+    valid_from: datetime | None
+    valid_until: datetime | None
+    channels: list[str]
+    rights_holder: str
+    evidence_object_id: str | None
+    status: str
+    revision: RevisionInt
 
 
 def _authorization_of(request: Request) -> Any:
@@ -949,6 +992,135 @@ async def create_asset_version(
         await db.commit()
 
     return _version_view(created)
+
+
+# ---------------------------------------------------------------------------
+# AS-41 登记版本许可
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/assets/{asset_id}/versions/{version_id}/licenses",
+    response_model=LicenseView,
+    status_code=201,
+)
+async def create_asset_license(
+    asset_id: str,
+    version_id: str,
+    body: LicenseCreateRequest,
+    request: Request,
+) -> LicenseView:
+    """`AS-41` POST：给素材版本登记商业许可（201；同键重放 201 原许可）。
+
+    ## 为什么挂在「版本」上
+
+    ``asset_asset_license`` 主键含 ``asset_version_id``，26 明确「许可版本化而非
+    覆盖」：每个素材版本各自持许可，改条款建新许可版本而不是覆盖旧行。
+
+    ## 证据必填（商业时）
+
+    ``commercial=true`` 但无 ``evidence_object_id`` → 422。这是 31
+    「用户声明不等于有效授权」的最小落地：至少要求一份证据对象，
+    真正的受控审核流后置。
+
+    ## status 由服务端写 valid，不自报
+
+    客户端不能把许可状态写成 ``valid``（31：状态是服务端字段）。
+    本次自服务直接落 ``valid``，``pending`` 留给后置审核流。
+    """
+    scope = current_scope(request)
+    scope.require(Capability.ASSET_MANAGE)
+    key = idempotency_key(request, body.command_id)
+
+    assets = AssetRepository()
+    versions = AssetVersionRepository()
+    licenses = AssetLicenseRepository()
+    manifests = ObjectManifestRepository()
+    idem = IdempotencyRepository("asset")
+
+    async with session_scope(engine_of(request)) as db:
+        # 串行化同一素材的许可建版：create 里 MAX(license_version)+1 非原子，
+        # 不锁会并发撞 uk(tenant, asset_version_id, license_version)。
+        await lock_row(db, table="asset_asset",
+                       scope={"tenant_id": scope.tenant_id, "asset_id": asset_id})
+        asset = await assets.get(db, tenant_id=scope.tenant_id, asset_id=asset_id)
+        if asset is None or asset.deleted_at is not None:
+            raise NotFoundError(message="素材不存在")
+
+        # 先做目标范围校验，再走幂等判定——否则重放可绕过「版本是否属于该素材」
+        version = await versions.get_by_id(
+            db, tenant_id=scope.tenant_id, asset_id=asset_id, version_id=version_id
+        )
+        if version is None:
+            raise NotFoundError(message="版本不存在")
+
+        if body.commercial and not body.evidence_object_id:
+            raise ValidationError(
+                message="商业使用必须提供许可证据（evidence_object_id）",
+                reason=ReasonCode.VALIDATION_FAILED,
+            )
+        if body.evidence_object_id is not None:
+            manifest = await manifests.get(
+                db, tenant_id=scope.tenant_id, object_id=body.evidence_object_id
+            )
+            if manifest is None or manifest["status"] != "active":
+                raise NotFoundError(message="许可证据对象不存在或尚未就绪")
+
+        payload = body.model_dump(mode="json", exclude={"command_id"})
+        claim = await idem.begin(
+            db,
+            caller_service="asset",
+            operation="asset.license.create",
+            idempotency_key=key,
+            request_payload=payload,
+            tenant_id=scope.tenant_id,
+            workspace_id=str(asset.workspace_id),
+            library_id=str(asset.library_id),
+        )
+        if claim["state"] == "mismatch":
+            raise IdempotencyKeyReusedError(
+                message="同一 Idempotency-Key 的许可参数不同（异 hash）"
+            )
+        if claim["state"] == "in_flight":
+            raise ConflictError(message="同一请求正在处理中，请稍后重试")
+        if claim["state"] == "replay":
+            await db.commit()
+            if not claim.get("response"):
+                raise DependencyUnavailableError(
+                    message="幂等回执缺失，请重新提交许可或查询素材版本许可"
+                )
+            return LicenseView.model_validate(claim["response"])
+
+        await licenses.create(
+            db,
+            tenant_id=scope.tenant_id,
+            workspace_id=str(asset.workspace_id),
+            asset_version_id=version_id,
+            rights_holder=body.rights_holder,
+            commercial=body.commercial,
+            valid_from=body.valid_from,
+            valid_until=body.valid_until,
+            channels=body.channels,
+            evidence_object_id=body.evidence_object_id,
+            status="valid",
+        )
+        row = await licenses.get_active(
+            db, tenant_id=scope.tenant_id, asset_version_id=version_id
+        )
+        if row is None:
+            raise DependencyUnavailableError(
+                message="许可登记后不可读，请联系运维核查"
+            )
+        view = _license_view(row)
+        await idem.commit_result(
+            db,
+            record_id=claim["record_id"],
+            owner_token=claim["owner_token"],
+            http_status=201,
+            response=view.model_dump(mode="json"),
+        )
+        await db.commit()
+    return view
 
 
 # ---------------------------------------------------------------------------
@@ -1688,6 +1860,22 @@ def _asset_view(a: Any) -> AssetView:
         revision=a.revision,
         created_at=a.created_at,
         updated_at=a.updated_at,
+    )
+
+
+def _license_view(row: dict[str, Any]) -> LicenseView:
+    return LicenseView(
+        license_id=str(row["license_id"]),
+        asset_version_id=str(row["asset_version_id"]),
+        license_version=int(row["license_version"]),
+        commercial=bool(row["commercial"]),
+        valid_from=row["valid_from"],
+        valid_until=row["valid_until"],
+        channels=list(row["channels"] or []),
+        rights_holder=str(row["rights_holder"]),
+        evidence_object_id=row["evidence_object_id"],
+        status=str(row["status"]),
+        revision=row["revision"],
     )
 
 

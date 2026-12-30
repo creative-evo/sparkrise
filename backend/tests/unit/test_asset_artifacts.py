@@ -164,7 +164,7 @@ class TestLicense:
         assert "channel_not_allowed" in src
 
     def test_status_whitelist(self) -> None:
-        assert LICENSE_STATUS == {"active", "expired", "revoked"}
+        assert LICENSE_STATUS == {"pending", "valid", "expired", "revoked"}
 
 
 class TestModelAccessPolicy:

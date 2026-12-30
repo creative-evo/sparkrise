@@ -86,7 +86,7 @@ ARTIFACT_STATUS: frozenset[str] = frozenset(
 REFERENCE_STATUS: frozenset[str] = frozenset({"active", "released", "orphaned"})
 
 #: 许可状态
-LICENSE_STATUS: frozenset[str] = frozenset({"active", "expired", "revoked"})
+LICENSE_STATUS: frozenset[str] = frozenset({"pending", "valid", "expired", "revoked"})
 
 
 def _new_id(prefix: str) -> str:
@@ -953,7 +953,7 @@ class AssetLicenseRepository:
         valid_until: datetime | None = None,
         channels: list[str] | None = None,
         evidence_object_id: str | None = None,
-        status: str = "active",
+        status: str = "valid",
     ) -> dict:
         """建许可（版本号自动 +1）。
 
@@ -1045,7 +1045,7 @@ class AssetLicenseRepository:
                            rights_holder, evidence_object_id, status, revision
                       FROM asset_asset_license
                      WHERE tenant_id = :t AND asset_version_id = :av
-                       AND status = 'active'
+                       AND status = 'valid'
                      ORDER BY license_version DESC
                      LIMIT 1
                     """
@@ -1085,7 +1085,7 @@ class AssetLicenseRepository:
         )
         if lic is None:
             return {"usable": False, "reason": "no_active_license", "license": None}
-        if lic["status"] != "active":
+        if lic["status"] != "valid":
             return {"usable": False, "reason": f"license_{lic['status']}", "license": lic}
 
         now = at or datetime.now(UTC)

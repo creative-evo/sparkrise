@@ -270,6 +270,8 @@ class TestRoutesRegistered:
             (("GET",), "/api/v1/asset/business-context"),
             # AS-39
             (("GET",), "/api/v1/asset/assets/{asset_id}/versions"),
+            # AS-41（CHG 登记：版本许可写路径）
+            (("POST",), "/api/v1/asset/assets/{asset_id}/versions/{version_id}/licenses"),
         }
         assert expected.issubset(paths)
 
@@ -281,7 +283,7 @@ class TestRoutesRegistered:
         本仓唯一的例外是清空回收站（批量 purge，见上方 expected 里的说明）：
         它由原型 `emptyRecycle` 按钮驱动，且复用 `AS-13` purge 的落地方式。
         """
-        expected_count = 63
+        expected_count = 64
         assert len(_routes()) == expected_count, [
             r.path for r in _routes()
         ]
