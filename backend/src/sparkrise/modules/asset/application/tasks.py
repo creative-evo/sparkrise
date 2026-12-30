@@ -202,7 +202,7 @@ async def _brandvault_permission_ok(
     row = (
         await session.execute(
             text(
-                "SELECT v.version_id, a.deleted_at, a.commercial, a.channels,"
+                "SELECT v.version_id, a.asset_id, a.deleted_at, a.commercial, a.channels,"
                 " a.auth_expire, a.rights_status"
                 "  FROM asset_asset_version v JOIN asset_asset a"
                 "    ON a.tenant_id = v.tenant_id AND a.asset_id = v.asset_id"

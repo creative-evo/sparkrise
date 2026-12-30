@@ -730,6 +730,42 @@ async def test_ingest_receipt_must_match_current_evidence(case, seeded, monkeypa
         client.get_asset.assert_not_awaited()
 
 
+async def test_permission_recheck_uses_asset_rights_fallback(seeded, monkeypatch):
+    """W3 权限复查：无独立许可行时，靠素材主档 rights_status 回退仍应采纳（回归 asset_id 漏选）。"""
+    from unittest.mock import AsyncMock
+
+    from sparkrise.modules.asset.application import tasks
+
+    settings = _settings(brandvault_namespace_id="ns", brandvault_config_version_id="cfg")
+    monkeypatch.setattr("sparkrise.common.config.settings.get_settings", lambda: settings)
+    seeded.conn.execute("DELETE FROM asset_asset_license")
+    seeded.conn.execute("UPDATE asset_asset SET rights_status='valid'")
+    client = RecordingClient()
+    client.get_task = AsyncMock(return_value={
+        "task_id": "tsk_1", "status": "done", "asset_uid": UID,
+        "stages": [{"name": name, "status": "done"} for name in
+                   ["probe", "chunk", "transcribe", "tag", "embed", "compliance", "index"]],
+        "warnings": [],
+    })
+    monkeypatch.setattr("sparkrise.common.providers.brandvault.BrandvaultClient", lambda _: client)
+    async with seeded.session_factory()() as session:
+        receipt = await sync.sync_version(
+            session, namespace="ns", config="cfg", client=client, storage=InMemoryObjectStorage(),
+            tenant_id=TENANT, asset_version_id="v1", ttl_seconds=3600,
+        )
+        client.get_asset = AsyncMock(return_value={
+            "asset_uid": UID, "status": "ready", "brand_id": BRAND, "sha256": SHA,
+            "license": client.calls[0][1]["license"],
+            "chunks": [{"chunk_id": "one"}],
+        })
+        result = await tasks._query_brandvault_task(
+            task_id="tsk_1", asset_uid=UID, session=session, tenant_id=TENANT,
+            asset_version_id="v1", receipt=receipt,
+        )
+    assert result.get("brandvault_adopted") is True
+    assert result.get("brandvault_permission_recheck") == "passed"
+
+
 @pytest.mark.parametrize("code,body", [(404, b""), (200, b"not a subtitle")])
 async def test_bad_subtitles_leave_no_partial_video(code, body):
     class BrokenSubtitles(FakeBrandvault):
