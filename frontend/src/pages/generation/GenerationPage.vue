@@ -62,6 +62,7 @@ import type {
   PointsQuoteView,
 } from '@/shared/api/types'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
+import BatchDialog from './BatchDialog.vue'
 import { getScriptRevision, listContentItems, listPlans } from '@/features/plan-calendar/api'
 import {
   GENERATION_ACTION,
@@ -942,6 +943,7 @@ onBeforeRouteLeave(() => {
         >
           {{ quotePending ? '获取报价中…' : submitting ? '提交中…' : '提交生成任务' }}
         </button>
+        <BatchDialog />
       </div>
     </header>
 
