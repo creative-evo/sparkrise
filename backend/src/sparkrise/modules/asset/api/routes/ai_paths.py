@@ -1177,12 +1177,6 @@ async def _search_via_brandvault(
     t0 = _time.monotonic()
     if not body.query:
         raise not_implemented("以图搜图", "brandvault 目前只支持文本检索")
-    if body.tags or body.date_from or body.date_to:
-        raise ValidationError(
-            message="素材检索暂不支持按标签或日期过滤，请去掉这两个条件",
-            reason=ReasonCode.VALIDATION_FAILED,
-            http_status=422,
-        )
     if not body.brand_id:
         raise ValidationError(
             message="请先选择品牌（brand_id）再检索",
@@ -1220,9 +1214,64 @@ async def _search_via_brandvault(
             brand_id=brand,
             asset_uids=[str(h.get("asset_uid") or "") for h in hits],
         )
+    # 本地候选范围过滤：标签（AND）+ 日期区间（66 §3.2「SR 负责候选范围、先过滤再排名」）
+    asset_ids = sorted({str(v["asset_id"]) for vs in versions.values() for v in vs})
+    tag_map: dict[str, tuple[list[str], Any]] = {}
+    if (body.tags or body.date_from or body.date_to) and asset_ids:
+        from sqlalchemy import text
+
+        placeholders = ", ".join(f":aid{i}" for i in range(len(asset_ids)))
+        params: dict[str, Any] = {"t": scope.tenant_id}
+        for i, aid in enumerate(asset_ids):
+            params[f"aid{i}"] = aid
+        async with session_scope(engine_of(request)) as db:
+            rows = (
+                await db.execute(
+                    text(
+                        "SELECT asset_id, tags, created_at FROM asset_asset "
+                        f"WHERE tenant_id = :t AND asset_id IN ({placeholders})"
+                    ),
+                    params,
+                )
+            ).mappings().all()
+        for r in rows:
+            raw = r["tags"]
+            if isinstance(raw, list):
+                tags = [str(t) for t in raw]
+            elif isinstance(raw, str):
+                try:
+                    parsed = json.loads(raw)
+                    tags = [str(t) for t in parsed] if isinstance(parsed, list) else []
+                except (ValueError, TypeError):
+                    tags = []
+            else:
+                tags = []
+            tag_map[str(r["asset_id"])] = (tags, r["created_at"])
+
+    def _matches(asset_id: str) -> bool:
+        if not tag_map:
+            return True
+        info = tag_map.get(asset_id)
+        if info is None:
+            return False
+        tags, created = info
+        if body.tags and not all(t in tags for t in body.tags):
+            return False
+        if body.date_from or body.date_to:
+            if created is None:
+                return False
+            d = created.date().isoformat() if hasattr(created, "date") else str(created)[:10]
+            if body.date_from and d < body.date_from:
+                return False
+            if body.date_to and d > body.date_to:
+                return False
+        return True
+
     items: list[SearchHitView] = []
     for h in hits:
         for v in versions.get(str(h.get("asset_uid") or ""), []):
+            if not _matches(str(v["asset_id"])):
+                continue
             dense, bm25 = h.get("dense_rank"), h.get("bm25_rank")
             items.append(
                 SearchHitView(
