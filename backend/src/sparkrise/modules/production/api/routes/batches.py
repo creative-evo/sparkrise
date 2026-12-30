@@ -58,6 +58,8 @@ class CreateEditBatchRequest(BaseModel):
     slots: list[SlotIn] = Field(min_length=1, max_length=20)
     variant_count: int = Field(default=10, ge=1, le=100)
     audio_options: list[list[dict[str, Any]]] = Field(default_factory=list)
+    channel: str | None = Field(default=None, max_length=64)
+    seed: int | None = Field(default=None)
     command_id: str | None = Field(default=None, max_length=1024)
 
 
@@ -124,6 +126,10 @@ async def submit_edit_batch(body: CreateEditBatchRequest, request: Request) -> E
         "variant_count": body.variant_count,
         "audio_options": body.audio_options,
     }
+    if body.channel:
+        payload["channel"] = body.channel
+    if body.seed is not None:
+        payload["seed"] = body.seed
     result = await _client().submit_batch(payload)
     return EditBatchView(
         batch_id=str(result.get("batch_id") or ""),
