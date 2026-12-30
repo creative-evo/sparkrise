@@ -627,6 +627,8 @@ CREATE TABLE IF NOT EXISTS `asset_parse_task` (
   `index_status` VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '检索可用状态；具体允许值见本行枚举规则',
   `asset_version_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '本次解析固定的素材版本标识；必须属于同租户同asset_id',
   `business_node_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '本记录资源归属/查询范围的稳定业务节点ID；不由公司/品牌名称或固定层数推断',
+  `points_reservation_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '点数预约标识；来源/约束见本表关系项',
+  `points_reserved` BIGINT NULL DEFAULT NULL COMMENT '本次解析冻结的点数（BUG-10 有价才受理）',
   PRIMARY KEY (`parse_id`),
   UNIQUE KEY `uk_parse_task_e8e2b6a` (`tenant_id`, `parse_id`),
   KEY `idx_parse_task_b699599` (`tenant_id`, `library_id`, `created_at`, `parse_id`),
