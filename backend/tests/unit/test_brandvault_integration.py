@@ -684,7 +684,7 @@ class TestSearchRoute:
             await ai_paths.search_assets(ai_paths.SearchRequest(query="门店", brand_id=BRAND), request)
 
 
-@pytest.mark.parametrize("case", ["complete", "wrong_domain", "partial", "warning", "repeat_chunk", "revoked"])
+@pytest.mark.parametrize("case", ["complete", "skipped", "wrong_domain", "partial", "warning", "repeat_chunk", "revoked"])
 async def test_ingest_receipt_must_match_current_evidence(case, seeded, monkeypatch):
     from unittest.mock import AsyncMock
     from sparkrise.modules.asset.application import tasks
@@ -694,10 +694,14 @@ async def test_ingest_receipt_must_match_current_evidence(case, seeded, monkeypa
     stages = ["probe", "chunk", "transcribe", "tag", "embed", "compliance", "index"]
     if case == "partial":
         stages.pop()
+
+    def _stage_status(name: str) -> str:
+        return "skipped" if (case == "skipped" and name == "transcribe") else "done"
+
     client = RecordingClient()
     client.get_task = AsyncMock(return_value={
         "task_id": "tsk_1", "status": "done", "asset_uid": UID,
-        "stages": [{"name": name, "status": "done"} for name in stages],
+        "stages": [{"name": name, "status": _stage_status(name)} for name in stages],
         "warnings": ["partial"] if case == "warning" else [],
     })
     monkeypatch.setattr("sparkrise.common.providers.brandvault.BrandvaultClient", lambda _: client)
@@ -719,7 +723,7 @@ async def test_ingest_receipt_must_match_current_evidence(case, seeded, monkeypa
             task_id="tsk_1", asset_uid=UID, session=session, tenant_id=TENANT,
             asset_version_id="v1", receipt=receipt,
         )
-    assert bool(result.get("brandvault_adopted")) == (case == "complete")
+    assert bool(result.get("brandvault_adopted")) == (case in {"complete", "skipped"})
     if case == "wrong_domain":
         client.get_task.assert_not_awaited()
     if case in {"wrong_domain", "partial", "warning", "revoked"}:

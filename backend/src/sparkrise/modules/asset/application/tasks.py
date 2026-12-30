@@ -285,7 +285,7 @@ async def _query_brandvault_task(
         if (not isinstance(stages, list) or t.get("warnings") != []
                 or tuple(step.get("name") for step in stages if isinstance(step, dict)) != expected
                 or any(not isinstance(step, dict) or not step.get("name")
-                       or step.get("status") not in {"done", "cached"} for step in stages)):
+                       or step.get("status") not in {"done", "cached", "skipped"} for step in stages)):
             out["brandvault_status"] = "blocked"
             return out
         # W3 权限复查：本系统现状复核（版本存在 + 素材未删 + 许可可用）
