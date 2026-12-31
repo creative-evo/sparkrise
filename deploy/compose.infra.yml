@@ -6,7 +6,7 @@
 #   Redis 8 × 2   —— cache/work，由独立Compose提供
 #   Nacos         —— 非敏感配置/SecretRef，不注册发现
 #   Qdrant        —— 向量检索（可重建，非权威）
-#   MinIO         —— 对象存储（S3 兼容）
+#   （对象存储已切阿里云 OSS，MinIO 已退役）
 #
 # 安全约束：
 #   - 仅 Nginx 绑定 0.0.0.0（暴露 80/443）
@@ -189,40 +189,11 @@ services:
         limits:
           memory: 1G
 
-  # ============================================================
-  # MinIO —— 对象存储（S3 兼容；私有对象由 manifest 管理，21 §C07）
-  # ============================================================
-  minio:
-    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
-    container_name: sr-minio
-    restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?必须在 .env 中设置}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?必须在 .env 中设置}
-    ports:
-      - "127.0.0.1:9000:9000"
-      - "127.0.0.1:9001:9001"
-    volumes:
-      - minio-data:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 15s
-      timeout: 5s
-      retries: 8
-      start_period: 20s
-    logging: *default-logging
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-
 volumes:
   mysql-data:
   nacos-data:
   nacos-logs:
   qdrant-data:
-  minio-data:
   nginx-logs:
 
 # Create/inspect this network only in a separately approved runtime operation.

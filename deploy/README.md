@@ -10,7 +10,7 @@
 - 8个后端应用服务、14个业务OS进程、6个执行槽，13个固定Celery队列。数据库池上限web4、control2、六个执行子各2，共18；worker父进程0、overflow0，运维连接另计。
 - 客户前端和管理前端分别构建，由两个静态Nginx容器提供页面；不计入8个后端服务。
 - MySQL使用单业务库`sparkrise`；Redis为cache/work两实例，均noeviction，work承载Celery Broker并使用AOF。SQL中的原任务、租约、回执和账本是业务真值。
-- Nacos只承载非敏感运行配置和SecretRef，不承担服务注册发现，不保存密钥值。Qdrant用于向量检索，MinIO用于私有对象存储。
+- Nacos只承载非敏感运行配置和SecretRef，不承担服务注册发现，不保存密钥值。Qdrant用于向量检索，对象存储走阿里云 OSS。
 - 首期使用Docker Compose；Kubernetes为后续演进方向。生产要求Web与重任务分机，当前单机共享网络配置只用于隔离验证或作为按主机拆分的输入，不能直接视为生产分机部署已完成。
 
 ## 2. 仓库内部署文件
@@ -18,7 +18,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | [compose.app.yml](compose.app.yml) | 8个后端应用服务和客户/管理两套静态站点 |
-| [compose.infra.yml](compose.infra.yml) | MySQL、入口Nginx、Nacos、Qdrant、MinIO |
+| [compose.infra.yml](compose.infra.yml) | MySQL、入口Nginx、Nacos、Qdrant |
 | [compose.redis-target.yml](compose.redis-target.yml) | 独立project的cache/work两Redis实例与卷 |
 | [compose.app.isolated.env.yml](compose.app.isolated.env.yml) | 仅dev/staging隔离验证用的按角色ENV叠加，不属于生产凭据路径 |
 | [production.env.example](production.env.example) | 非敏感Compose插值模板，空值必须按环境补齐 |
@@ -94,7 +94,7 @@ docker compose --env-file "$SR_ENV_FILE" -f deploy/compose.redis-target.yml conf
 
 ## 6. 当前基础设施制品的生产限制
 
-[compose.infra.yml](compose.infra.yml)仍通过ENV给MySQL/Nacos/MinIO提供部分凭据；[Redis编排](compose.redis-target.yml)仍含口令插值。这些制品**尚不能作为符合生产只读Secret目标的一键配置**，应用生产分支已支持文件凭据不等于整个基础设施也已适配。
+[compose.infra.yml](compose.infra.yml)仍通过ENV给MySQL/Nacos提供部分凭据；[Redis编排](compose.redis-target.yml)仍含口令插值。这些制品**尚不能作为符合生产只读Secret目标的一键配置**，应用生产分支已支持文件凭据不等于整个基础设施也已适配。
 
 此外，基础Nacos服务未直接提供生产所需的受审HTTPS入口。必须先完成并验收私网TLS/认证端点和凭据交付方式，或接入已有合规基础设施；不能改bootstrap为HTTP、补明文ENV、关闭校验来消除启动错误。
 
@@ -299,3 +299,15 @@ Grafana版本回退必须停止新版writer，使用已冻结旧镜像及原卷/
 - `AS-15` 必须带 `brand_id`（品牌节点），命中带 `chunk_id / kind / start_ts / end_ts / text`（秒）；以图搜图、按标签/日期过滤暂不支持，显式报错。
 - 出片：`request_id = sr-render-<task_id>`，worker 重投不会重复渲染；成片与出片凭证写入 `artifacts/{tenant}/production/render/{task}/video.mp4` 与 `manifest.json`；结算点数 = 冻结点数，`billing_command_id = render:<task_id>`。
 - 服务端写对象（`put_object`）改为按内网端点 `SPARKRISE_OBJECT_ENDPOINT` 签名（与 `head_object` 一致），不再绕公网端点。
+
+## 7. 历史 MinIO → OSS 迁移与 MinIO 退役
+
+对象存储已切阿里云 OSS（`SPARKRISE_OBJECT_DRIVER=oss`），本仓库已移除 MinIO 部署：`compose.infra.yml` 的 `minio` 服务与 `minio-data` 卷、`nginx/nginx.conf` 的 `/s3/` 反代、`compose.app.yml` / `compose.brandvault.yml` 的 `sr-minio` 默认值。**退役前必须先完成历史对象迁移**，顺序：
+
+1. **前置确认**：`object_driver=oss`、OSS 凭据与三桶已配；MinIO 容器仍在线（迁移期要读源）。
+2. **盘点（dry_run）**：向 Celery 派发 `sr.asset.migrate.objects`，payload `{"limit":50,"tenant_id":"<租户>","dry_run":true}`，核对候选清单。
+3. **逐批迁移**：同任务 `dry_run:false` 循环派发，直到 `migrated==0`。实现逐对象读 MinIO → 写 OSS → 校验 SHA-256 → 切换 `asset_object_manifest` 位置指针，幂等可重复执行（见 `modules/asset/application/migration.py`）。
+4. **验证**：抽样在 OSS 读回并核对摘要；确认 `object_oss_pilot_tenants` 范围内租户的清单位置已切到 oss。
+5. **退役**：全部确认后，用本仓库（已移除 MinIO）重建基础设施，`minio-data` 卷不再挂载。
+
+> 未经迁移与验证，**禁止**提前下掉 MinIO 容器或删除 `minio-data` 卷（66 §14.2/§19）。

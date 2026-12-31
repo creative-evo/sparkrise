@@ -28,8 +28,8 @@ services:
       BRANDVAULT_OBJECT_ROOT: /data/objects
       # 令牌从只读挂载文件读（entrypoint 支持 *_FILE），不写进 ENV / .env
       BRANDVAULT_API_TOKEN_FILE: /run/brandvault/api_token
-      # 只接受 SparkRise 内网 MinIO 的预签名 URL（SparkRise 用 presign_get_internal 签）
-      BRANDVAULT_URL_SOURCE_HOSTS: ${BRANDVAULT_URL_SOURCE_HOSTS:-sr-minio:9000}
+      # 只接受 SparkRise 的 OSS 预签名 URL（presign_get_internal，内网虚拟托管式 + 公网备选）
+      BRANDVAULT_URL_SOURCE_HOSTS: ${BRANDVAULT_URL_SOURCE_HOSTS:-sparkrise-assets.oss-cn-shanghai-internal.aliyuncs.com,sparkrise-artifacts.oss-cn-shanghai-internal.aliyuncs.com,sparkrise-public.oss-cn-shanghai-internal.aliyuncs.com,sparkrise-assets.oss-cn-shanghai.aliyuncs.com,sparkrise-artifacts.oss-cn-shanghai.aliyuncs.com,sparkrise-public.oss-cn-shanghai.aliyuncs.com}
       BRANDVAULT_RENDER_WORKERS: ${BRANDVAULT_RENDER_WORKERS:-2}
       BRANDVAULT_SCENE: ${BRANDVAULT_SCENE:-pyscenedetect}
       BRANDVAULT_ASR: ${BRANDVAULT_ASR:-none}
