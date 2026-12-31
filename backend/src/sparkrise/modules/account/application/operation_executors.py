@@ -155,7 +155,7 @@ async def execute_tenant_create(request: ExecutionRequest) -> ExecutionOutcome:
 
     # ---- 2. asset 侧（另一 UoW） ----
     result = await provisioner.provision_library(
-        result, library_name=workspace_name
+        result, library_name=workspace_name, engine=request.engine
     )
 
     summary = result.to_summary()

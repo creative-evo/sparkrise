@@ -365,7 +365,7 @@ async def register_account(
     # 建库失败不回滚账号，只写 notes——让前端看见真实状态而不是以为有库。
     # 失败也不会重开账户（provision_library 只碰 asset 侧）。
     provisioned = await provisioner.provision_library(
-        provisioned, library_name=workspace_name
+        provisioned, library_name=workspace_name, engine=engine
     )
     library_status = provisioned.library_status
 

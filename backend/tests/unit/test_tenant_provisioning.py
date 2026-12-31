@@ -642,3 +642,73 @@ class TestNoHardcodedRoles:
         assert not re.search(r'if\s+role\w*\s*==\s*[\'"]admin', src)
         assert not re.search(r'[\'"]admin[\'"]\s*==\s*role', src)
         assert "DEFAULT_ADMIN_ROLE" in src
+
+
+# ---------------------------------------------------------------------------
+# 建库后补种库级写授权（47 §415 / DATA-023）：注册即用
+# ---------------------------------------------------------------------------
+
+
+class TestScopeGrantSeeding:
+    @pytest.mark.asyncio
+    async def test_provision_library_seeds_write_grants(self, db: SqliteDB) -> None:
+        """建库成功后给所有 active 成员补库级 `["write"]` grant。"""
+        import json
+
+        import sparkrise.common.db as db_mod
+
+        port = _FakeLibraryPort()
+        provisioner = TenantProvisioner(library_port=port)
+        async with db.session_factory()() as s:
+            result = await provisioner.provision_account(s, _request())
+            await s.commit()
+
+        # 自助注册在 provision_library 之前已 create_membership（role=admin）
+        db.seed(
+            "account_membership",
+            membership_id="mem_1",
+            tenant_id=result.tenant_id,
+            account_id="acc_1",
+            role_code="admin",
+            status="active",
+            permission_version=1,
+            revision=1,
+            created_at="2026-12-12T00:00:00",
+            updated_at="2026-12-12T00:00:00",
+        )
+
+        original = db_mod.session_scope
+        db_mod.session_scope = lambda _engine: db.session_factory()()
+        try:
+            result = await provisioner.provision_library(
+                result, library_name="主工作空间", engine=object()
+            )
+        finally:
+            db_mod.session_scope = original
+
+        assert result.library is not None
+        rows = db.conn.execute(
+            'SELECT resource_type, resource_id, actions, include_descendants'
+            ' FROM "account_membership_scope"'
+        ).fetchall()
+        assert len(rows) == 1
+        rt, rid, actions, inc = rows[0]
+        assert rt == "library"
+        assert rid == "lib_1"
+        assert int(inc) == 0
+        assert "write" in json.loads(actions)
+
+    @pytest.mark.asyncio
+    async def test_no_engine_skips_seeding(self, db: SqliteDB) -> None:
+        """不传 engine（CLI/旧路径）时不补种、不报错。"""
+        port = _FakeLibraryPort()
+        provisioner = TenantProvisioner(library_port=port)
+        async with db.session_factory()() as s:
+            result = await provisioner.provision_account(s, _request())
+            await s.commit()
+
+        result = await provisioner.provision_library(
+            result, library_name="主工作空间"
+        )
+        assert result.library is not None
+        assert db.count("account_membership_scope") == 0

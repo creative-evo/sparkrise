@@ -401,6 +401,7 @@ class TenantProvisioner:
         *,
         library_name: str | None,
         description: str | None = None,
+        engine: Any = None,
     ) -> TenantProvisionResult:
         """在 asset 自己的事务里建默认素材库（`25` §20.2 I6）。
 
@@ -445,6 +446,44 @@ class TenantProvisioner:
             return result
         result.library = library
         result.library_status = "created"
+
+        # 建库成功后补种库级写授权（47 §415 / DATA-023）：注册即用，无需管理员授权。
+        # 补种失败不回滚库/账号，只记 notes——「库已建成」是既定事实。
+        if engine is not None:
+            from sparkrise.common.db import session_scope
+
+            from sparkrise.modules.account.application.seed_scope_grants import (
+                seed_library_write_grants_for_library,
+            )
+
+            try:
+                async with session_scope(engine) as db:
+                    seeded = await seed_library_write_grants_for_library(
+                        db,
+                        tenant_id=result.tenant_id,
+                        library_id=library.library_id,
+                    )
+                    await db.commit()
+                log.info(
+                    "默认库写授权已补种",
+                    extra=log_extra(
+                        event_name="account.tenant.scope_grants_seeded",
+                        operation_id=result.tenant_id,
+                        safe_reason=f"members={seeded}",
+                    ),
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning(
+                    "默认库写授权补种失败（库已建成，不回滚）",
+                    extra=log_extra(
+                        event_name="account.tenant.scope_grants_failed",
+                        error_type=type(exc).__name__,
+                    ),
+                )
+                result.notes.append(
+                    "默认库写授权补种失败："
+                    f"{type(exc).__name__}；成员需管理员手动授权"
+                )
         return result
 
     # ------------------------------------------------------------------
@@ -465,4 +504,5 @@ class TenantProvisioner:
             result,
             library_name=request.library_name,
             description=None,
+            engine=engine,
         )
