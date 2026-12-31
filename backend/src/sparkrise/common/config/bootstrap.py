@@ -34,7 +34,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sparkrise.common.config.settings import Environment, Settings, Workload
 from sparkrise.common.contracts.errors import (
@@ -80,6 +80,11 @@ REQUIRED_CREDENTIAL_FIELDS: frozenset[str] = frozenset(
         "nacos_password",
     }
 )
+
+#: v2 扩展白名单（CHG-013 / 31 §29.12）：v1 字段表不变，仅新增 ``cmm_api_key``。
+#: ``cmm_api_key`` 仅 worker-integration 可登记（由 ``BootstrapManifestV2`` 校验），
+#: 不进 ``REQUIRED_CREDENTIAL_FIELDS``（仍为 7 项）。
+V2_CREDENTIAL_FIELDS: frozenset[str] = CREDENTIAL_FIELDS | {"cmm_api_key"}
 
 
 class NacosBinding(BaseModel):
@@ -146,10 +151,53 @@ class BootstrapManifestV1(BaseModel):
         return v
 
 
+class BootstrapManifestV2(BaseModel):
+    """v2 清单（CHG-013 / 31 §29.12）：v1 字段表不变，仅扩白名单 + 收紧校验。
+
+    ``schema_version`` 新增 literal ``sparkrise-bootstrap.v2``；``credential_refs``
+    白名单扩到 :data:`V2_CREDENTIAL_FIELDS`（v1 八项 + 可选 ``cmm_api_key``）。
+    ``cmm_api_key`` 仅 ``worker-integration`` 可登记（web/control/其他 worker
+    的 v2 清单出现该键即 400），不进必填 7 项。其余字段与 §29.2 完全一致。
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["sparkrise-bootstrap.v2"]
+    environment: Environment
+    workload: Workload
+    application: Literal["sparkrise"] = "sparkrise"
+    nacos: NacosBinding
+    trust: TrustBinding
+    credential_refs: dict[str, SecretRef]
+    #: 出网白名单（§12.1 / §29.12）：worker-integration 可增列 ai-api.chanmama.com。
+    egress_allowlist: list[str] = Field(default_factory=list)
+
+    @field_validator("credential_refs")
+    @classmethod
+    def _check_credential_refs_v2(cls, v: dict[str, SecretRef]) -> dict[str, SecretRef]:
+        unknown = sorted(set(v) - V2_CREDENTIAL_FIELDS)
+        if unknown:
+            raise ValueError(f"未批准的凭据字段：{unknown}")
+        missing = sorted(REQUIRED_CREDENTIAL_FIELDS - set(v))
+        if missing:
+            raise ValueError(f"生产启动凭据不全：{missing}")
+        return v
+
+    @model_validator(mode="after")
+    def _cmm_only_on_integration(self) -> "BootstrapManifestV2":
+        if "cmm_api_key" in self.credential_refs and self.workload is not Workload.WORKER_INTEGRATION:
+            raise ValueError("cmm_api_key 仅 worker-integration 可登记")
+        return self
+
+
 def read_bootstrap(
     *, secret_root: str, environment: Environment, workload: Workload
-) -> BootstrapManifestV1:
-    """读本 workload 的本地 bootstrap manifest。**缺/坏/挂错一律拒绝**。"""
+) -> BootstrapManifestV1 | BootstrapManifestV2:
+    """读本 workload 的本地 bootstrap manifest。**缺/坏/挂错一律拒绝**。
+
+    reader-first 双读：按 ``schema_version`` 严格分派 v1/v2；未知版本一律拒启
+    （不降级解析，旧 reader 遇 v2 按未知版本拒启，符合 31 §29.12）。
+    """
     if not secret_root:
         raise ValidationError(
             message="secret_root 未配置", reason=ReasonCode.POLICY_MISSING
@@ -167,9 +215,23 @@ def read_bootstrap(
             reason=ReasonCode.VALIDATION_FAILED,
         )
     try:
-        manifest = BootstrapManifestV1.model_validate(
-            json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001 - 坏 JSON 也拒绝
+        raise ValidationError(
+            message="bootstrap manifest 不合规", reason=ReasonCode.VALIDATION_FAILED
+        ) from exc
+    version = raw.get("schema_version") if isinstance(raw, dict) else None
+    if version == "sparkrise-bootstrap.v1":
+        manifest_cls: type = BootstrapManifestV1
+    elif version == "sparkrise-bootstrap.v2":
+        manifest_cls = BootstrapManifestV2
+    else:
+        raise ValidationError(
+            message="bootstrap manifest 不合规（未知 schema_version）",
+            reason=ReasonCode.VALIDATION_FAILED,
         )
+    try:
+        manifest = manifest_cls.model_validate(raw)
     except Exception as exc:  # noqa: BLE001 - 结构/字段任何一处坏都拒绝
         raise ValidationError(
             message="bootstrap manifest 不合规", reason=ReasonCode.VALIDATION_FAILED
@@ -185,8 +247,12 @@ def read_bootstrap(
 
 
 def _reject_env_credentials() -> None:
-    """生产不接受 ENV 里的凭据（§58-A 第 4 条：不能用明文 ENV 绕过后宣称 ready）。"""
-    for field in sorted(CREDENTIAL_FIELDS):
+    """生产不接受 ENV 里的凭据（§58-A 第 4 条：不能用明文 ENV 绕过后宣称 ready）。
+
+    覆盖 v2 白名单全部键（含 ``cmm_api_key``），不再保留 v1「未登记键 ENV
+    不被拒」的宽松点（31 §29.12）。
+    """
+    for field in sorted(V2_CREDENTIAL_FIELDS):
         if os.environ.get(f"SPARKRISE_{field.upper()}"):
             raise RuntimeError(
                 f"生产环境不接受 ENV 提供的 {field}：凭据只能来自只读 Secret 挂载"

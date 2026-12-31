@@ -251,16 +251,23 @@ def _register_market_ports(settings: Settings, registered: list[str]) -> None:
     )
 
     policy = MarketPolicy.from_settings(settings)
-    ready = policy.data_enabled and policy.chanmama_enabled and policy.real_calls_enabled
+    ready = (
+        policy.data_enabled
+        and policy.chanmama_enabled
+        and policy.real_calls_enabled
+        and _filled(settings.cmm_api_key)
+    )
     if not ready:
         ports.unregister_port(CAP_INSIGHT_MARKET)
         return
-    # 凭据走只读 Secret 端口（默认 Unconfigured 恒失败 → 不注册，fail-closed）
+    # 凭据走 bootstrap v2 只读挂载（cmm_api_key 仅 worker-integration 登记）经
+    # Settings 注入；`_filled` 为空时上面已 fail-closed 不注册。不读 ENV 明文、
+    # 不写日志/repr。
     from sparkrise.modules.insight.application.ports.market_credential import (
-        UnconfiguredMarketCredential,
+        SettingsMarketCredential,
     )
 
-    credential = UnconfiguredMarketCredential()
+    credential = SettingsMarketCredential(settings)
     _safe_register(
         CAP_INSIGHT_MARKET,
         lambda: ChanmamaAdapter(ChanmamaClient(credential_port=credential, allow_real_calls=True)),

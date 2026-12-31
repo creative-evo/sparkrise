@@ -48,11 +48,7 @@ from sparkrise.modules.insight.application.ports.market_data import (
 from sparkrise.modules.insight.infrastructure.adapters.market.providers.chanmama import (
     mapper as chanmama_mapper,
 )
-from sparkrise.modules.insight.infrastructure.adapters.market.providers.chanmama.adapter import (
-    ChanmamaAdapter,
-)
 from sparkrise.modules.insight.infrastructure.adapters.market.providers.chanmama.client import (
-    ChanmamaClient,
     ProviderTransportError,
     RealCallsDisabledError,
 )
@@ -97,6 +93,17 @@ class _Semantics:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _policy_from_settings() -> caps_mod.MarketPolicy:
+    """生产 worker 无 ``ctx.market_policy`` 注入时的真实政策来源。
+
+    测试/离线契约注入 ``ctx.market_policy`` 时不走这里；生产由 ``get_settings()``
+    （worker bootstrap 已缓存的同一 Settings）取三开关/试点/预算。
+    """
+    from sparkrise.common.config.settings import get_settings
+
+    return caps_mod.MarketPolicy.from_settings(get_settings())
 
 
 def _sha256(data: str) -> str:
@@ -209,7 +216,7 @@ async def handle_market_query(
     if not tenant_id:
         raise NotFoundError(message="市场查询任务缺少租户范围", reason=ReasonCode.VALIDATION_FAILED)
 
-    policy: caps_mod.MarketPolicy = getattr(ctx, "market_policy", None) or caps_mod.MarketPolicy()
+    policy: caps_mod.MarketPolicy = getattr(ctx, "market_policy", None) or _policy_from_settings()
     if not policy.real_calls_enabled:
         # 真实外呼闸关闭：不发任何供应商请求（防御性拒绝，不写状态）
         raise PolicyNotConfiguredError(
@@ -261,13 +268,12 @@ async def handle_market_query(
     if getattr(ctx, "market_adapter", None) is not None:
         adapter = ctx.market_adapter
     else:
-        from sparkrise.modules.insight.application.ports.market_credential import (
-            UnconfiguredMarketCredential,
-        )
+        from sparkrise.common.external_ports import CAP_INSIGHT_MARKET, require_port
 
-        adapter = ChanmamaAdapter(
-            ChanmamaClient(credential_port=UnconfiguredMarketCredential(), allow_real_calls=policy.real_calls_enabled)
-        )
+        # 生产真实路径：适配器由 provider_registry 按「三开关 + 凭据挂载」装配注册
+        # （credential_port 读 Settings.cmm_api_key，仅 worker-integration 有值）。
+        # 未注册即 PortNotConfiguredError（E0007/503），不伪造外呼。
+        adapter = require_port(CAP_INSIGHT_MARKET, task_name=TASK_NAME)
     query_input = _to_input(row)
     # 跨页去重：翻页查询沿游标链回读历史页已见 content_id（只读本域 query 行）
     seen_ids: set[str] = set()

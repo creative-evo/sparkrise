@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
 class CredentialUnavailableError(Exception):
@@ -43,8 +43,30 @@ class UnconfiguredMarketCredential:
         raise CredentialUnavailableError(provider)
 
 
+class SettingsMarketCredential:
+    """从 ``Settings.cmm_api_key`` 读凭据（CHG-013 / 31 §29.12 落地实现）。
+
+    生产值来自 bootstrap v2 只读挂载（仅 worker-integration 登记）、经
+    ``production_settings`` 注入 ``Settings.cmm_api_key``（SecretStr）；dev 可
+    来自 ENV。空即抛 :class:`CredentialUnavailableError`（fail-closed，不回退
+    空串/示例 Key）。不直接读 ``os.environ``、不写日志/repr、不返回路径。
+    """
+
+    def __init__(self, settings: Any) -> None:
+        self._settings = settings
+
+    def read(self, provider: str) -> str:
+        value = getattr(self._settings, "cmm_api_key", None)
+        getter = getattr(value, "get_secret_value", None)
+        secret = str(getter() if getter is not None else (value or "")).strip()
+        if not secret:
+            raise CredentialUnavailableError(provider)
+        return secret
+
+
 __all__ = [
     "CredentialUnavailableError",
     "MarketCredentialPort",
+    "SettingsMarketCredential",
     "UnconfiguredMarketCredential",
 ]

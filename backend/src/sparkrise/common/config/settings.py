@@ -200,13 +200,15 @@ class Settings(BaseSettings):
 
     # ---- 9.3 市场数据（外部供应商，CHG-013；默认全关）----
     #
-    # 三个开关全默认 False：总开关 → 供应商装配 → 真实外呼闸。真实外呼闸
-    # 本轮不开放（用户裁决：不发真实调用）；凭据 cmm_api_key 走 bootstrap v2
-    # 只读挂载，**不在此用 SecretStr 明文 ENV 注入**（31 §29.12）。
-    # 币种/预算均为「供应商积分」口径，与客户点数分开（bill_to=platform）。
+    # 三个开关全默认 False：总开关 → 供应商装配 → 真实外呼闸。币种/预算
+    # 均为「供应商积分」口径，与客户点数分开（bill_to=platform）。
+    # 凭据 cmm_api_key 走 bootstrap v2 只读挂载（仅 worker-integration 登记，
+    # 31 §29.12）；本字段是注入目标：生产由挂载、dev 由 ENV，生产明文 ENV
+    # 由 bootstrap._reject_env_credentials 拒绝。
     market_data_enabled: bool = False
     market_chanmama_enabled: bool = False
     market_chanmama_real_calls_enabled: bool = False
+    cmm_api_key: SecretStr = SecretStr("")
     market_pilot_tenant_ids: str = ""
     market_pilot_purposes: str = "discovery,benchmark,assistant"
     market_pilot_total_credits: str = "0"
