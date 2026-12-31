@@ -86,8 +86,6 @@ export const CONSOLE_ACTIONS = [
   'payment.reconcile_refund',
 ] as const
 
-export type ConsoleActionKey = (typeof CONSOLE_ACTIONS)[number]
-
 /**
  * 模型可见性目标状态（`31:702`，`admin_operations._MODEL_STATUSES`）。
  *

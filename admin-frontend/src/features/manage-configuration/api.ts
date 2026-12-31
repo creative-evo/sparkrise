@@ -93,17 +93,3 @@ export function previewConfiguration(body: PreviewRequest): Promise<Configuratio
   return api.post<ConfigurationPreview>(ENDPOINTS.configurationPreviews, { ...body })
 }
 
-/** 把 scope_key（`platform` / `tenant:<id>`）还原成 MG-15 需要的 scope 参数。 */
-export function scopeParamsFromKey(
-  scopeKind: string,
-  scopeKey: string,
-  tenantId?: string,
-): ScopeParams {
-  if (scopeKind === 'tenant' && tenantId) {
-    return { scope: 'tenant', tenant_id: tenantId }
-  }
-  if (scopeKey.startsWith('tenant:')) {
-    return { scope: 'tenant', tenant_id: scopeKey.slice('tenant:'.length) }
-  }
-  return { scope: scopeKind }
-}

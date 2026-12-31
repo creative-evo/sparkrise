@@ -12,34 +12,13 @@
  */
 
 /**
- * 字段渲染种类。
- *
+ * 字段渲染种类（`FieldSpec.kind` 的内联字面量联合）：
  * `multiselect` / `radio` / `checkbox` 是为「值域由后端注册」的三个动作补的
  * （`operator.*` 的 role_codes、`model_visibility` 的 requested_status、
  * `safety.pause_new_actions` 的 pause_* 与 blocked_actions）：
  * 这些参数一旦允许自由输入，就能写进 `platform_root` 这种未注册岗位，
  * 或把「不暂停」伪装成一条暂停申请。三种控件都**只能从后端枚举里选**。
  */
-export type FieldKind =
-  | 'text'
-  | 'json'
-  | 'integer'
-  | 'decimal'
-  | 'datetime'
-  | 'select'
-  | 'boolean'
-  /** 复选框组：值是一个数组（如 role_codes / blocked_actions）。 */
-  | 'multiselect'
-  /** 单选组：值是 options 里的某一项（如 requested_status）。 */
-  | 'radio'
-  /**
-   * 单个复选框，语义是「勾选 = `true`，不勾 = **不发送该字段**」。
-   *
-   * 为什么不是 boolean（`true`/`false` 两个值）：`safety.pause_new_actions`
-   * 契约写明 `pause_*` 若提供只能为 `true`，传 `false` 等于把「不暂停」
-   * 写进一条暂停申请。所以这里没有「false」这个状态，只有「没说」。
-   */
-  | 'checkbox'
 
 /**
  * 所有字段共有的属性。

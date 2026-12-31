@@ -186,8 +186,6 @@ export interface RuntimeSummary {
 // MG-06 策略版本（只读；草稿/激活走 MG-09/11）
 // ---------------------------------------------------------------------------
 
-export type PolicyKey = 'feature_access' | 'pricing' | 'model_budget'
-
 /**
  * 策略版本摘要。**不含策略体**（`document`）——这是后端的刻意投影，
  * 所以版本对照只能比元数据；正文只看得到「当前生效版本」（MG-15）。
