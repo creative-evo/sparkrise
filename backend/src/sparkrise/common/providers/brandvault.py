@@ -163,6 +163,17 @@ class BrandvaultClient:
         """B12：批次查询。无统一 status，按 variants 逐条核对。"""
         return await self._request("GET", f"/ai/edit-batches/{_safe_segment(batch_id, 'batch_id')}")
 
+    # ------------------------------------------------------------ 文生视频（studio）
+    async def submit_studio(self, body: dict[str, Any]) -> dict[str, Any]:
+        """AI 故事短片（契约 §12）：一句话选题 + 产品资料 + 包装图 → Seedance 文生视频。
+
+        202 受理后轮询 ``get_studio``；request_id 幂等。"""
+        return await self._request("POST", "/ai/studio", json=body)
+
+    async def get_studio(self, job_id: str) -> dict[str, Any]:
+        """AI 短片任务状态轮询。``stage``/``status``/``output`` 原样透传。"""
+        return await self._request("GET", f"/ai/studio/{_safe_segment(job_id, 'job_id')}")
+
     async def download_edit_video(self, edit_id: str) -> str:
         """B09：流式下载成片到临时文件，返回路径（调用方负责删除）。
 
