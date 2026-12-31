@@ -44,19 +44,19 @@ test('original action inventory and section headings still agree',()=>{
   assert.deepEqual(new Set(rows.filter(s=>!s.includes('仅处理分支')).map(s=>s.split('|')[2].trim().slice(1,-1))),names)
   assert.equal(doc('69A').split('\n').filter(s=>/^\| V\d\./.test(s)).length,79)
 })
-test('69D contract keys: 181 ops unique, 157/23/1 realms, match 31 §3 and sources',()=>{
+test('69D contract keys: 183 ops unique, 159/23/1 realms, match 31 §3 and sources',()=>{
   const keys=doc('69D')
   const rows=keys.split('\n').filter(s=>s.startsWith('| ')&&s.includes('| `'))
-  assert.equal(rows.length,181)
+  assert.equal(rows.length,183)
   const ops=rows.map(s=>s.split('|')[1].trim())
-  assert.equal(new Set(ops).size,181)
+  assert.equal(new Set(ops).size,183)
   const realms={}
   for(const s of rows){const r=s.split('|')[4].trim();realms[r]=(realms[r]??0)+1}
-  assert.deepEqual(realms,{customer:157,console:23,public:1})
+  assert.deepEqual(realms,{customer:159,console:23,public:1})
   const t31=read('../../deliverables/31-接口DTO与内部事件实施合同.md')
   const sec=t31.split('## 3. 客户、管理与公开接口逐方法清单')[1].split('## 4.')[0]
   const ops31=[...sec.matchAll(/^\| ([A-Z]{2}-\d+_\w+) \|/gm)].map(m=>m[1])
-  assert.equal(ops31.length,181)
+  assert.equal(ops31.length,183)
   assert.deepEqual([...ops].sort(),[...ops31].sort())
   // 每个 op 必须在 68A 来源集内（69A 已分配）
   for(const op of ops)assert.ok(ids.includes(op),op)
