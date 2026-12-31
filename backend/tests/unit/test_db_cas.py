@@ -231,6 +231,24 @@ class TestCasWithRunVersion:
                 s, spec, expected_revision=2, expected_run_version=5
             )
 
+    async def test_does_not_mutate_caller_spec(self) -> None:
+        """**不修改入参**：复用同一 spec 连续调用，条件只追加一次。"""
+        spec = CasSpec(table="t", scope={"a": 1})
+        s1 = self._Session(1)
+        await cas_update_with_run_version(
+            s1, spec, expected_revision=2, expected_run_version=5
+        )
+        assert spec.extra_where == []
+        s2 = self._Session(1)
+        await cas_update_with_run_version(
+            s2, spec, expected_revision=2, expected_run_version=6
+        )
+        assert s2.sql is not None and s2.sql.count("last_run_version = :__rv") == 1
+        # 原 spec 仍可被 cas_update 使用（不含 :__rv）
+        s3 = self._Session(1)
+        await cas_update(s3, spec, expected_revision=2)
+        assert s3.sql is not None and ":__rv" not in s3.sql
+
 
 class TestSoftDelete:
     class _Result:
@@ -286,6 +304,29 @@ class TestSoftDelete:
             await soft_delete(
                 s, table="t", scope={"a": 1}, expected_revision=1
             )
+
+
+class TestDeletedAtAssignment:
+    def test_deleted_at_without_updated_at(self) -> None:
+        """``touch_updated_at=False`` 时 deleted_at 仍必须写（旧实现会静默丢失）。"""
+        sql, params = CasSpec(
+            table="t", scope={"a": 1}, touch_updated_at=False, touch_deleted_at=True
+        ).build(expected_revision=1)
+        assert "deleted_at = :__now" in sql
+        assert "updated_at" not in sql
+        assert "__now" in params
+
+    def test_deleted_at_and_updated_at_share_now(self) -> None:
+        sql, params = CasSpec(
+            table="t", scope={"a": 1}, touch_deleted_at=True
+        ).build(expected_revision=1)
+        assert "deleted_at = :__now" in sql
+        assert "updated_at = :__now" in sql
+        assert sql.count(":__now") == 2
+
+    def test_soft_delete_does_not_string_replace(self) -> None:
+        src = inspect.getsource(soft_delete)
+        assert ".replace(" not in src
 
 
 class TestRequireOne:

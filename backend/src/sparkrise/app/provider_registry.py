@@ -275,10 +275,6 @@ def _register_market_ports(settings: Settings, registered: list[str]) -> None:
     )
 
 
-def registered_market_capabilities() -> list[str]:
-    return sorted(c for c in MARKET_CAPABILITIES if ports.get_port(c) is not None)
-
-
 def registered_media_capabilities() -> list[str]:
     """当前**实际**已注册的媒体/平台类能力（供自检/测试）。"""
     return sorted(c for c in MEDIA_CAPABILITIES if ports.get_port(c) is not None)
@@ -450,7 +446,6 @@ def _filled(value: Any) -> bool:
     getter = getattr(value, "get_secret_value", None)
     text = str(getter() if getter is not None else value).strip()
     return bool(text)
-
 
 
 def _build_adapters(settings: Settings, *, transport: Any = None) -> list[tuple[str, Any]]:

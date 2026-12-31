@@ -167,21 +167,6 @@ def reset_ports() -> None:
     _PORTS.clear()
 
 
-def payload_result(envelope: Any, key: str) -> Any | None:
-    """从信封 payload 里取「调用方已算好的结果」。
-
-    ## 为什么允许这条旁路
-
-    任务重试、以及「上游已拿到结果、只想让 worker 落库」的场景（例如
-    回调先到、worker 后跑）都需要它。它**不是** stub：结果由调用方给，
-    worker 只做校验与落库，缺字段依旧报错。
-
-    与端口的关系：payload 有结果就**不调端口**，两者都不存在才失败。
-    """
-    payload: dict[str, Any] = getattr(envelope, "payload", {}) or {}
-    return payload.get(key)
-
-
 async def await_result(value: Any) -> Any:
     """端口实现可以是同步函数，也可能是协程函数——统一在此 await。
 

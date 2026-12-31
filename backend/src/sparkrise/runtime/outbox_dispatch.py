@@ -298,18 +298,5 @@ class CeleryTransport:
         )
 
 
-async def dispatch_module(
-    session: AsyncSession,
-    module: ModuleName,
-    transport: OutboxTransport,
-    *,
-    limit: int = 50,
-) -> DispatchResult:
-    """便捷入口：投递单个模块。"""
-    return await OutboxDispatcher(module, transport=transport).dispatch_once(
-        session, limit=limit
-    )
-
-
 def _now() -> datetime:
     return datetime.now(UTC)

@@ -40,7 +40,7 @@ SET 子句）由函数生成，且函数内部有断言保护。
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -62,6 +62,7 @@ class CasSpec:
     - ``extra_where``：附加条件（如 ``"deleted_at IS NULL"``、
       ``"status = 'ready'"``、``"last_run_version = :rv"``）
     - ``touch_updated_at``：是否自动写 ``updated_at``
+    - ``touch_deleted_at``：是否自动写 ``deleted_at``（软删除用）
     """
 
     table: str
@@ -69,6 +70,7 @@ class CasSpec:
     assignments: dict[str, Any] = field(default_factory=dict)
     extra_where: list[str] = field(default_factory=list)
     touch_updated_at: bool = True
+    touch_deleted_at: bool = False
 
     def build(self, *, expected_revision: int) -> tuple[str, dict[str, Any]]:
         """生成 SQL 与参数。
@@ -108,8 +110,11 @@ class CasSpec:
 
         # 必须递增 revision
         sets.append("revision = revision + 1")
+        if self.touch_deleted_at:
+            sets.append("deleted_at = :__now")
         if self.touch_updated_at:
             sets.append("updated_at = :__now")
+        if self.touch_updated_at or self.touch_deleted_at:
             params["__now"] = to_db_naive(datetime.now(UTC))
 
         for col, val in self.scope.items():
@@ -188,8 +193,13 @@ async def cas_update_with_run_version(
     等价于把 ``stale_guard()`` 加进 ``extra_where`` 并传 ``__rv`` 参数。
     单独提供这个函数，是因为「两个条件都要」的组合会被反复使用。
     """
-    spec.extra_where.append(stale_guard())
-    sql, params = spec.build(expected_revision=expected_revision)
+    # 不修改调用方传入的 spec（复用同一 spec 会重复追加条件）
+    extra = list(spec.extra_where)
+    guard = stale_guard()
+    if guard not in extra:
+        extra.append(guard)
+    local_spec = replace(spec, extra_where=extra)
+    sql, params = local_spec.build(expected_revision=expected_revision)
     params["__rv"] = expected_run_version
     result = await session.execute(text(sql), params)
     if (result.rowcount or 0) != 1:
@@ -222,10 +232,9 @@ async def soft_delete(
         scope=scope,
         assignments=assignments,
         extra_where=["deleted_at IS NULL", *(extra_where or [])],
+        touch_deleted_at=True,
     )
     sql, params = spec.build(expected_revision=expected_revision)
-    # 单独注入 deleted_at（它不是普通 assignment，要在 SET 里出现）
-    sql = sql.replace("updated_at = :__now", "deleted_at = :__now, updated_at = :__now")
     result = await session.execute(text(sql), params)
     if (result.rowcount or 0) != 1:
         raise ConflictError(message=conflict_message)

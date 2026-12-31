@@ -49,6 +49,7 @@ from sqlalchemy import text
 
 from sparkrise.common.contracts.errors import ConflictError, ReasonCode
 from sparkrise.common.db import to_db_naive
+from sparkrise.common.jsoncol import json_value as _json_out
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -77,17 +78,6 @@ def _new_record_id() -> str:
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _json_out(raw: Any) -> Any:
-    if raw is None:
-        return None
-    if isinstance(raw, (dict, list, int, float, bool)):
-        return raw
-    try:
-        return json.loads(raw)
-    except (TypeError, ValueError):
-        return None
 
 
 def stable_key(*, environment: str, seed_version: str, owner: str, stage: str) -> str:

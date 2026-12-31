@@ -84,6 +84,7 @@ from sparkrise.common.contracts.errors import (
 from sparkrise.common.db import ensure_utc, to_db_naive
 from sparkrise.common.db_cas import CasSpec, cas_update
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.jsoncol import json_value as _json_out
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -157,21 +158,6 @@ def _j(value: Any) -> str:
         sort_keys=True,
         default=lambda o: o.isoformat() if isinstance(o, datetime) else str(o),
     )
-
-
-def _json_out(raw: Any) -> Any:
-    if raw is None:
-        return None
-    if isinstance(raw, (dict, list, int, float, bool)):
-        return raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", "replace")
-    if isinstance(raw, str):
-        try:
-            return json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return None
-    return None
 
 
 def _hash32(data: Any) -> bytes:

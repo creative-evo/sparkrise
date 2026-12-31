@@ -496,16 +496,6 @@ async def handle_market_query(
     return {"query_id": query_id, "status": new_status, "items": len(items), "classification": classification}
 
 
-def _get_scalar(value: Any) -> Any:
-    if isinstance(value, list):
-        return value
-    if isinstance(value, tuple) and len(value) >= 2:
-        return list(value)
-    if isinstance(value, dict):
-        return [value.get("start", ""), value.get("end", "")]
-    return ["", ""]
-
-
 def _window_dates(row: dict[str, Any]) -> tuple[datetime, datetime]:
     params = row.get("params_snapshot")
     if isinstance(params, str):

@@ -30,6 +30,9 @@
 ## TODO（明确欠账）
 
 - 下游消费待接：调用成功 → asset 登记 / production 推进（需要各自的 typed port）
+- **前置**：产端 ``begin_call`` / ``finish_call`` 当前**没有任何生产调用方**
+  （台账 UE-port-24 / UE-port-26）；asset/production 的登记与推进已由各自
+  run 执行器闭环，接线前必须先解决「一个 run 两个触发点」的双写问题
 - 现在 ``downstream="todo"`` 是显式的：返回值与日志都带这个标记，
   不会让人误以为链路已经闭环
 """
@@ -127,6 +130,8 @@ async def handle_call_finished(session: Any, envelope: Any) -> dict[str, Any]:
         }
 
     # ---- TODO：下游消费（asset 登记 / production 推进）待接 ----
+    # 前置：产端 begin_call/finish_call 无生产调用方（UE-port-24/26），
+    # 且 asset/production 已有各自 run 执行器闭环——接线前先解决双写。
     # 现在**不写任何其它模块的表、不调端口**：假装登记比不登记更糟。
     log.info(
         "收到调用结束通知（下游消费待接）",

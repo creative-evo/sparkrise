@@ -61,10 +61,13 @@ from sparkrise.common.contracts.errors import (
     ReasonCode,
     ValidationError,
 )
+from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.modules.account.infrastructure.persistence.billing_repositories import (
     CashEntryRepository,
     RechargeOrderRepository,
 )
+
+log = get_logger("account.refunds")
 
 #: 退款分录的结算槽位（DDL：`kind` 为 receipt/refund 时取 kind，限制一单一次退款）。
 REFUND_SETTLEMENT_SLOT = "refund"
@@ -103,18 +106,21 @@ async def confirm_refund_disbursed(
 
     本函数**只处理资金**（写 refund 分录 + 推进订单状态），**不动点数**。
     退款成功后，客户已入账的点数仍然留在账上——资金已退、点数仍在，
-    双向流失。
+    双向流失。返回 dict 用 ``points_reclaimed=False`` 显式标出（不是「待重试」）。
 
-    **为什么不在这里补**：正确回收需要「这笔退款对应哪一次点数预留」的映射，
-    而该映射在数据里不存在——`account_recharge_order.refund_reservation_id`
-    是设计时留的空列，全仓零写入；点数的预留/消费/结算生命周期在 `ai` 模块
-    的编排器里，属**用户明确豁免的范围**（AS-15/16/29 等）。
+    **为什么不在这里补**（注释归因订正，2026-12）：客户点数的冻结/结算/释放
+    在 **account 自己的** ``PointsPort``/``account_points_reservation``（由
+    asset/production 调用），**不在** ai 编排器（ai 操作的是
+    ``ai_budget_reservation``，那是平台现金成本预算，不是客户点数）。
+    且当前没有点数发放/入账的写入路径（``total_points`` 只有扣减），
+    「已入账点数」尚不存在；订单→点数账本的映射也不存在
+    （``refund_reservation_id`` 是空列，全仓零写入）。
 
     **不要在此处写半个实现**：半吊子的点数回收（比如不区分「已消耗」与
     「未使用」一律全额退回）会让人以为账平了，比不做更危险。
     """
     # TODO(UE-pay-02): 退款成功后应回收已入账点数（refund_reservation_id 指向的预留）。
-    # 前置条件：ai 模块的「预留→消费→结算」生命周期与退款单的映射（当前 ai 侧豁免未开发）。
+    # 前置条件：点数发放（入账）链路 + 订单→点数账本映射（当前均未实现）。
     # 不要在此处写半个实现——半吊子的点数回收会让人以为账平了。
     orders = RechargeOrderRepository()
     cash = CashEntryRepository()
@@ -152,6 +158,8 @@ async def confirm_refund_disbursed(
             "refund_entry_id": str(refund_entry_id),
             "cash_entry": recorded,
             "idempotent": True,
+            "points_reclaimed": False,
+            "points_not_reclaimed_reason": "UE-pay-02",
         }
 
     if order_status != "refunding":
@@ -258,6 +266,8 @@ async def confirm_refund_disbursed(
                 "refund_entry_id": entry_id,
                 "cash_entry": entry,
                 "idempotent": True,
+                "points_reclaimed": False,
+                "points_not_reclaimed_reason": "UE-pay-02",
             }
         raise
 
@@ -281,10 +291,20 @@ async def confirm_refund_disbursed(
         body=f"订单 {order_id} 的退款已登记完成，金额以银行流水为准。",
     )
 
+    log.info(
+        "退款已登记但未回收点数（UE-pay-02）",
+        extra=log_extra(
+            event_name="account.refund.points_not_reclaimed",
+            operation_id=order_id,
+            safe_reason="UE-pay-02",
+        ),
+    )
     return {
         "order_id": order_id,
         "status": "refunded",
         "refund_entry_id": entry_id,
         "cash_entry": entry,
         "idempotent": False,
+        "points_reclaimed": False,
+        "points_not_reclaimed_reason": "UE-pay-02",
     }

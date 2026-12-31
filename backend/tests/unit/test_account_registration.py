@@ -1254,7 +1254,9 @@ class TestLibraryIdempotencyAndRetry:
         )
         provisioner = TenantProvisioner(library_port=env_port_failing())
         out = asyncio.run(
-            provisioner.provision_library(result, library_name="默认工作空间")
+            provisioner.provision_library(
+                result, library_name="默认工作空间", engine=object()  # type: ignore[arg-type]
+            )
         )
         assert out.library is None
         assert out.library_status == "failed"
@@ -1303,12 +1305,12 @@ class TestLibraryIdempotencyAndRetry:
 
             first = asyncio.run(
                 provisioner.provision_library(
-                    _result(), library_name="默认工作空间"
+                    _result(), library_name="默认工作空间", engine=object()  # type: ignore[arg-type]
                 )
             )
             second = asyncio.run(
                 provisioner.provision_library(
-                    _result(), library_name="默认工作空间"
+                    _result(), library_name="默认工作空间", engine=object()  # type: ignore[arg-type]
                 )
             )
             assert first.library is not None and second.library is not None

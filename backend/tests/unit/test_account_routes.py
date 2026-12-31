@@ -738,6 +738,89 @@ class TestPasswordChange:
         assert "revision = :rev" in body
 
 
+class TestRealmHeaderGuard:
+    """Nginx 注入的 ``X-Realm`` 与路径 realm 不一致 → 403（21 §3）。"""
+
+    async def test_mismatched_header_rejected(self) -> None:
+        import json
+
+        from sparkrise.app.middleware.auth_guard import AuthGuardMiddleware
+
+        called = {"app": False}
+
+        async def _app(scope, receive, send):  # noqa: ANN001
+            called["app"] = True
+
+        mw = AuthGuardMiddleware(_app)
+        sent: list[dict] = []
+
+        async def _send(msg: dict) -> None:
+            sent.append(msg)
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/admin-api/v1/operations",
+            "headers": [(b"x-realm", b"customer")],
+            "state": {},
+        }
+        await mw(scope, None, _send)
+        assert called["app"] is False
+        assert sent[0]["status"] == 403
+        body = json.loads(_body_of(sent))
+        assert body["code"] == "E0003"
+        assert body["data"]["reason"] == "AUTH_REALM_MISMATCH"
+
+    async def test_matching_header_passes_through(self) -> None:
+        from sparkrise.app.middleware.auth_guard import AuthGuardMiddleware
+
+        called = {"app": False}
+
+        async def _app(scope, receive, send):  # noqa: ANN001
+            called["app"] = True
+
+        mw = AuthGuardMiddleware(_app)
+        sent: list[dict] = []
+
+        async def _send(msg: dict) -> None:
+            sent.append(msg)
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/admin-api/v1/operations",
+            "headers": [(b"x-realm", b"console")],
+            "state": {},
+        }
+        await mw(scope, None, _send)
+        assert called["app"] is True
+
+    async def test_missing_header_not_rejected(self) -> None:
+        """直连/测试环境无 Nginx 时没有头：不做拒绝（仅一致性交叉校验）。"""
+        from sparkrise.app.middleware.auth_guard import AuthGuardMiddleware
+
+        called = {"app": False}
+
+        async def _app(scope, receive, send):  # noqa: ANN001
+            called["app"] = True
+
+        mw = AuthGuardMiddleware(_app)
+        sent: list[dict] = []
+
+        async def _send(msg: dict) -> None:
+            sent.append(msg)
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/admin-api/v1/operations",
+            "headers": [],
+            "state": {},
+        }
+        await mw(scope, None, _send)
+        assert called["app"] is True
+
+
 class TestAuthGuardErrorEnvelope:
     """`AuthGuardMiddleware` 的错误信封必须能构造出来。
 

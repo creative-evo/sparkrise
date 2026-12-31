@@ -67,6 +67,7 @@ from sparkrise.common.external_ports import (
     PortNotConfiguredError,
 )
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.secrets import secret_value as _secret
 
 log = get_logger("distribution.adapters.official_publish")
 
@@ -501,13 +502,6 @@ def _str(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
-
-
-def _secret(value: Any) -> str:
-    if value is None:
-        return ""
-    getter = getattr(value, "get_secret_value", None)
-    return str(getter() if getter is not None else value).strip()
 
 
 __all__ = [

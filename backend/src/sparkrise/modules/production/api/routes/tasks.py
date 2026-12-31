@@ -57,6 +57,7 @@ from sparkrise.common.observability.logging import get_logger
 from sparkrise.common.workflow import WorkflowRunRepository
 from sparkrise.modules.production.api.routes.shared import (
     as_int,
+    brand_rule_of,
     current_scope,
     decode_cursor,
     encode_cursor,
@@ -71,19 +72,6 @@ from sparkrise.modules.production.infrastructure.persistence.repositories import
     RATIOS,
     GenerateTaskRepository,
 )
-
-def _brand_rule_of(request: Request) -> Any:
-    """取 ``app/ports.py`` 装配的品牌禁用词检查端口（asset 域发布）。"""
-    state = getattr(request.app.state, "sr", None)
-    ports = getattr(state, "ports", None)
-    port = getattr(ports, "brand_rule", None) if ports is not None else None
-    if port is None:
-        raise DependencyUnavailableError(
-            message="跨模块品牌规则端口未装配（DB 未就绪或装配失败），禁用词校验不可用",
-            reason=ReasonCode.DEPENDENCY_TIMEOUT,
-        )
-    return port
-
 
 router = APIRouter(prefix="/api/v1/production", tags=["production"])
 
@@ -286,7 +274,7 @@ async def create_generation_task(
 
     # 品牌禁用词统一校验（53 §11.1）：提示词命中品牌禁用词 → 422 E2002
     if body.explicit_prompt and body.explicit_prompt.strip():
-        brand_rule = _brand_rule_of(request)
+        brand_rule = brand_rule_of(request)
         await brand_rule.check_banned_words(
             tenant_id=scope.tenant_id,
             library_id=scope.library_id,

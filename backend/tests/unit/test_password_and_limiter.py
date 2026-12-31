@@ -17,6 +17,7 @@ from sparkrise.common.contracts.errors import ValidationError
 from sparkrise.modules.account.application.login_limiter import (
     MAX_FAILURES,
     WINDOW_SECONDS,
+    LoginLimiterUnavailableError,
     LoginRateLimiter,
 )
 from sparkrise.modules.account.application.password_service import (
@@ -193,12 +194,29 @@ class TestLoginLimiter:
         r = await lim.check("a@b.c", "1.2.3.4")
         assert r.remaining == MAX_FAILURES - 1
 
-    async def test_reset_clears(self, limiter) -> None:
-        lim, _ = limiter
-        for _ in range(MAX_FAILURES):
+    async def test_reset_clears_account_only(self, limiter) -> None:
+        """登录成功只清本账号维度；IP 维度计数保留（防止用合法账号重置 IP 限流）。"""
+        lim, fake = limiter
+        for _ in range(3):
             await lim.record_failure("a@b.c", "1.2.3.4")
-        await lim.reset("a@b.c", "1.2.3.4")
+        acct_key, ip_key = lim._keys("a@b.c", "1.2.3.4")
+        assert fake.store.get(acct_key) == 3
+        assert fake.store.get(ip_key) == 3
+        await lim.reset("a@b.c")
+        assert acct_key not in fake.store
+        assert fake.store.get(ip_key) == 3
         assert (await lim.check("a@b.c", "1.2.3.4")).allowed is True
+
+    async def test_reset_does_not_clear_ip_counter(self, limiter) -> None:
+        """**撞库防护回归**：同 IP 对 victim 试错 5 次后，另一个合法账号登录成功
+        不能清掉 IP 计数——否则攻击者可用自己的账号无限重置 IP 维度。"""
+        lim, _ = limiter
+        ip = "1.2.3.4"
+        for _ in range(MAX_FAILURES):
+            await lim.record_failure("victim@b.c", ip)
+        await lim.reset("attacker@b.c")  # 合法账号登录成功
+        r = await lim.check("victim2@b.c", ip)
+        assert r.allowed is False
 
     async def test_ip_dimension_blocks_other_accounts(self, limiter) -> None:
         """**撞库防护**：同 IP 试错多账号后，换新账号也被拒。"""
@@ -249,8 +267,10 @@ class TestLoginLimiter:
                 raise ConnectionError("redis down")
 
         lim = LoginRateLimiter(BrokenRedis(), _FakeSettings())  # type: ignore[arg-type]
-        r = await lim.check("a@b.c", "1.2.3.4")
-        assert r.allowed is False, "Redis 故障时必须拒绝，不能放行"
+        with pytest.raises(LoginLimiterUnavailableError):
+            await lim.check("a@b.c", "1.2.3.4")
+        # 依赖故障不是「配额已满」：必须抛依赖不可用（路由转 503），
+        # 不能返回 allowed=False 让路由误报 429「尝试次数过多」。
 
 
 class TestRateLimitErrorKwarg:

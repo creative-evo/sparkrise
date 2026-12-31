@@ -65,6 +65,7 @@ from sparkrise.modules.asset.infrastructure.persistence.pagination import (
     decode_cursor,
     split_page,
 )
+from sparkrise.common.jsoncol import json_value as _json_out
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -77,21 +78,6 @@ BRAND_NODE_TYPE = "brand"
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(12)}"
-
-
-def _json_out(raw: Any) -> Any:
-    if raw is None:
-        return None
-    if isinstance(raw, (dict, list, int, float, bool)):
-        return raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", "replace")
-    if isinstance(raw, str):
-        try:
-            return json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return None
-    return None
 
 
 def _json_in(value: Any) -> str:
@@ -187,7 +173,6 @@ _PRODUCT_COLUMNS = frozenset(
 )
 
 
-
 #: 三种档案的 JSON 列 → 显式置空时落成的空容器。取值沿用各 upsert 里原来的
 #: ``_json_in(x or [])`` / ``_json_in(x or {})``，保证「完整覆盖」路径行为不变。
 _BRAND_JSON_DEFAULTS: dict[str, Any] = {
@@ -203,7 +188,6 @@ _PRODUCT_JSON_DEFAULTS: dict[str, Any] = {
     "scenes": [],
     "claims_evidence": [],
 }
-
 
 
 def params_fingerprint(params: dict) -> bytes:

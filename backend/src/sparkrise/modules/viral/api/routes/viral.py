@@ -64,7 +64,6 @@ VR-09 原本**不在** `03` §2 的 VR-01~VR-08 里，是实现时发现的功�
 from __future__ import annotations
 
 import hashlib
-import json
 import secrets
 from datetime import datetime
 from decimal import Decimal
@@ -94,6 +93,7 @@ from sparkrise.modules.viral.infrastructure.persistence.repositories import (
     ViralVersionRepository,
     ViralVideoRepository,
 )
+from sparkrise.common.jsoncol import json_value as _json_out
 
 router = APIRouter(prefix="/api/v1/viral", tags=["viral"])
 
@@ -534,22 +534,6 @@ class HandoffRequest(BaseModel):
 
 def _sha256_hex(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _json_out(raw: Any) -> Any:
-    """MySQL JSON 列可能是 str/bytes/dict，统一成 Python 对象。"""
-    if raw is None:
-        return None
-    if isinstance(raw, (dict, list, int, float, bool)):
-        return raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", "replace")
-    if isinstance(raw, str):
-        try:
-            return json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return None
-    return None
 
 
 def _hex_of(raw: Any) -> str | None:

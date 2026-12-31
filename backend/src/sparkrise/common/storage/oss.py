@@ -73,17 +73,6 @@ def _secret_value(value: object) -> str:
     return str(getter() if getter is not None else value)
 
 
-def _split_endpoint(endpoint: str) -> tuple[str, str]:
-    """把 endpoint 拆成 (scheme, host)，去掉末尾斜杠与只用于 S3 的路径段。"""
-    raw = (endpoint or "").strip().rstrip("/")
-    if "://" in raw:
-        scheme, rest = raw.split("://", 1)
-    else:
-        scheme, rest = "https", raw
-    host = rest.split("/", 1)[0]
-    return scheme, host
-
-
 def _oss_status(exc: Exception) -> int | None:
     """从 alibabacloud_oss_v2 的 OperationError 取 HTTP status。
 

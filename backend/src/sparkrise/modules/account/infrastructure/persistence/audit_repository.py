@@ -60,6 +60,8 @@ class AuditAction(StrEnum):
     LOGIN_SUCCESS = "account.login.success"
     LOGIN_FAILED = "account.login.failed"
     LOGIN_RATE_LIMITED = "account.login.rate_limited"
+    #: 登录限流依赖缺失/故障：fail-closed 拒绝登录（503），不是普通限流
+    LOGIN_LIMITER_UNAVAILABLE = "account.login.limiter_unavailable"
     #: 自助注册被 IP 维度限流拒绝（与 ``LOGIN_RATE_LIMITED`` 并列）
     REGISTRATION_RATE_LIMITED = "account.registration.rate_limited"
     #: 注册限流依赖缺失/故障：fail-closed 拒绝开户（503），不是普通限流

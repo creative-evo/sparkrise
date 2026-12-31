@@ -370,6 +370,17 @@ async def claim_invitation(
                 authenticated_account=existing,
                 repo=invitations,
             )
+            # 既有账号领取同样要落邀请里声明的 grants（此前漏调，声明被静默丢弃）
+            await _apply_scope_grants(
+                db,
+                tenant_id=inv.tenant_id,
+                membership_id=membership_id,
+                scope_grants=inv.scope_grants,
+            )
+            # 领取后自动补该租户现有库的库级授权（与显式 business_node grant 并存）
+            await _seed_library_grants_for_claim(
+                db, state=state, tenant_id=inv.tenant_id, membership_id=membership_id
+            )
             await _audit(
                 db, request, inv.tenant_id, existing.account_id, Decision.ALLOW
             )
@@ -431,6 +442,10 @@ async def claim_invitation(
             tenant_id=inv.tenant_id,
             membership_id=membership_id,
             scope_grants=inv.scope_grants,
+        )
+        # 领取后自动补该租户现有库的库级授权（与显式 business_node grant 并存）
+        await _seed_library_grants_for_claim(
+            db, state=state, tenant_id=inv.tenant_id, membership_id=membership_id
         )
 
         # **不自动开付费权益**：不建积分账户、不发点、不开试用。
@@ -612,6 +627,60 @@ async def _apply_scope_grants(
             resource_id=resource_id,
             actions=[str(a) for a in actions],
             include_descendants=bool(item.get("include_descendants")),
+        )
+
+
+async def _seed_library_grants_for_claim(
+    db: Any, *, state: Any, tenant_id: str, membership_id: str
+) -> None:
+    """邀请领取后给新成员补种该租户现有库的库级 ``["read", "write"]`` grant。
+
+    用户裁决（2026-12 批次 2 D1/D2/D3）：领取时**总是**自动补库级授权
+    （即使邀请显式带了 ``business_node`` grant 也并存）；动作集合
+    ``["read", "write"]``（read 供 observation_scope 可见性兜底）。
+
+    best-effort：查库/补种失败只记 warning，不让领取本身失败
+    （成员关系与邀请消费是主流程，库级授权可由管理员补授）。
+    """
+    if not membership_id or getattr(state, "engine", None) is None:
+        return
+    from sparkrise.modules.account.application.seed_scope_grants import (
+        ensure_library_grants_for_membership,
+    )
+    from sparkrise.modules.account.infrastructure.adapters.asset_library_provisioner import (
+        AssetLibraryProvisioner,
+    )
+
+    try:
+        views = await AssetLibraryProvisioner(state.engine).list_tenant_libraries(
+            tenant_id=tenant_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "邀请领取补种库级授权：查库失败（跳过）",
+            extra=log_extra(
+                event_name="invitation.library_grant.lookup_failed",
+                error_type=type(exc).__name__,
+            ),
+        )
+        return
+    library_ids = [v.library_id for v in views if v.status == "enabled"]
+    if not library_ids:
+        return
+    try:
+        await ensure_library_grants_for_membership(
+            db,
+            tenant_id=tenant_id,
+            membership_id=membership_id,
+            library_ids=library_ids,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "邀请领取补种库级授权失败（跳过，可由管理员补授）",
+            extra=log_extra(
+                event_name="invitation.library_grant.failed",
+                error_type=type(exc).__name__,
+            ),
         )
 
 

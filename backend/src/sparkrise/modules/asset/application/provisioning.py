@@ -201,3 +201,27 @@ async def get_library_ownership(
             status=row.status.value,
             revision=int(row.revision),
         )
+
+
+async def list_tenant_libraries(
+    engine: AsyncEngine,
+    *,
+    tenant_id: str,
+) -> list[LibraryOwnership]:
+    """列出租户内所有未软删的库归属（供跨模块补种库级授权用）。
+
+    只回安全 DTO（无库名/描述/ORM）；跨租户永远查不到行。
+    """
+    async with session_scope(engine) as db:
+        rows = await LibraryRepository().list_by_tenant(db, tenant_id=tenant_id)
+        await db.commit()
+    return [
+        LibraryOwnership(
+            library_id=row.library_id,
+            workspace_id=row.workspace_id,
+            status=row.status.value,
+            revision=int(row.revision),
+        )
+        for row in rows
+        if row.deleted_at is None
+    ]

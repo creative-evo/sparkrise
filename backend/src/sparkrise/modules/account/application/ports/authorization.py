@@ -42,6 +42,9 @@ REASON_CAPABILITY_MISSING: Final[str] = "CAPABILITY_MISSING"
 #: 工作空间不存在/停用，或库级资源授权缺失/过期/不含写动作
 REASON_SCOPE_MISSING: Final[str] = "SCOPE_MISSING"
 
+#: 库级授权里代表「可写」的动作名（既有邀请授权样例：``["read", "write"]``）
+WRITE_ACTION: Final[str] = "write"
+
 #: 稳定原因码白名单（调用方/测试按它分支，不允许自由文本）
 AUTHORIZATION_REASONS: frozenset[str] = frozenset(
     {
@@ -106,4 +109,5 @@ __all__ = [
     "REASON_OK",
     "REASON_SCOPE_MISSING",
     "REASON_TENANT_INACTIVE",
+    "WRITE_ACTION",
 ]

@@ -54,11 +54,14 @@ class TestMountedMiddleware:
             "挂载的中间件变了——白名单要加到**生效的那一份**上"
         )
 
-    def test_auth_middleware_never_instantiated(self) -> None:
-        """`AuthMiddleware` 仍是死类（清理它是独立任务），但原因要留住。"""
+    def test_auth_middleware_removed(self) -> None:
+        """旧 `AuthMiddleware`（BaseHTTPMiddleware 版）已删除，不要再复活。"""
         src = (APP_DIR / "main.py").read_text(encoding="utf-8")
         assert "AuthMiddleware" not in src.replace("AuthGuardMiddleware", "")
-        assert inspect.isclass(legacy_mod.AuthMiddleware)
+        assert not hasattr(legacy_mod, "AuthMiddleware")
+        # 仍被引用的符号保留
+        assert inspect.isclass(legacy_mod.AuthState)
+        assert callable(legacy_mod.load_auth_state)
 
 
 class TestPublicVerdicts:

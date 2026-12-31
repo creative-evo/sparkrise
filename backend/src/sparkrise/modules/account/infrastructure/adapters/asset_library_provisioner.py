@@ -23,6 +23,7 @@ from sparkrise.modules.account.application.ports.library_provisioning import (
 from sparkrise.modules.asset.application.provisioning import (
     create_library_with_root,
     get_library_ownership,
+    list_tenant_libraries,
 )
 
 if TYPE_CHECKING:
@@ -62,6 +63,21 @@ class AssetLibraryProvisioner:
             status=ownership.status,
             revision=int(ownership.revision),
         )
+
+    async def list_tenant_libraries(
+        self, *, tenant_id: str
+    ) -> list[LibraryScopeView]:
+        """列出租户内所有未软删的库归属（跨模块只读）。"""
+        rows: Any = await list_tenant_libraries(self._engine, tenant_id=tenant_id)
+        return [
+            LibraryScopeView(
+                library_id=r.library_id,
+                workspace_id=r.workspace_id,
+                status=r.status,
+                revision=int(r.revision),
+            )
+            for r in rows
+        ]
 
     async def create_default_library(
         self,

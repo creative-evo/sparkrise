@@ -454,7 +454,44 @@ async def login(
     nonce_store = LoginNonceStore(state.cache, state.settings.environment)
 
     # ---- 1. 限流预检（`31` §410：15 分钟内 5 次）----
-    limit = await state.limiter.check(body.account_name, client_ip)
+    # Redis 故障 ≠ 配额已满：限流依赖不可用抛 LoginLimiterUnavailableError，
+    # 这里转 503 E0007（fail-closed），不伪装成 429「尝试次数过多」。
+    from sparkrise.modules.account.application.login_limiter import (
+        LoginLimiterUnavailableError,
+    )
+
+    try:
+        limit = await state.limiter.check(body.account_name, client_ip)
+    except LoginLimiterUnavailableError as exc:
+        if state.engine is not None:
+            from sparkrise.common.db import session_scope as _ss
+
+            async with _ss(state.engine) as _db:
+                await AuditRepository().record_safely(
+                    _db,
+                    action=AuditAction.LOGIN_LIMITER_UNAVAILABLE,
+                    decision=Decision.DENY,
+                    reason_code=AuditReason.DEPENDENCY_UNAVAILABLE,
+                    trace_id=_trace_of(request),
+                    actor_type=ActorType.ANONYMOUS,
+                    actor_id="anonymous",
+                    metadata={
+                        "client_ip": client_ip,
+                        "account_name_hash": hash_identifier(body.account_name),
+                        "error_code": "E0007",
+                        "http_status": 503,
+                        "realm": "customer",
+                    },
+                )
+                await _db.commit()
+        from sparkrise.common.contracts.errors import DependencyUnavailableError
+
+        raise DependencyUnavailableError(
+            message="登录服务暂时不可用，请稍后重试",
+            reason=ReasonCode.DEPENDENCY_TIMEOUT,
+            retry_after_seconds=900,
+        ) from exc
+
     if not limit.allowed:
         if state.engine is not None:
             from sparkrise.common.db import session_scope as _ss
@@ -601,8 +638,8 @@ async def login(
         )
         await db.commit()
 
-    # ---- 7. 清限流计数 + 写 Cookie ----
-    await state.limiter.reset(body.account_name, client_ip)
+    # ---- 7. 清限流计数（只清本账号；IP 维度随窗口自然过期）+ 写 Cookie ----
+    await state.limiter.reset(body.account_name)
 
     # 直接用签发时构造好的属性（含 value）
     response.set_cookie(**issued.cookie_attrs)  # type: ignore[arg-type]

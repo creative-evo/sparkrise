@@ -681,29 +681,6 @@ async def page_policy_changes(
     ]
 
 
-async def fetch_policy(
-    session: AsyncSession, *, policy_id: str
-) -> Row | None:
-    row = (
-        await session.execute(
-            text(
-                "SELECT policy_id, policy_key, scope_key, catalog_scope,"
-                " version_no, schema_version, policy_body, status, activated_at,"
-                " created_at, revision"
-                "  FROM account_business_policy WHERE policy_id = :p"
-            ),
-            {"p": policy_id},
-        )
-    ).mappings().first()
-    if not row:
-        return None
-    d = dict(row)
-    d["policy_body"] = _json_dict(d.get("policy_body"))
-    d["activated_at"] = ensure_utc(d.get("activated_at"))
-    d["created_at"] = ensure_utc(d["created_at"])
-    return d
-
-
 async def fetch_active_policy(
     session: AsyncSession, *, policy_key: str, scope_key: str
 ) -> Row | None:

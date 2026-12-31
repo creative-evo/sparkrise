@@ -145,26 +145,6 @@ class OutboxDestination:
         return cls(route_key, route_version)
 
 
-class InboxKey:
-    """本地 Inbox 去重键（`31` §325：本地 Inbox，不跨服务）。
-
-    ``consumer`` + ``event_id`` 唯一确定「这条事件被该消费者处理过」。
-    """
-
-    __slots__ = ("consumer", "event_id")
-
-    def __init__(self, consumer: str, event_id: str) -> None:
-        if len(event_id) != 32 or any(
-            c not in "0123456789abcdef" for c in event_id.lower()
-        ):
-            raise ValueError("event_id 必须是 32 位十六进制")
-        self.consumer = consumer
-        self.event_id = event_id.lower()
-
-    def redis_key(self, environment: Environment) -> str:
-        return key(KeyKind.INBOX, self.consumer, self.event_id, environment=environment)
-
-
 #: 各 KeyKind 的建议 TTL（秒）。``None`` = 不设自动过期（靠业务清理）。
 #:
 #: 依据：
@@ -186,21 +166,3 @@ SUGGESTED_TTL: dict[KeyKind, int | None] = {
 }
 
 
-def workload_key_prefixes(workload: Workload, environment: Environment) -> list[str]:
-    """某 workload 应有的 key 前缀（供 Redis ACL 生成参考）。
-
-    注意：**不用于实际 ACL 下发**——ACL 需按锁定 Kombu 真实命令生成
-    （`24` §15.2 原文：「ACL 须按锁定 Kombu 真实命令/键和共享 unacked 实现生成与实测」）。
-    这里只给出业务 key 的可见前缀。
-    """
-    env = environment.value
-    # cache 类：web 与 control 可读写；worker 只读会话态的场景另审
-    cache_prefix = f"{ROOT_PREFIX}:{env}:{KeySpace.CACHE.value}:"
-    work_prefix = f"{ROOT_PREFIX}:{env}:{KeySpace.WORK.value}:"
-    celery = celery_prefix(environment)
-
-    if workload is Workload.WEB:
-        return [cache_prefix, f"{work_prefix}{KeyKind.IDEMPOTENCY.value}:", celery]
-    if workload is Workload.CONTROL:
-        return [work_prefix, celery]
-    return [f"{work_prefix}{KeyKind.INBOX.value}:", celery]

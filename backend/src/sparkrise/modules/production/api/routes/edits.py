@@ -48,6 +48,7 @@ from sparkrise.common.db import session_scope
 from sparkrise.common.workflow import WorkflowRunRepository
 from sparkrise.modules.production.api.routes.shared import (
     as_int,
+    brand_rule_of,
     current_scope,
     decode_cursor,
     encode_cursor,
@@ -246,7 +247,7 @@ async def create_edit_version(
                 )
 
         # 品牌禁用词统一校验（53 §11.1）：编辑脚本/字幕命中品牌禁用词 → 422 E2002
-        brand_rule = _brand_rule_of(request)
+        brand_rule = brand_rule_of(request)
         for text, field in (
             (body.edited_script, "edited_script"),
             *((s, "subtitles") for s in (body.subtitles or [])),
@@ -758,19 +759,6 @@ async def list_edit_versions(
 # ---------------------------------------------------------------------------
 # 内部
 # ---------------------------------------------------------------------------
-
-
-def _brand_rule_of(request: Request) -> Any:
-    """取 ``app/ports.py`` 装配的品牌禁用词检查端口（asset 域发布）。"""
-    state = getattr(request.app.state, "sr", None)
-    ports = getattr(state, "ports", None)
-    port = getattr(ports, "brand_rule", None) if ports is not None else None
-    if port is None:
-        raise DependencyUnavailableError(
-            message="跨模块品牌规则端口未装配（DB 未就绪或装配失败），禁用词校验不可用",
-            reason=ReasonCode.DEPENDENCY_TIMEOUT,
-        )
-    return port
 
 
 async def _edit_row(db, *, tenant_id: str, edit_id: str) -> dict[str, Any] | None:

@@ -2003,46 +2003,6 @@ async def _subtree_node_ids(
     return sorted(ids)
 
 
-async def _ensure_first_version(
-    db: Any, tenant_id: str, asset: Any, file_key: str, sha256: bytes
-) -> Any:
-    """BUG-04 历史兼容：给缺 ``current_version_id`` 的旧主档补首版指针，返回最新主档行。
-
-    只在该素材**一个版本都没有**时建 v1 并回填；已有版本则取最早版本回填，
-    绝不用「最大版本」或主档旧键猜测（66 §27.3 第 4 条）。
-    """
-    versions = AssetVersionRepository()
-    rows = await versions.list_for_asset(db, tenant_id=tenant_id, asset_id=asset.asset_id)
-    if rows:
-        first = min(rows, key=lambda v: int(v.version_no))
-        vid = first.version_id
-    else:
-        created = await versions.create(
-            db,
-            tenant_id=tenant_id,
-            workspace_id=asset.workspace_id,
-            library_id=asset.library_id,
-            asset_id=asset.asset_id,
-            file_key=file_key,
-            sha256=sha256,
-            operator=asset.uploader,
-            object_id=str(getattr(asset, "object_id", "") or file_key),
-            mime="application/octet-stream",
-            business_node_id=asset.business_node_id or "",
-            size_bytes=int(asset.size_bytes or 0),
-            note="首版（BUG-04 补登记）",
-        )
-        vid = created.version_id
-    await AssetRepository().set_current_version(
-        db,
-        tenant_id=tenant_id,
-        asset_id=asset.asset_id,
-        version_id=vid,
-        expected_revision=asset.revision,
-    )
-    return await AssetRepository().get(db, tenant_id=tenant_id, asset_id=asset.asset_id)
-
-
 def _asset_view(a: Any) -> AssetView:
     return AssetView(
         asset_id=a.asset_id,

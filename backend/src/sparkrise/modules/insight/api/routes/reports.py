@@ -72,6 +72,7 @@ from sparkrise.modules.plan.application.ports.suggestion_apply import (
 )
 
 from .deps import current_scope, start_run_with_created
+from sparkrise.modules.insight.api.routes.deps import command_id as _command_id
 
 router = APIRouter(prefix="/api/v1/insight", tags=["insight"])
 
@@ -306,16 +307,6 @@ class EventAcceptedView(BaseModel):
 
     event_id: str | None
     duplicate: bool
-
-
-def _command_id(body_command: str | None, idem_key: str | None) -> str:
-    cmd = body_command or idem_key
-    if not cmd or not cmd.strip():
-        raise ValidationError(
-            message="缺少幂等键：请提供 command_id 或 Idempotency-Key 头",
-            reason=ReasonCode.VALIDATION_FAILED,
-        )
-    return cmd.strip()
 
 
 def _report_id_for_command(tenant_id: str, command_id: str) -> str:

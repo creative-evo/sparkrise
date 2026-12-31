@@ -43,7 +43,6 @@ from sparkrise.common.contracts.handler_context import HandlerContext
 from sparkrise.common.observability.logging import get_logger, log_extra
 from sparkrise.runtime.async_bridge import (
     BridgeError,
-    TaskCancelled,
     get_bridge,
 )
 from sparkrise.runtime.celery_app import (
@@ -444,46 +443,6 @@ def registered_task_names() -> list[str]:
     return sorted(REGISTERED_TASKS)
 
 
-def run_async_task(
-    coro_factory: Any,
-    *,
-    envelope: TaskEnvelopeV3,
-    soft_timeout: float | None = None,
-) -> TaskOutcome:
-    """在子进程长期 loop 上跑一个 async use case。
-
-    ``coro_factory`` 是**无参可调用**，返回协程——延迟到 loop 内部创建，
-    避免协程对象在错误的 loop 上被 await。
-    """
-    if envelope.is_expired():
-        log.warning(
-            "任务已过期，跳过",
-            extra=log_extra(event_name="task.expired", operation_id=envelope.run_id),
-        )
-        return TaskOutcome.CANCELLED
-
-    bridge = get_bridge()
-    try:
-        coro = coro_factory()
-        bridge.run(coro, soft_timeout=soft_timeout)
-        return TaskOutcome.SUCCEEDED
-    except TaskCancelled:
-        log.warning(
-            "任务被取消",
-            extra=log_extra(event_name="task.cancelled", operation_id=envelope.run_id),
-        )
-        return TaskOutcome.CANCELLED
-    except Exception as exc:  # noqa: BLE001
-        log.error(
-            "任务失败",
-            extra=log_extra(
-                event_name="task.failed",
-                error_type=type(exc).__name__,
-            ),
-        )
-        return TaskOutcome.FAILED
-
-
 # ---------------------------------------------------------------------------
 # 装配：把各模块的业务处理器装到 13 个队列上
 # ---------------------------------------------------------------------------
@@ -499,11 +458,6 @@ def install_module_handlers() -> list[str]:
     from sparkrise.runtime.task_handlers import install_handlers
 
     return install_handlers()
-
-
-def reset_handlers_for_tests() -> None:
-    """仅测试用：清空处理器（避免用例之间相互污染）。"""
-    _HANDLERS.clear()
 
 
 install_module_handlers()

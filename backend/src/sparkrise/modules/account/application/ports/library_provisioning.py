@@ -111,3 +111,12 @@ class LibraryLookupPort(Protocol):
         """返回库归属；**跨租户/不存在/已删除一律 ``None``**（不区分原因）。"""
         ...
 
+    async def list_tenant_libraries(
+        self, *, tenant_id: str
+    ) -> list[LibraryScopeView]:
+        """列出租户内所有未软删的库（邀请领取补种库级授权用）。
+
+        跨租户永远返回空；只回安全 DTO。
+        """
+        ...
+

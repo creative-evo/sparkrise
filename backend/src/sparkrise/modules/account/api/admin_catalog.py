@@ -706,6 +706,8 @@ _AUDIT_ACTIONS_ALL: frozenset[str] = frozenset(
         "account.login.success",
         "account.login.failed",
         "account.login.rate_limited",
+        # 登录限流依赖故障（503 E0007）：写了必须能在审计查询里看见
+        "account.login.limiter_unavailable",
         "account.registration.rate_limited",
         # 注册失败/限流依赖不可用/开户后建库失败：写了必须能在审计查询里看见
         "account.registration.failed",

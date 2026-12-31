@@ -63,6 +63,7 @@ from sqlalchemy import text
 from sparkrise.common.contracts.errors import ConflictError, ReasonCode, ValidationError
 from sparkrise.common.db import ensure_utc, to_db_naive
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.jsoncol import json_value as _json_out
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -130,21 +131,6 @@ def _scope(tenant_id: str | None, workspace_id: str | None, library_id: str | No
     if tenant_id:
         return "tenant", tenant_id
     return "system", "system"
-
-
-def _json_out(raw: Any) -> Any:
-    if raw is None:
-        return None
-    if isinstance(raw, (dict, list, int, float, bool)):
-        return raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", "replace")
-    if isinstance(raw, str):
-        try:
-            return json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return None
-    return None
 
 
 def _j(value: Any) -> str:
@@ -355,7 +341,11 @@ class OutboxRepository:
         id_params.update({f"id{i}": v for i, v in enumerate(id_rows)})
         id_placeholders = ", ".join(f":id{i}" for i in range(len(id_rows)))
 
-        await session.execute(
+        # 条件 UPDATE：WHERE 必须重带领取条件（status/available_at/lease），
+        # 否则并发 dispatcher 会在 SELECT 之后覆盖彼此刚写下的租约
+        # （甚至把已 sent 的事件改回 sending 再投一次）。rowcount 只反映
+        # 本次真正抢到的行；后续按 delivery_lease_token = :tok 查回天然只含它们。
+        updated = await session.execute(
             text(
                 f"""
                 UPDATE {self.table}
@@ -366,10 +356,15 @@ class OutboxRepository:
                        updated_at = :now,
                        revision = revision + 1
                  WHERE event_id IN ({id_placeholders})
+                   AND status IN ({placeholders})
+                   AND available_at <= :now
+                   AND (lease_until IS NULL OR lease_until < :now)
                 """
             ),
             id_params,
         )
+        if (updated.rowcount or 0) == 0:
+            return []
 
         rows = (
             await session.execute(

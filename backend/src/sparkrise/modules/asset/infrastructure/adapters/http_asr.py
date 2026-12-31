@@ -52,6 +52,7 @@ from sparkrise.common.contracts.errors import (
 )
 from sparkrise.common.external_ports import CAP_ASSET_TRANSCRIBE, PortNotConfiguredError
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.secrets import secret_value as _secret
 
 log = get_logger("asset.adapters.asr")
 
@@ -197,14 +198,6 @@ class HttpAsrAdapter:
             ) from exc
         text = body.get("text") if isinstance(body, dict) else None
         return str(text or "")
-
-
-def _secret(value: Any) -> str:
-    """``SecretStr`` / ``str`` 统一取值（只在这里取，别处不得出现明文）。"""
-    if value is None:
-        return ""
-    getter = getattr(value, "get_secret_value", None)
-    return str(getter() if getter is not None else value).strip()
 
 
 __all__ = ["HttpAsrAdapter", "SourceResolver", "TASK_NAME_PARSE"]

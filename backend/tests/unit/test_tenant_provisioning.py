@@ -351,7 +351,7 @@ class TestLibraryStage:
             result = await provisioner.provision_account(s, _request())
             await s.commit()
         result = await provisioner.provision_library(
-            result, library_name="主工作空间"
+            result, library_name="主工作空间", engine=object()  # type: ignore[arg-type]
         )
         assert result.library is not None
         assert result.library.created is True
@@ -367,7 +367,7 @@ class TestLibraryStage:
             result = await provisioner.provision_account(s, _request())
             await s.commit()
         result = await provisioner.provision_library(
-            result, library_name="主工作空间"
+            result, library_name="主工作空间", engine=object()  # type: ignore[arg-type]
         )
         assert result.library is None
         assert any("素材库" in n for n in result.notes)
@@ -381,7 +381,7 @@ class TestLibraryStage:
             result = await provisioner.provision_account(s, _request())
             await s.commit()
         result = await provisioner.provision_library(
-            result, library_name="主工作空间"
+            result, library_name="主工作空间", engine=object()  # type: ignore[arg-type]
         )
         assert result.library is None
         assert any("/assets" in n for n in result.notes)
@@ -699,8 +699,197 @@ class TestScopeGrantSeeding:
         assert "write" in json.loads(actions)
 
     @pytest.mark.asyncio
-    async def test_no_engine_skips_seeding(self, db: SqliteDB) -> None:
-        """不传 engine（CLI/旧路径）时不补种、不报错。"""
+    async def test_seed_merges_preserving_existing_actions_and_fields(
+        self, db: SqliteDB
+    ) -> None:
+        """已有授权缺 write 时只合并 actions，不覆盖更宽动作、不清期限/下延。"""
+        import json
+
+        from sparkrise.modules.account.application.seed_scope_grants import (
+            seed_library_write_grants_for_library,
+        )
+
+        db.seed(
+            "account_membership",
+            membership_id="mem_1",
+            tenant_id="ten_s",
+            account_id="acc_1",
+            role_code="admin",
+            status="active",
+            permission_version=1,
+            revision=1,
+            created_at="2026-12-12T00:00:00",
+            updated_at="2026-12-12T00:00:00",
+        )
+        db.seed(
+            "account_membership_scope",
+            grant_id="g_1",
+            tenant_id="ten_s",
+            membership_id="mem_1",
+            resource_type="library",
+            resource_id="lib_1",
+            actions='["read", "asset_manage"]',
+            expires_at="2099-01-01T00:00:00",
+            created_at="2026-12-12T00:00:00",
+            updated_at="2026-12-12T00:00:00",
+            revision=1,
+            include_descendants=1,
+        )
+        async with db.session_factory()() as s:
+            result = await seed_library_write_grants_for_library(
+                s, tenant_id="ten_s", library_id="lib_1"
+            )
+            await s.commit()
+        assert result.updated == 1 and result.inserted == 0
+        row = db.fetch("account_membership_scope", grant_id="g_1")
+        assert row is not None
+        actions = set(json.loads(row["actions"]))
+        assert actions == {"read", "asset_manage", "write"}
+        assert int(row["include_descendants"]) == 1
+        assert row["expires_at"] is not None
+        assert int(row["revision"]) == 2
+
+    @pytest.mark.asyncio
+    async def test_seed_is_noop_when_actions_already_present(
+        self, db: SqliteDB
+    ) -> None:
+        import json
+
+        from sparkrise.modules.account.application.seed_scope_grants import (
+            seed_library_write_grants_for_library,
+        )
+
+        db.seed(
+            "account_membership",
+            membership_id="mem_1",
+            tenant_id="ten_s",
+            account_id="acc_1",
+            role_code="admin",
+            status="active",
+            permission_version=1,
+            revision=1,
+            created_at="2026-12-12T00:00:00",
+            updated_at="2026-12-12T00:00:00",
+        )
+        db.seed(
+            "account_membership_scope",
+            grant_id="g_1",
+            tenant_id="ten_s",
+            membership_id="mem_1",
+            resource_type="library",
+            resource_id="lib_1",
+            actions=json.dumps(["read", "write"]),
+            expires_at=None,
+            created_at="2026-12-12T00:00:00",
+            updated_at="2026-12-12T00:00:00",
+            revision=1,
+            include_descendants=0,
+        )
+        async with db.session_factory()() as s:
+            result = await seed_library_write_grants_for_library(
+                s, tenant_id="ten_s", library_id="lib_1"
+            )
+            await s.commit()
+        assert result.skipped == 1 and result.touched == 0
+        row = db.fetch("account_membership_scope", grant_id="g_1")
+        assert row is not None and int(row["revision"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_seed_skips_expired_grant(self, db: SqliteDB) -> None:
+        import json
+
+        from sparkrise.modules.account.application.seed_scope_grants import (
+            seed_library_write_grants_for_library,
+        )
+
+        db.seed(
+            "account_membership",
+            membership_id="mem_1",
+            tenant_id="ten_s",
+            account_id="acc_1",
+            role_code="admin",
+            status="active",
+            permission_version=1,
+            revision=1,
+            created_at="2026-12-12T00:00:00",
+            updated_at="2026-12-12T00:00:00",
+        )
+        db.seed(
+            "account_membership_scope",
+            grant_id="g_1",
+            tenant_id="ten_s",
+            membership_id="mem_1",
+            resource_type="library",
+            resource_id="lib_1",
+            actions=json.dumps(["read"]),
+            expires_at="2020-01-01T00:00:00",
+            created_at="2026-12-12T00:00:00",
+            updated_at="2026-12-12T00:00:00",
+            revision=1,
+            include_descendants=0,
+        )
+        async with db.session_factory()() as s:
+            result = await seed_library_write_grants_for_library(
+                s, tenant_id="ten_s", library_id="lib_1"
+            )
+            await s.commit()
+        assert result.expired == 1 and result.touched == 0
+        row = db.fetch("account_membership_scope", grant_id="g_1")
+        assert row is not None
+        assert set(json.loads(row["actions"])) == {"read"}
+        assert int(row["revision"]) == 1
+
+    @pytest.mark.asyncio
+    async def test_seed_insert_is_batched(self, db: SqliteDB) -> None:
+        """多个空成员一次 executemany INSERT，而不是每人一条。"""
+        from sparkrise.modules.account.application.seed_scope_grants import (
+            seed_library_write_grants_for_library,
+        )
+
+        for i in range(3):
+            db.seed(
+                "account_membership",
+                membership_id=f"mem_{i}",
+                tenant_id="ten_s",
+                account_id=f"acc_{i}",
+                role_code="admin",
+                status="active",
+                permission_version=1,
+                revision=1,
+                created_at="2026-12-12T00:00:00",
+                updated_at="2026-12-12T00:00:00",
+            )
+        async with db.session_factory()() as s:
+            result = await seed_library_write_grants_for_library(
+                s, tenant_id="ten_s", library_id="lib_1"
+            )
+            await s.commit()
+            insert_stmts = [
+                (sql, params) for sql, params in s.executed
+                if sql.startswith("INSERT INTO account_membership_scope")
+            ]
+        assert result.inserted == 3
+        assert len(insert_stmts) == 1
+        assert isinstance(insert_stmts[0][1], list) and len(insert_stmts[0][1]) == 3
+        assert db.count("account_membership_scope") == 3
+
+    @pytest.mark.asyncio
+    async def test_engine_is_required(self, db: SqliteDB) -> None:
+        """engine 为必填：漏传直接 TypeError，不能静默跳过补种。"""
+        port = _FakeLibraryPort()
+        provisioner = TenantProvisioner(library_port=port)
+        async with db.session_factory()() as s:
+            result = await provisioner.provision_account(s, _request())
+            await s.commit()
+
+        with pytest.raises(TypeError):
+            await provisioner.provision_library(
+                result, library_name="主工作空间"  # type: ignore[call-arg]
+            )
+
+    @pytest.mark.asyncio
+    async def test_seeding_failure_is_reported_in_notes(self, db: SqliteDB) -> None:
+        """补种失败不回滚库，但必须在 notes 里说出来。"""
         port = _FakeLibraryPort()
         provisioner = TenantProvisioner(library_port=port)
         async with db.session_factory()() as s:
@@ -708,7 +897,8 @@ class TestScopeGrantSeeding:
             await s.commit()
 
         result = await provisioner.provision_library(
-            result, library_name="主工作空间"
+            result, library_name="主工作空间", engine=object()  # type: ignore[arg-type]
         )
         assert result.library is not None
-        assert db.count("account_membership_scope") == 0
+        assert result.library_status == "created"
+        assert any("写授权补种失败" in n for n in result.notes)

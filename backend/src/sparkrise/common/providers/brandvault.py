@@ -38,6 +38,7 @@ from sparkrise.common.contracts.errors import (
     ValidationError,
 )
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.secrets import secret_value as _secret
 
 log = get_logger("common.providers.brandvault")
 
@@ -62,13 +63,6 @@ def _safe_segment(value: str, name: str) -> str:
         raise ValidationError(message=f"非法的 {name}", reason=ReasonCode.VALIDATION_FAILED,
                               http_status=422)
     return text
-
-
-def _secret(value: Any) -> str:
-    if value is None:
-        return ""
-    getter = getattr(value, "get_secret_value", None)
-    return str(getter() if getter is not None else value).strip()
 
 
 def brandvault_config_problem(settings: Settings) -> str | None:

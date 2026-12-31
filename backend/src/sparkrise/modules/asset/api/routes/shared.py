@@ -23,6 +23,12 @@ from sparkrise.common.contracts.errors import (
     ValidationError,
 )
 from sparkrise.common.storage import ObjectStoragePort, build_object_storage
+from sparkrise.common.http_preconditions import (
+    engine_of,
+    if_match_optional,
+    if_match_revision,
+    parse_if_match_revision as _parse_revision,
+)
 
 
 T = TypeVar("T")
@@ -90,32 +96,23 @@ class Scope:
 
 
 def current_scope(request: Request) -> Scope:
-    """从认证中间件注入的 ``AuthState.actor`` 构造范围。"""
+    """从认证中间件注入的 ``AuthState.actor`` 构造范围（防御式：缺字段一律 401，不 500）。"""
     auth = getattr(request.state, "auth", None)
     actor = getattr(auth, "actor", None)
     if actor is None:
         raise UnauthenticatedError(message="未登录")
-    inner = actor.scope
-    if not inner.tenant_id:
+    inner = getattr(actor, "scope", None)
+    tenant_id = getattr(inner, "tenant_id", None)
+    account_id = getattr(actor, "actor_id", None)
+    if not tenant_id or not account_id:
         raise UnauthenticatedError(message="会话缺少租户上下文，请先选择租户")
     return Scope(
-        tenant_id=str(inner.tenant_id),
-        account_id=str(actor.actor_id),
-        workspace_id=inner.workspace_id,
-        library_id=inner.library_id,
-        capabilities=frozenset(actor.capabilities or ()),
+        tenant_id=str(tenant_id),
+        account_id=str(account_id),
+        workspace_id=getattr(inner, "workspace_id", None),
+        library_id=getattr(inner, "library_id", None),
+        capabilities=frozenset(getattr(actor, "capabilities", None) or ()),
     )
-
-
-def engine_of(request: Request) -> AsyncEngine:
-    """取 lifespan 装配的 engine。"""
-    state = getattr(request.app.state, "sr", None)
-    engine = getattr(state, "engine", None)
-    if engine is None:
-        raise DependencyUnavailableError(
-            message="数据库未就绪", reason=ReasonCode.DEPENDENCY_TIMEOUT
-        )
-    return engine
 
 
 def workspace_of(scope: Scope) -> str:
@@ -143,40 +140,6 @@ def resolve_library(explicit: str | None, scope: Scope) -> str:
             reason=ReasonCode.VALIDATION_FAILED,
         )
     return str(lib)
-
-
-def if_match_revision(request: Request) -> int:
-    """``If-Match: <revision>`` → int。**缺失直接拒**（428）。
-
-    `31` §15 要求更新必须带前置修订号：没有它就无法区分
-    「我看到的版本」与「当前版本」，两个编辑者会互相覆盖。
-    """
-    raw = request.headers.get("if-match")
-    if raw is None:
-        raise ValidationError(
-            message="缺少 If-Match: <revision> 请求头",
-            reason=ReasonCode.VALIDATION_FAILED,
-            http_status=428,
-        )
-    return _parse_revision(raw)
-
-
-def if_match_optional(request: Request) -> int | None:
-    """``If-Match`` 可选版的读取（upsert 类接口：新建时没有前置版本）。"""
-    raw = request.headers.get("if-match")
-    return None if raw is None else _parse_revision(raw)
-
-
-def _parse_revision(raw: str) -> int:
-    # 允许 ETag 写法 ``If-Match: "3"``，客户端按标准 ETag 传也能用
-    text = raw.strip().strip('"')
-    try:
-        return int(text)
-    except ValueError:
-        raise ValidationError(
-            message="If-Match 必须是整数修订号",
-            reason=ReasonCode.VALIDATION_FAILED,
-        ) from None
 
 
 def idempotency_key(request: Request, command_id: str | None = None) -> str:

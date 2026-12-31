@@ -90,6 +90,7 @@ from sparkrise.common.contracts.errors import (
 from sparkrise.common.db import ensure_utc, to_db_naive
 from sparkrise.common.db_cas import CasSpec, cas_update
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.jsoncol import json_value as _json_out
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -153,21 +154,6 @@ def _j(value: Any) -> str:
         sort_keys=True,
         default=lambda o: o.isoformat() if isinstance(o, datetime) else str(o),
     )
-
-
-def _json_out(raw: Any) -> Any:
-    if raw is None:
-        return None
-    if isinstance(raw, (dict, list, int, float, bool)):
-        return raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", "replace")
-    if isinstance(raw, str):
-        try:
-            return json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return None
-    return None
 
 
 def _hash32(data: Any) -> bytes:
@@ -2364,6 +2350,98 @@ class MembershipScopeRepository:
             },
         )
         return {"grant_id": gid, "updated": False}
+
+    async def list_by_resource(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        resource_type: str,
+        resource_id: str,
+    ) -> list[dict]:
+        """列出某资源上的全部授权行（补种/批量合并用）。"""
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT grant_id, membership_id, actions, include_descendants,"
+                    " expires_at, revision"
+                    "  FROM account_membership_scope"
+                    " WHERE tenant_id = :t AND resource_type = :rt"
+                    "   AND resource_id = :rid"
+                ),
+                {"t": tenant_id, "rt": resource_type, "rid": resource_id},
+            )
+        ).mappings().all()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["actions"] = _json_out(d["actions"]) or []
+            d["expires_at"] = ensure_utc(d["expires_at"]) if d["expires_at"] else None
+            out.append(d)
+        return out
+
+    async def insert_many(
+        self, session: AsyncSession, rows: list[dict]
+    ) -> int:
+        """批量插入授权行（executemany）。``rows`` 每项：
+        ``membership_id / resource_type / resource_id / actions``。
+
+        **不覆盖**已有行；调用方需先 ``list_by_resource`` 排除已存在的成员。
+        """
+        if not rows:
+            return 0
+        now = to_db_naive(datetime.now(UTC))
+        payload = []
+        for r in rows:
+            payload.append(
+                {
+                    "gid": _new_id("grant"),
+                    "t": r["tenant_id"],
+                    "m": r["membership_id"],
+                    "rt": r["resource_type"],
+                    "rid": r["resource_id"],
+                    "acts": _j(sorted(set(r["actions"]))),
+                    "exp": None,
+                    "now": now,
+                    "inc": 0,
+                }
+            )
+        await session.execute(
+            text(
+                "INSERT INTO account_membership_scope ("
+                " grant_id, tenant_id, membership_id, resource_type,"
+                " resource_id, actions, expires_at, created_at, updated_at,"
+                " revision, include_descendants"
+                ") VALUES ("
+                " :gid, :t, :m, :rt,"
+                " :rid, CAST(:acts AS JSON), :exp, :now, :now,"
+                " 1, :inc)"
+            ),
+            payload,
+        )
+        return len(payload)
+
+    async def add_actions(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        grant_id: str,
+        merged_actions: list[str],
+        expected_revision: int,
+    ) -> None:
+        """只更新 ``actions``（合并式补种）：**不动** ``include_descendants`` /
+        ``expires_at``（保留管理员设置的下延与期限）。"""
+        await cas_update(
+            session,
+            CasSpec(
+                table="account_membership_scope",
+                scope={"tenant_id": tenant_id, "grant_id": grant_id},
+                assignments={"actions": _j(sorted(set(merged_actions)))},
+            ),
+            expected_revision=expected_revision,
+            conflict_message="授权已被修改",
+        )
 
     async def list_for_membership(
         self, session: AsyncSession, *, tenant_id: str, membership_id: str

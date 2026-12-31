@@ -65,6 +65,28 @@ class AuthGuardMiddleware:
 
         path = scope.get("path", "")
 
+        # ---- realm 与 Nginx 注入的 ``X-Realm`` 头一致性交叉校验（21 §3）----
+        # 路径推出的 realm 必须与头一致，不一致直接 403（防止手工构造
+        # ``X-Realm: console`` 混入管理端）。放在最前：与登录态无关。
+        from starlette.requests import Request
+
+        from sparkrise.app.routers import assert_realm_matches_header
+        from sparkrise.common.contracts.errors import ValidationError
+
+        request = Request(scope, receive=receive)
+        try:
+            assert_realm_matches_header(request)
+        except ValidationError:
+            await _send_error(
+                scope,
+                send,
+                403,
+                "realm 与路径不一致",
+                ErrorCode.FORBIDDEN,
+                ReasonCode.AUTH_REALM_MISMATCH,
+            )
+            return
+
         # ---- console realm（/admin-api/*）----
         # `03` §9.1：两入口共用 account 服务，但**不能共用客户 session**。
         # 后台身份是 `__Host-sr_admin`，由路由层 `current_operator` 逐请求复核
@@ -84,10 +106,6 @@ class AuthGuardMiddleware:
             await _send_error(scope, send, 503, "认证服务未就绪", ErrorCode.DEPENDENCY_UNAVAILABLE)
             return
 
-        # 构造轻量 Request 只为取 cookie/header
-        from starlette.requests import Request
-
-        request = Request(scope, receive=receive)
         token = request.cookies.get("__Host-sr_customer")
 
         auth_state = None

@@ -74,6 +74,7 @@ from sparkrise.common.contracts.errors import (
 from sparkrise.common.db import ensure_utc, to_db_naive
 from sparkrise.common.db_cas import CasSpec, cas_update
 from sparkrise.common.observability.logging import get_logger, log_extra
+from sparkrise.common.jsoncol import json_value as _json_out
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -143,35 +144,14 @@ def _j(value: Any) -> str:
     )
 
 
-def _json_out(raw: Any) -> Any:
-    if raw is None:
-        return None
-    if isinstance(raw, (dict, list, int, float, bool)):
-        return raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", "replace")
-    if isinstance(raw, str):
-        try:
-            return json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return None
-    return None
-
-
 def _hash32(data: Any) -> bytes:
     raw = data if isinstance(data, (bytes, bytearray)) else _j(data).encode("utf-8")
     return hashlib.sha256(raw).digest()
 
 
-def _md5_16(value: str) -> str:
-    """``varchar(32)`` 字段的默认值占位（如 write_style）。"""
-    return value[:32]
-
-
 # ---------------------------------------------------------------------------
 # viral 文案版本
 # ---------------------------------------------------------------------------
-
 
 
 class ViralVersionRepository:
@@ -375,7 +355,6 @@ class ViralVersionRepository:
         return [{**dict(r), "created_at": ensure_utc(r["created_at"])} for r in rows]
 
 
-
 class ViralVideoRepository:
     """爆款转生产交接（``handoff_command_id`` 幂等）。"""
 
@@ -501,8 +480,6 @@ class ViralVideoRepository:
 # ---------------------------------------------------------------------------
 # conversation
 # ---------------------------------------------------------------------------
-
-
 
 
 class ViralRepository:

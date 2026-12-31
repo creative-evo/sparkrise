@@ -108,6 +108,7 @@ class TestScopeFromAuth:
         src = _code_of(shared.current_scope)
         assert re.search(r"getattr\(request\.state, .auth.", src)
         assert "actor" in src
+        assert re.search(r'getattr\(actor, ["\']scope["\']', src)
 
     def test_no_tenant_from_query(self) -> None:
         for module in ALL_MODULES:

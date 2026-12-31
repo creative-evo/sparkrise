@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from enum import StrEnum
 
 from sparkrise.common.contracts.errors import (
     PolicyNotConfiguredError,
@@ -45,13 +44,6 @@ DEFAULT_MAX_MILLIS = 3000
 
 #: 请求体大小上限（`31` §17：413 用于 body 超限）
 MAX_REQUEST_BYTES = 1024 * 1024  # 1 MiB
-
-
-class BudgetKind(StrEnum):
-    """预算类型。"""
-
-    QUERY = "query"
-    COST = "cost"
 
 
 @dataclass

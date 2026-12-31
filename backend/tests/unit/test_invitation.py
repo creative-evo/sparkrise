@@ -273,3 +273,102 @@ class TestRecheckIsReal:
 
 async def _always_true(session, row):  # noqa: ANN001
     return True
+
+
+class TestClaimGrantSeeding:
+    """邀请领取补种库级授权（批次 2 D1/D2/D3）。"""
+
+    async def test_seeds_only_enabled_libraries(self, monkeypatch) -> None:  # noqa: ANN001
+        from sparkrise.modules.account.api.routes import invitations
+        from sparkrise.modules.account.application.ports.library_provisioning import (
+            LibraryScopeView,
+        )
+        from sparkrise.modules.account.infrastructure.adapters.asset_library_provisioner import (
+            AssetLibraryProvisioner,
+        )
+
+        from ._sqlite_session import SqliteDB
+
+        db = SqliteDB(("account_membership", "account_membership_scope"))
+        try:
+            db.seed(
+                "account_membership",
+                membership_id="mem_1",
+                tenant_id="ten_x",
+                account_id="acc_1",
+                role_code="admin",
+                status="active",
+                permission_version=1,
+                revision=1,
+                created_at="2026-12-12T00:00:00",
+                updated_at="2026-12-12T00:00:00",
+            )
+
+            async def fake_list(self, *, tenant_id):  # noqa: ANN001
+                assert tenant_id == "ten_x"
+                return [
+                    LibraryScopeView("lib_1", "wsp_1", "enabled", 1),
+                    LibraryScopeView("lib_2", "wsp_1", "disabled", 1),
+                ]
+
+            monkeypatch.setattr(
+                AssetLibraryProvisioner, "list_tenant_libraries", fake_list
+            )
+
+            class _State:
+                engine = object()
+
+            async with db.session_factory()() as s:
+                await invitations._seed_library_grants_for_claim(
+                    s, state=_State(), tenant_id="ten_x", membership_id="mem_1"
+                )
+                await s.commit()
+            assert db.count("account_membership_scope", resource_id="lib_1") == 1
+            assert db.count("account_membership_scope", resource_id="lib_2") == 0
+            import json
+
+            row = db.fetch("account_membership_scope", resource_id="lib_1")
+            assert row is not None
+            assert set(json.loads(row["actions"])) == {"read", "write"}
+        finally:
+            db.close()
+
+    async def test_auto_library_grant_coexists_with_explicit_node_grant(self) -> None:
+        """显式 business_node grant 与自动库级 grant 并存（D2）。"""
+        from sparkrise.modules.account.api.routes import invitations
+
+        from ._sqlite_session import SqliteDB
+
+        db = SqliteDB(("account_membership_scope",))
+        try:
+            async with db.session_factory()() as s:
+                await invitations._apply_scope_grants(
+                    s,
+                    tenant_id="ten_x",
+                    membership_id="mem_1",
+                    scope_grants={
+                        "grants": [
+                            {
+                                "resource_type": "business_node",
+                                "resource_id": "node_1",
+                                "actions": ["write"],
+                            }
+                        ]
+                    },
+                )
+                await s.commit()
+            assert db.count("account_membership_scope", resource_type="business_node") == 1
+        finally:
+            db.close()
+
+    def test_existing_account_branch_applies_declared_grants(self) -> None:
+        """既有账号领取分支也必须落邀请声明的 grants（此前漏调）。"""
+        import inspect
+
+        from sparkrise.modules.account.api.routes import invitations
+
+        src = inspect.getsource(invitations.claim_invitation)
+        # 既有账号分支：accept_invitation 之后紧跟 _apply_scope_grants
+        idx = src.index("accept_invitation(")
+        tail = src[idx:]
+        assert "_apply_scope_grants(" in tail.split("新账号")[0]

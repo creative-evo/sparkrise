@@ -352,9 +352,10 @@ class TestScopeFromAuth:
         assert re.search(r"getattr\(request\.state, .auth.", src)
 
     def test_scope_reads_actor_scope(self) -> None:
-        """范围来自 ``AuthState.actor.scope``，不是从 ``AuthState`` 平铺取。"""
+        """范围来自 ``AuthState.actor`` 的 ``scope``（防御式 getattr，缺字段 401 不 500）。"""
         src = _code_of(shared.current_scope)
-        assert "actor" in src and "actor.scope" in src.replace(". ", ".")
+        assert "actor" in src
+        assert re.search(r'getattr\(actor, ["\']scope["\']', src)
 
     def test_no_tenant_from_query(self) -> None:
         """路由不得从 query 取 ``tenant_id``（等于允许越权）。"""

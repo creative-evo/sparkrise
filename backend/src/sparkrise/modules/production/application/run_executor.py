@@ -300,17 +300,9 @@ async def execute_viral_handoff_run(
     交接适配器（``infrastructure/adapters/viral_handoff.py``）建的**也是**
     ``production_generate_task``，只是 ``content_id`` 落 viral 素材 ID、
     ``source_snapshot`` 记完整来源；所以业务动作与 ``production.generate``
-    完全相同——用同一个 ``handle_generation``，不另写一套。
+    完全相同——直接委托 ``execute_generation_run``，不另写一套。
     """
-    tenant_id = str(run["tenant_id"])
-    run_id = str(run["run_id"])
-    task_id = await _task_id_for_run(session, tenant_id=tenant_id, run_id=run_id)
-    result = await handle_generation(
-        session, _InnerEnvelope(scope=envelope.scope, payload={"task_id": task_id}), ctx
-    )
-    return await _finish_if_done(
-        session, tenant_id=tenant_id, run_id=run_id, lease=lease, result=result
-    )
+    return await execute_generation_run(session, run, envelope, ctx, lease=lease)
 
 
 __all__ = [

@@ -350,19 +350,3 @@ class FileKeyPort:
         return self.load_key(purpose)
 
 
-def fingerprint(content: str) -> str:
-    """计算 secret/key 的指纹（sha256 前 16 hex）。
-
-    用于日志/健康检查里**标识是哪个版本**而不泄露内容。
-    """
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-
-
-def check_file_mode(path: Path) -> tuple[int, int]:
-    """返回 ``(mode, uid)``，供部署自检「文件必须 0400/0440」。
-
-    部署 §12.3 要求验证实际 UID/GID；本函数只读不修改。
-    Windows 上 mode 语义不同，返回掩码值供上层判断平台。
-    """
-    st = path.stat()
-    return (st.st_mode & 0o777, st.st_uid)

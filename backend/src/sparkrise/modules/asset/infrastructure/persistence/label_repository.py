@@ -54,6 +54,7 @@ from sparkrise.modules.asset.infrastructure.persistence.pagination import (
     decode_cursor,
     split_page,
 )
+from sparkrise.common.jsoncol import json_value as _json_out
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,22 +77,6 @@ LABEL_TARGET_TYPES: frozenset[str] = frozenset(
 
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(12)}"
-
-
-def _json_out(raw: Any) -> Any:
-    """JSON 列读出的兼容处理（pymysql 可能返回 str）。"""
-    if raw is None:
-        return None
-    if isinstance(raw, (dict, list, int, float, bool)):
-        return raw
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf-8", "replace")
-    if isinstance(raw, str):
-        try:
-            return json.loads(raw)
-        except Exception:  # noqa: BLE001
-            return None
-    return None
 
 
 class AiLabelRepository:

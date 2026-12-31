@@ -46,6 +46,7 @@ from sparkrise.modules.insight.infrastructure.persistence.repositories import (
 )
 
 from .deps import current_scope, start_run
+from sparkrise.modules.insight.api.routes.deps import command_id as _command_id
 
 router = APIRouter(prefix="/api/v1/insight", tags=["insight"])
 
@@ -173,20 +174,6 @@ class ObservationListResponse(BaseModel):
 
     items: list[ObservationView]
     caliber_version: str | None
-
-
-def _command_id(body_command: str | None, idem_key: str | None) -> str:
-    """幂等键：body 的 ``command_id`` 优先，其次 `Idempotency-Key` 头。
-
-    两者都没有就拒——没有幂等键的写请求，重试会产生第二条批次。
-    """
-    cmd = body_command or idem_key
-    if not cmd or not cmd.strip():
-        raise ValidationError(
-            message="缺少幂等键：请提供 command_id 或 Idempotency-Key 头",
-            reason=ReasonCode.VALIDATION_FAILED,
-        )
-    return cmd.strip()
 
 
 # ---------------------------------------------------------------------------

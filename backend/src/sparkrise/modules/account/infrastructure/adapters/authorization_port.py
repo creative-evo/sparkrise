@@ -23,9 +23,17 @@
 第 5/6 步是**缺省拒绝**：不把角色能力当成全机构万能权限（`26` DBT-009 注）。
 ``library_id is None`` 时只校验账号/租户/成员/能力与（若有）工作空间。
 
-**已知边界**：开通流程（``tenant_provisioning``）不种 ``account_membership_scope``；
-自助注册的 admin 没有库级 grant 行时，带 ``library_id`` 的复核会回
-``SCOPE_MISSING``（即 IN-07 应用建议为 ``forbidden``），需要管理端/开通侧补授权。
+**库级授权从哪来**：
+
+- 建库成功后 ``tenant_provisioning.provision_library``（``engine`` 必填）会对
+  **当时所有 active 成员**补种库级 ``["read", "write"]`` grant
+  （``seed_scope_grants.py``，合并式幂等，不覆盖既有授权；失败只记 notes 不回滚）。
+  自助注册路径成员先建、再建库，因此注册即用。
+- 邀请领取（``invitations.claim_invitation``）在同一个事务里给新成员补种该租户
+  现有未软删库的库级 ``["read", "write"]`` grant，并落邀请里显式声明的 grants
+  （显式 ``business_node`` grant 与库级 grant 并存，不互斥）。
+- ``tenant.create`` / CLI 开通在补种时点只有 pending 邀请、没有 active 成员，
+  首管理员领取邀请时由上面的邀请领取补种覆盖。
 
 ## 只读
 
@@ -45,6 +53,7 @@ from sparkrise.modules.account.application.ports.authorization import (
     REASON_OK,
     REASON_SCOPE_MISSING,
     REASON_TENANT_INACTIVE,
+    WRITE_ACTION,
     AuthorizationDecision,
 )
 from sparkrise.modules.account.infrastructure.persistence.billing_repositories import (
@@ -57,9 +66,6 @@ from sparkrise.modules.account.infrastructure.persistence.repositories import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncEngine
-
-#: 库级授权里代表「可写」的动作名（既有邀请授权样例：``["read", "write"]``）
-WRITE_ACTION = "write"
 
 _ACTIVE = "active"
 

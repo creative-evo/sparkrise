@@ -93,10 +93,13 @@ async def confirm_receipt_paid(
 
     返回：``{"order_id", "status", "receipt_entry_id", "cash_entry", "idempotent"}``。
 
-    ## 已知未闭合：点数不会增加（`UE-pay-02`）
+    ## 已知未闭合：点数不会增加（`UE-pay-02` / `UE-pay-06`）
 
     本函数只处理资金。充值应同时增加点数余额（``points_account``），
-    但点数的发放链路在 ``ai`` 模块的编排器里，属用户明确豁免的范围。
+    但**点数发放（入账）写入路径当前不存在**（``total_points`` 只有扣减）；
+    客户点数的冻结/结算在 account 自己的 ``PointsPort``（由 asset/production
+    调用），不在 ``ai`` 编排器（ai 操作的是 ``ai_budget_reservation``，
+    是平台现金成本预算）。
     """
 
     orders = RechargeOrderRepository()

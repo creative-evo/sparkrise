@@ -271,6 +271,27 @@ class LibraryRepository:
         ).mappings().first()
         return _row_to_library(row) if row else None
 
+    async def list_by_tenant(
+        self, session: AsyncSession, *, tenant_id: str
+    ) -> list[Library]:
+        """列出租户内所有未软删的库（跨模块只读查询用，如邀请领取补种库级授权）。"""
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT tenant_id, workspace_id, library_id, library_name,
+                           description, status, created_at, updated_at, revision,
+                           deleted_at, active_name
+                      FROM asset_library
+                     WHERE tenant_id = :t AND deleted_at IS NULL
+                     ORDER BY created_at, library_id
+                    """
+                ),
+                {"t": tenant_id},
+            )
+        ).mappings().all()
+        return [_row_to_library(r) for r in rows]
+
     async def soft_delete(
         self,
         session: AsyncSession,

@@ -368,12 +368,6 @@ def create_celery(settings: Settings | None = None) -> Celery:
 celery_app = create_celery()
 
 
-def queues_for_current_workload() -> list[str]:
-    """按当前进程的 workload 返回应消费的队列（供 entrypoint 拼 ``-Q``）。"""
-    s = get_settings()
-    return queues_for_workload(s.workload, s.environment.value)
-
-
 # ---------------------------------------------------------------------------
 # 子进程启动装配（部署侧 bootstrap 的唯一挂载点）
 # ---------------------------------------------------------------------------

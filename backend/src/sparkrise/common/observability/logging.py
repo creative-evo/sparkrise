@@ -30,7 +30,6 @@ from __future__ import annotations
 import json
 import logging
 import sys
-import time
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -322,6 +321,3 @@ def dropped_count() -> int:
     return _drop_counter.dropped
 
 
-def _monotonic_ms() -> int:
-    """便捷计时（配 duration_ms 字段用）。"""
-    return int(time.monotonic() * 1000)

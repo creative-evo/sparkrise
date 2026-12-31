@@ -40,6 +40,7 @@ __all__ = [
     "JsonColumnDecodeError",
     "json_dict",
     "json_list",
+    "json_value",
 ]
 
 _LOG = logging.getLogger(__name__)
@@ -152,3 +153,29 @@ def json_list(
     """
     out = _decode(raw, expect=list, strict=strict, column=column)
     return [] if out is None else list(out)
+
+
+def json_value(raw: Any) -> Any:
+    """把 ``JSON`` 列原始值解码成任意 JSON 值（**宽松、静默**）。
+
+    与 :func:`json_dict` / :func:`json_list` 的区别：不强制容器类型、
+    解码失败**返回 ``None`` 且不打日志**（历史 ``_json_out`` 的既有语义，
+    全仓 19 处重复实现收敛于此）。
+
+    >>> json_value('{"a": 1}')
+    {'a': 1}
+    >>> json_value("not json")
+    None
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, (dict, list, int, float, bool)):
+        return raw
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", "replace")
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return None
+    return None

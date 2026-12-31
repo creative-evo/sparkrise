@@ -159,14 +159,6 @@ def total_os_processes() -> int:
     return 2 + sum(r.total_os_processes for r in WORKER_ROLES)
 
 
-def queue_coverage() -> dict[str, str]:
-    """队列 → 消费它的 workload，用于校验 13 队列全覆盖。"""
-    return {
-        q.queue_name: q.workload.value
-        for q in QUEUE_REGISTRY
-    }
-
-
 def celery_argv(role: WorkerRole, *, environment: str, instance_id: str) -> list[str]:
     """生成该 worker 的 Celery 启动参数（供 compose entrypoint 使用）。
 

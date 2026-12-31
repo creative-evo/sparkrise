@@ -54,17 +54,29 @@ class RateLimitResult:
     retry_after: int  # 秒；allowed=True 时为 0
 
 
+class LoginLimiterUnavailableError(RuntimeError):
+    """登录限流依赖（Redis）不可用。
+
+    与「配额已满」是两件事：配额满 = 用户被限流（429 ``E0008``）；
+    依赖故障 = 服务不可用（503 ``E0007``），必须让路由写
+    ``LOGIN_LIMITER_UNAVAILABLE`` 审计而不是 ``LOGIN_RATE_LIMITED``。
+    """
+
+
 class LoginRateLimiter:
     """登录失败限流。**只依赖 cache 实例**。
 
     用法::
 
-        r = await limiter.check(account_name, client_ip)
+        try:
+            r = await limiter.check(account_name, client_ip)
+        except LoginLimiterUnavailableError:
+            raise DependencyUnavailableError(...)   # 503 E0007
         if not r.allowed:
             raise RateLimitedError(retry_after_seconds=r.retry_after)
         # ...校验口令...
         if ok:
-            await limiter.reset(account_name, client_ip)
+            await limiter.reset(account_name)
         else:
             await limiter.record_failure(account_name, client_ip)
     """
@@ -83,15 +95,29 @@ class LoginRateLimiter:
         return acct_key, ip_key
 
     async def check(self, account_name: str, client_ip: str) -> RateLimitResult:
-        """读当前计数，判断是否放行。**不写**（写由 record_failure 做）。"""
+        """读当前计数，判断是否放行。**不写**（写由 record_failure 做）。
+
+        Redis 故障时抛 :class:`LoginLimiterUnavailableError`（fail-closed，
+        路由转 503 ``E0007``），不伪装成「尝试次数过多」的 429。
+        """
         acct_key, ip_key = self._keys(account_name, client_ip)
 
         try:
             acct_count = int(await self._cache.get(acct_key) or 0)
             ip_count = int(await self._cache.get(ip_key) or 0)
-        except Exception:  # noqa: BLE001
-            # Redis 不可用时 **fail-closed**（`27` §5：拒绝新认证，不降级）
-            return RateLimitResult(allowed=False, remaining=0, retry_after=WINDOW_SECONDS)
+        except Exception as exc:  # noqa: BLE001
+            # Redis 不可用时 **fail-closed**（`27` §5：拒绝新认证，不降级）；
+            # 与「配额已满」区分：抛依赖不可用，由路由转 503 而不是 429。
+            from sparkrise.common.observability.logging import get_logger, log_extra
+
+            get_logger("account.login.limiter").warning(
+                "登录限流检查失败（依赖故障，fail-closed 503）",
+                extra=log_extra(
+                    event_name="account.login.limiter_failed",
+                    error_type=type(exc).__name__,
+                ),
+            )
+            raise LoginLimiterUnavailableError("登录限流依赖不可用") from exc
 
         worst = max(acct_count, ip_count)
         remaining = max(0, MAX_FAILURES - worst)
@@ -120,16 +146,16 @@ class LoginRateLimiter:
             # 失败计数写不进也不影响主流程（check 的 fail-closed 已兜底）
             pass
 
-    async def reset(self, account_name: str, client_ip: str) -> None:
-        """登录成功后清零（两个维度都清）。
+    async def reset(self, account_name: str) -> None:
+        """登录成功后只清本账号维度。
 
-        **只清账号维度是错的**：若攻击者用同一 IP 试错多个账号，
-        某个账号登录成功就清 IP 计数，会给他无限次机会。
-        所以两个都清——正常用户登录成功后不该继续被限。
+        **不能清 IP 维度**：若攻击者用同一 IP 试错多个账号，只要有一个合法账号
+        登录成功就清 IP 计数，IP 维度的撞库防护会被无限重置。IP 计数只随
+        15 分钟窗口自然过期。
         """
-        acct_key, ip_key = self._keys(account_name, client_ip)
+        acct_key, _ = self._keys(account_name, "")
         try:
-            await self._cache.delete(acct_key, ip_key)
+            await self._cache.delete(acct_key)
         except Exception:  # noqa: BLE001
             pass
 

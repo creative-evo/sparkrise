@@ -285,8 +285,13 @@ class SqliteSession:
         self.conn = conn
         self.executed: list[tuple[str, dict[str, Any]]] = []
 
-    async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _Result:
+    async def execute(self, stmt: Any, params: dict[str, Any] | list[dict[str, Any]] | None = None) -> _Result:
         sql = _sql_of(stmt)
+        if isinstance(params, list):
+            # SQLAlchemy 对 list[dict] 走 executemany；sqlite 侧同样用 executemany 对齐语义
+            rows = [{k: _bind(v) for k, v in row.items()} for row in params]
+            self.executed.append((sql, rows))  # type: ignore[arg-type]
+            return _Result(self.conn.executemany(sql, rows))
         bound = {k: _bind(v) for k, v in (params or {}).items()}
         self.executed.append((sql, bound))
         return _Result(self.conn.execute(sql, bound))
