@@ -10,7 +10,6 @@ import type {
   CreateGenerationTaskRequest,
   GenerationTaskAccepted,
   GenerationTaskListResponse,
-  ModelOptionsView,
   Page,
   PointsAccountView,
   PointsQuoteRequest,
@@ -20,7 +19,6 @@ import type {
 
 const QUOTE_PATH = '/api/v1/account/points-quotes'
 const TASKS_PATH = '/api/v1/production/generation-tasks'
-const MODEL_OPTIONS_PATH = '/api/v1/asset/model-options'
 const POINTS_ACCOUNTS_PATH = '/api/v1/account/points-accounts'
 
 /**
@@ -95,13 +93,6 @@ export function listRecentGenerationTasks(
  * 「没有可用模型」是 200 + 空 `items`，不是错误；只有端口未装配
  * （DB 不可用）才会 503 `E0007`。
  */
-export function listModelOptions(
-  stage: string,
-  signal?: AbortSignal,
-): Promise<ModelOptionsView> {
-  return api.get<ModelOptionsView>(MODEL_OPTIONS_PATH, { query: { stage }, signal })
-}
-
 /** 轮询 `status_url`（服务端给的地址）。返回 `RunSnapshot`。 */
 export function fetchRunSnapshot(statusUrl: string, signal?: AbortSignal): Promise<RunSnapshot> {
   return api.get<RunSnapshot>(statusUrl, { signal })

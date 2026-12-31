@@ -41,10 +41,6 @@ export function listBrands(query: BrandListQuery = {}): Promise<Page<BrandView>>
   })
 }
 
-export function getBrand(brandId: string): Promise<BrandView> {
-  return api.get<BrandView>(`${BRANDS}/${encodeURIComponent(brandId)}`)
-}
-
 /**
  * upsert 品牌档案。
  *

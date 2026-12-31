@@ -92,11 +92,6 @@ export interface Page<T> {
   next_cursor: string | null
 }
 
-export interface PageQuery {
-  cursor?: string | null
-  limit?: number
-}
-
 // ---------------------------------------------------------------------------
 // 会话 / 上下文（AC-01 ~ AC-06）
 // ---------------------------------------------------------------------------
@@ -122,24 +117,7 @@ export interface LoginResponse {
   absolute_expires_at: string
 }
 
-export interface LoginRequest {
-  account_name: string
-  password: string
-  /** 防重放 nonce（8~128 字符）。前端本地生成。 */
-  nonce: string
-  tenant_id?: string
-}
-
 /** `GET /api/v1/account/sessions/current` 响应（AC-02）。 */
-export interface CurrentSessionResponse {
-  kind: 'customer' | 'anonymous'
-  authenticated: boolean
-  account?: { account_id: string; display_name: string | null } | null
-  session_expires_at?: string | null
-  csrf_token?: string | null
-  notice?: string | null
-}
-
 /** `GET /api/v1/account/context` 响应（AC-04: AuthorizedContextView）。 */
 export interface AuthorizedContext {
   tenant_id: string
@@ -174,13 +152,6 @@ export interface AvailableContexts {
 }
 
 /** `POST /api/v1/account/context-selections` 请求（AC-05）。 */
-export interface ContextSelectionRequest {
-  tenant_id: string
-  workspace_id?: string | null
-  library_id?: string | null
-  business_node_id?: string | null
-}
-
 /** AC-05 响应 = AuthorizedContext + available。 */
 export interface ContextSelectionResult extends AuthorizedContext {
   available: AvailableContexts
@@ -200,8 +171,6 @@ export const CAPABILITY = {
   ACCOUNT_MANAGE: 'account_manage',
   CONVERSATION_USE: 'conversation_use',
 } as const
-
-export type Capability = (typeof CAPABILITY)[keyof typeof CAPABILITY]
 
 // ---------------------------------------------------------------------------
 // asset 模块：品牌 / 素材库 / 业务节点（AS-01~AS-05、AS-32/33/38）
@@ -415,11 +384,6 @@ export interface KnowledgeCreateRequest {
 }
 
 /** `AS-17` PATCH /knowledge：只能改正文，`If-Match: <revision>` 必带。 */
-export interface KnowledgePatchRequest {
-  knowledge_id: string
-  content: string
-}
-
 /** `AS-18` 退役结果：阻断新检索/引用，历史输入保留（软删）。 */
 export interface KnowledgeRetiredView {
   knowledge_id: string
@@ -617,12 +581,6 @@ export interface AssetDeletedView {
 }
 
 /** `AS-12` 登记版本：`upload_intent_id` 必须是服务端已确认 ready 的对象。 */
-export interface AssetVersionCreateRequest {
-  upload_intent_id: string
-  note?: string | null
-  command_id?: string | null
-}
-
 /**
  * `AS-06` 分类。
  *
@@ -687,14 +645,6 @@ export interface IngestAcceptedView {
  * `sha256` 是**申请前**就要算好的 64 位小写 hex：后端拿它登记 pending
  * 清单，`AS-09` 再比对上报值，防止「同一个意图被拿去传了另一个文件」。
  */
-export interface UploadIntentRequest {
-  purpose: string
-  mime: string
-  size_bytes: number
-  sha256: string
-  command_id?: string | null
-}
-
 /** `AS-08` 返回：pending 清单 + 短签名上传地址（10 分钟 TTL）。 */
 export interface UploadIntentView {
   /** 66 §17.1：意图 ID（= upload_intent_id，新名） */
@@ -722,11 +672,6 @@ export interface UploadIntentView {
  *
  * 无版本时保持 null，ETag 独立传递。
  */
-export interface UploadCompletionRequest {
-  object_version?: string | null
-  object_etag?: string | null
-}
-
 export interface UploadCompletionView {
   run_id?: string
   owner_service?: string
@@ -1791,18 +1736,6 @@ export type MetricImportMode = 'incremental' | 'full' | 'correction'
 export type MetricImportFormat = 'csv' | 'xlsx' | 'json'
 
 /** IN-01 请求体。`file_key`/`object_id` 来自私有直传（AS-08/09）。 */
-export interface MetricImportRequest {
-  file_key: string
-  object_id: string
-  format: MetricImportFormat
-  schema_version: string
-  source_platform: string
-  source_account_ref?: string | null
-  caliber_version: string
-  mode?: MetricImportMode
-  command_id?: string | null
-}
-
 /**
  * IN-01 响应（202 受理 / 200 去重命中）。
  *
@@ -1972,13 +1905,6 @@ export interface InsightReportView {
 }
 
 /** IN-07 采纳建议（跨域命令：改的是 plan；对齐 `31:149` 与 C6 的 `ApplyRequest`）。 */
-export interface SuggestionApplyRequest {
-  target_plan_id: string
-  /** 目标计划行修订号：正十进制字符串（`31:27`），不 `Number()`。 */
-  target_plan_revision: Revision
-  confirmed: boolean
-}
-
 /** IN-07 响应（202）：`accepted=true` 但 `applied=false`——plan 确认后才算应用。 */
 export interface SuggestionApplyView {
   suggestion_id: string

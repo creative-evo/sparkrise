@@ -96,8 +96,8 @@ import {
   uploadViralVideo,
 } from '@/features/viral/api'
 import {
-  VIRAL_IMPORT_MODEL_VERSION_ID,
-  viralImportQuote,
+  buildImportRequest,
+  type ImportMode,
 } from '@/features/import-viral/viralImport'
 import States from '@/shared/ui/States/States.vue'
 
@@ -223,31 +223,22 @@ const importBlockReason = computed<string | null>(() => {
 const importDisabled = computed(() => Boolean(importBlockReason.value) || importBusy.value)
 
 function buildImportBody(objectId: string | null): ImportViralItemRequest {
-  const importType: ImportViralItemRequest['import_type'] =
+  const mode: ImportMode =
     tab.value === 'video' ? 'file' : tab.value === 'link' ? 'url' : 'text'
-  const common: ImportViralItemRequest = {
-    import_type: importType,
-    business_node_id: defaultNodeId.value,
+  // 请求体统一由 viralImport.buildImportRequest 生成（与单测覆盖的是同一份实现）
+  return buildImportRequest({
+    mode,
+    sourceUrl: sourceUrl.value,
+    sourceText: sourceText.value,
+    sourceObjectId: objectId ?? '',
+    fileName: videoFile.value?.name ?? '',
+    businessNodeId: defaultNodeId.value,
     // 权利声明是 `VR-01` 的必填项：勾选合规 + 显式声明来源，缺一个后端 400
-    rights_declaration: {
-      basis: 'compliance_acknowledged',
-      note: '用户在爆款页勾选合规声明后导入，仅用于内部策划参考',
-      declared_via: 'customer_ui',
-      declared_at: new Date().toISOString(),
-    },
-    // `31:155` 必填：模型/报价流程未接入前用试点最小占位（见 viralImport.ts）
-    model_version_id: VIRAL_IMPORT_MODEL_VERSION_ID,
-    quote: viralImportQuote(),
-    compliance_confirmed: true,
-  }
-  if (tab.value === 'link') {
-    return { ...common, source_url: sourceUrl.value.trim() }
-  }
-  if (tab.value === 'text') {
-    return { ...common, source_text: sourceText.value.trim() }
-  }
-  // `file`：视频先落对象存储，这里带 source_object_id
-  return { ...common, source_object_id: objectId }
+    rightsBasis: 'compliance_acknowledged',
+    rightsNote: '用户在爆款页勾选合规声明后导入，仅用于内部策划参考',
+    rightsConfirmed: true,
+    rewritePermitted: true,
+  })
 }
 
 /** 导入后的分析 run 状态（`VR-01` 202 回执经 `status_url` 观测）。 */

@@ -38,7 +38,12 @@ export function viralImportQuote(): Record<string, unknown> {
 }
 
 /** 授权依据：后端只校验「非空」，语义由前端固定这几个值，便于审计检索。 */
-export type RightsBasis = '' | 'self_owned' | 'licensed' | 'public'
+export type RightsBasis =
+  | ''
+  | 'self_owned'
+  | 'licensed'
+  | 'public'
+  | 'compliance_acknowledged'
 
 export interface ImportDraft {
   mode: ImportMode
@@ -58,8 +63,6 @@ export interface ImportDraft {
   rewritePermitted: boolean
 }
 
-export type ImportErrors = Partial<Record<keyof ImportDraft, string>>
-
 export function emptyImportDraft(): ImportDraft {
   return {
     mode: 'url',
@@ -73,16 +76,6 @@ export function emptyImportDraft(): ImportDraft {
     rightsConfirmed: false,
     rewritePermitted: false,
   }
-}
-
-const RIGHTS_BASIS_LABELS: Record<Exclude<RightsBasis, ''>, string> = {
-  self_owned: '本人原创（自有版权）',
-  licensed: '已获版权方授权',
-  public: '公开可引用内容',
-}
-
-export function rightsBasisLabel(basis: RightsBasis): string {
-  return basis ? RIGHTS_BASIS_LABELS[basis] : '未声明'
 }
 
 const IMPORT_TYPE_LABELS: Record<string, string> = {
@@ -113,70 +106,8 @@ export function itemStatusLabel(status: string): string {
   return ITEM_STATUS_LABELS[status] ?? status
 }
 
-/** 素材链接（历史列表跳转用，集中在规则层，页面不拼字符串）。 */
-export function reportHref(viralId: string): string {
-  return `/viral/report?viral_id=${encodeURIComponent(viralId)}`
-}
-
 export function resultHref(viralId: string): string {
   return `/viral/result?viral_id=${encodeURIComponent(viralId)}`
-}
-
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return url.protocol === 'http:' || url.protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-/**
- * 前端校验：**授权声明的三条硬要求**（来源、依据、显式确认）缺一不可。
- * 字段错误按字段返回，页面直接贴在对应输入下面，不做一次性 alert。
- */
-export function validateImportDraft(draft: ImportDraft): ImportErrors {
-  const errors: ImportErrors = {}
-
-  if (draft.mode === 'url') {
-    const url = draft.sourceUrl.trim()
-    if (!url) {
-      errors.sourceUrl = '请填写爆款链接'
-    } else if (!isHttpUrl(url)) {
-      errors.sourceUrl = '链接必须是 http(s) 地址'
-    }
-  } else if (draft.mode === 'text') {
-    if (!draft.sourceText.trim()) {
-      errors.sourceText = '请粘贴爆款文本内容'
-    }
-  } else if (draft.mode === 'file') {
-    // `31:155`：file 类型走 `source_object_id`（先上传对象，再登记素材）
-    if (!(draft.sourceObjectId ?? '').trim()) {
-      errors.sourceObjectId = '请先上传文件并取得对象 ID'
-    }
-  }
-
-  if (!(draft.businessNodeId ?? '').trim()) {
-    errors.businessNodeId = '请选择归属业务节点（导入必须挂在业务节点下）'
-  }
-  if (!draft.rightsBasis) {
-    errors.rightsBasis = '请选择授权依据：没有权利来源的内容不能导入'
-  }
-  if (draft.rightsBasis === 'licensed' && !(draft.rightsNote ?? '').trim()) {
-    errors.rightsNote = '声明「已获授权」时必须写明授权方或凭证编号'
-  }
-  if (!draft.rightsConfirmed) {
-    errors.rightsConfirmed = '必须勾选授权声明确认后才能导入'
-  }
-  if (!draft.rewritePermitted) {
-    errors.rewritePermitted = '必须确认你有权对该内容进行改写（合规硬门槛）'
-  }
-
-  return errors
-}
-
-export function hasErrors(errors: ImportErrors): boolean {
-  return Object.keys(errors).length > 0
 }
 
 /**

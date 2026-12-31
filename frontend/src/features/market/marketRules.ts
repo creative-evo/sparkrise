@@ -169,13 +169,6 @@ export const MARKET_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   chanmama: '蝉妈妈',
 }
 
-/** 查询类型 → 后端能力码（`content_search` 缺 `search_content` 时可退到 `get_ranking`）。 */
-export const KIND_REQUIRED_CAPABILITY: Readonly<Record<MarketQueryKind, MarketCapabilityCode>> = {
-  content_search: 'search_content',
-  content_detail: 'get_content',
-  benchmark_cohort: 'get_ranking',
-}
-
 /** 每种查询类型允许出现的筛选键（由能力声明再取交集；与后端 `CAPABILITY_FILTERS_BY_KIND` 一致）。 */
 const KIND_ALLOWED_FILTERS: Readonly<Record<MarketQueryKind, readonly MarketFilterKey[]>> = {
   content_search: ['keyword', 'category_id', 'window', 'follower_count', 'digg', 'durations'],

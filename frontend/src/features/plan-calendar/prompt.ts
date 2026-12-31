@@ -53,8 +53,6 @@ export const REQUIRED_FIELDS = [
   { key: 'days', label: '营销周期' },
 ] as const
 
-export type RequiredFieldKey = (typeof REQUIRED_FIELDS)[number]['key']
-
 export interface RequiredValues {
   stage: string
   audience: string

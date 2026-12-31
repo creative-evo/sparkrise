@@ -83,10 +83,6 @@ export function rememberInvitationToken(token: string | null): void {
   pendingToken = token
 }
 
-export function getPendingInvitationToken(): string | null {
-  return pendingToken
-}
-
 /** 领取成功后立刻丢弃：不留在内存里等下一次误用。 */
 export function clearPendingInvitationToken(): void {
   pendingToken = null

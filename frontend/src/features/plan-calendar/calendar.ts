@@ -83,44 +83,10 @@ export function buildWeekCells(anchor: string | Date): CalendarCell[] {
   })
 }
 
-/** 当前视图覆盖的区间——交给 `GET /content-items` 的 `date_from`/`date_to`。 */
-export function viewRange(
-  mode: CalendarViewMode,
-  anchor: Date,
-): { from: string; to: string } {
-  if (mode === 'week') {
-    const cells = buildWeekCells(anchor)
-    return { from: cells[0].key, to: cells[cells.length - 1].key }
-  }
-  const cells = buildMonthCells(anchor.getFullYear(), anchor.getMonth() + 1)
-  return { from: cells[0].key, to: cells[cells.length - 1].key }
-}
-
-/** 月份加减（跨年安全）。 */
-export function shiftMonth(anchor: Date, delta: number): Date {
-  return new Date(anchor.getFullYear(), anchor.getMonth() + delta, 1)
-}
-
-/** 周加减。 */
-export function shiftWeek(anchor: Date, delta: number): Date {
-  return new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + delta * 7)
-}
-
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'] as const
 
 export function weekdayLabels(): readonly string[] {
   return WEEKDAY_LABELS
-}
-
-/** 标题：「2026 年 12 月」或「2026-12-07 ~ 12-13」。 */
-export function rangeLabel(mode: CalendarViewMode, anchor: Date): string {
-  if (mode === 'month') {
-    return `${anchor.getFullYear()} 年 ${anchor.getMonth() + 1} 月`
-  }
-  const cells = buildWeekCells(anchor)
-  const head = cells[0].key
-  const tail = cells[cells.length - 1].key
-  return `${head} ~ ${tail.slice(5)}`
 }
 
 /** 今天（本地）。 */

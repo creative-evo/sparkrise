@@ -213,8 +213,3 @@ export function assetDisplayName(asset: AssetView): string {
   const firstTag = asset.ai_tags[0] ?? asset.tags[0]
   return firstTag ? `${type}素材 · ${firstTag}` : `${type}素材`
 }
-
-/** 取引擎可用的图片素材（3 视图 / 6 视图要的是「产品图片」）。 */
-export function isImageAsset(asset: AssetView): boolean {
-  return asset.asset_type === 'image'
-}

@@ -31,15 +31,6 @@ export function sanitizeReturnTo(value: unknown, fallback = '/home'): string {
   return value
 }
 
-/** 登录 nonce（后端要求 8~128 字符，`37` §防重放）。 */
-export function createLoginNonce(): string {
-  const cryptoObj = globalThis.crypto
-  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
-    return cryptoObj.randomUUID()
-  }
-  return Math.random().toString(36).slice(2) + Date.now().toString(36)
-}
-
 export interface FieldIssue {
   field: string
   message: string

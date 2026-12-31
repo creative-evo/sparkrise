@@ -40,7 +40,6 @@ import type {
   ViralHandoffAccepted,
   ViralHandoffRequest,
   ViralItemPage,
-  ViralItemView,
   ViralRewriteAccepted,
   ViralRewriteRequest,
   ViralRunAccepted,
@@ -121,10 +120,6 @@ export function listViralItems(
     query: { after_seq: params.cursor ?? undefined, limit: params.limit ?? PAGE_LIMIT },
     signal,
   })
-}
-
-export function getViralItem(viralId: string, signal?: AbortSignal): Promise<ViralItemView> {
-  return api.get<ViralItemView>(`${BASE}/viral-items/${encodeURIComponent(viralId)}`, { signal })
 }
 
 // ---- VR-03 改写 -----------------------------------------------------------
