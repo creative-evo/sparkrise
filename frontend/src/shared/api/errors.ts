@@ -59,8 +59,11 @@ export function looksTechnicalMessage(message: string): boolean {
   if (/\b[a-z][a-z0-9_]*\s*=\s*[^\s，。]+/i.test(text)) {
     return true
   }
-  // snake_case 标识符：至少一个下划线且两侧都是小写词
-  if (/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/.test(text)) {
+  // snake_case 标识符：至少一个下划线且两侧都是纯小写字母（内部字段名）。
+  // 刻意不含数字——`ast_7e2…` / `nod_074…` / `ver_225…` 这类资源 ID 是
+  // 用户可见标识，不该被当成内部字段名藏掉（BrandVault 报错原文会带这些 ID，
+  // 需原样回显给用户去定位缺的是哪个素材 / 品牌）。
+  if (/\b[a-z]+(?:_[a-z]+)+\b/.test(text)) {
     return true
   }
   // 内部类型/异常痕迹

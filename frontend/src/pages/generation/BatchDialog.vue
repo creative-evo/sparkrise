@@ -19,8 +19,8 @@ const batchId = ref('')
 const slotsText = ref(
   JSON.stringify(
     [
-      { name: '开场', candidates: [{ asset_uid: '', start_ts: 0, end_ts: 2 }], captions: ['开场文案'] },
-      { name: '过渡', candidates: [{ asset_uid: '', start_ts: 2, end_ts: 4 }], captions: ['过渡文案'] },
+      { name: '开场', query: '开场画面', max_candidates: 3, captions: ['开场文案'] },
+      { name: '过渡', query: '产品特写', max_candidates: 3, captions: ['过渡文案'] },
     ],
     null,
     2,
@@ -93,7 +93,7 @@ async function refresh() {
         <label>channel</label>
         <input v-model="channel" placeholder="douyin" />
 
-        <label>slots（JSON）</label>
+        <label>slots（JSON · 每槽 query 或 candidates 二选一；candidates 用 chunk_id 或非空 asset_uid）</label>
         <textarea v-model="slotsText" rows="10" />
 
         <div class="actions">
