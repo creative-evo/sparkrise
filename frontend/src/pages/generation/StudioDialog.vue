@@ -44,7 +44,8 @@ async function submit() {
       topic: topic.value,
       product_doc_text: productDoc.value,
       packshot_object_id: objectId,
-      duration_sec: duration.value,
+      duration_sec: Number(duration.value) as 15 | 30 | 60,
+      command_id: `ui-studio-${Date.now()}`,
     })
     jobId.value = result.value.job_id
   } catch (e) {
