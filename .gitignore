@@ -136,3 +136,7 @@ archive/process-docs/remediation58-*.tar.gz
 # 带前导 / 只匹配仓库根的 ops/，避免误伤其它层级同名目录。
 # 后果：仓库内不再保留迁移脚本/回滚脚本/备份，clone 后无回滚留痕，回滚只能靠本地文件。
 /ops/
+
+# IDE 与本地 AI 工具配置（个人偏好，不入库）
+/.idea/
+/.claude/
