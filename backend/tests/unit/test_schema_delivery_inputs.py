@@ -17,11 +17,28 @@ SPEC.loader.exec_module(principals)
 def test_generator_uses_deliverable_input_and_inventory():
     source = (ROOT / "tools/schema/gen_ddl.py").read_text(encoding="utf-8")
     assert 'FK_JSON = ROOT / "db" / "schema" / "expanded_foreign_keys.json"' in source
-    frozen = ROOT / "db/schema/expanded_foreign_keys.json"
-    assert json.loads(frozen.read_text(encoding="utf-8"))
-    historical = ROOT / "archive/process-docs/run-audits/wl096-modular-monolith/expanded_foreign_keys.json"
-    if historical.exists():
-        assert frozen.read_bytes() == historical.read_bytes()
+    frozen_path = ROOT / "db/schema/expanded_foreign_keys.json"
+    frozen = json.loads(frozen_path.read_text(encoding="utf-8"))
+    assert frozen
+    # 冻结清单按 26 定义展开：189 个 FK 定义 → 227 个物理 FK 实例
+    # （CHG-013 市场表新增 REL-439/444/449/450）。
+    instances = frozen["instances"]
+    assert frozen["definition_level_fk"] == 189
+    assert frozen["physical_fk_instances"] == len(instances) == 227
+    assert frozen["expansion_errors"] == []
+    assert len({i["constraint_name"] for i in instances}) == len(instances)
+    # WL-096 历史快照（185 定义/223 实例）只作历史证据、不改写：它必须原样、保序地
+    # 保留在冻结清单中，新增实例不得重命名/删除既有物理 FK。
+    historical_path = ROOT / "archive/process-docs/run-audits/wl096-modular-monolith/expanded_foreign_keys.json"
+    if historical_path.exists():
+        historical = json.loads(historical_path.read_text(encoding="utf-8"))
+        assert historical["physical_fk_instances"] == len(historical["instances"]) == 223
+        cursor = 0
+        for old in historical["instances"]:
+            while cursor < len(instances) and instances[cursor] != old:
+                cursor += 1
+            assert cursor < len(instances), f"历史 FK 实例丢失或被改写: {old['constraint_name']}"
+            cursor += 1
     # CHG-013：W0 DBT-095~098 新增 4 张 insight_market_* 表（185 + 4 = 189）。
     assert len(principals.inventory(ROOT / "db")) == 189
 

@@ -1,7 +1,7 @@
 """`VR-01` 导入受理（D1 修复）：202 严格 `RunAccepted` + 真实 run + 执行器。
 
 依据：`31:155`（VR-01 行）、`31` §4/§27、用户 2026-12-21 对 D1 的裁决
-（`deliverables/workplans/market-data-w0/w0-decision-and-contract-delta.md` §4.3）。
+（`archive/process-docs/doc-retire-20270101/workplans/market-data-w0/w0-decision-and-contract-delta.md` §4.3）。
 
 被测的是**真的**路由函数 + **真的**仓储/工作流 SQL（用 `tests/unit/_sqlite_session`
 从 `db/ddl-DB-*.sql` 转出的 sqlite 表结构），只把 `session_scope` 换成共享连接。

@@ -37,7 +37,7 @@ def test_realm_static_tls_and_private_edges():
     infra = load("compose.infra.yml")
     mounts = infra["services"]["nginx"]["volumes"]
     assert any("SR_TLS_ROOT" in v and v.endswith(":/etc/nginx/certs:ro") for v in mounts)
-    nginx = (ROOT / "deploy/nginx/nginx.conf").read_text()
+    nginx = (ROOT / "deploy/nginx/nginx.conf").read_text(encoding="utf-8")
     assert "host.docker.internal" not in nginx
     assert "ssl_reject_handshake on" in nginx
     assert "${SR_CUSTOMER_HOST}" in nginx and "${SR_CONSOLE_HOST}" in nginx
@@ -47,7 +47,7 @@ def test_realm_static_tls_and_private_edges():
     log = re.search(r"log_format safe (.*?);", nginx, re.S)[1]
     assert not any(v in log for v in ("$uri", "$request_uri", "$http_referer", "$http_cookie"))
     for path in ("web-nginx/default.conf", "admin-nginx/default.conf"):
-        static = (ROOT / "deploy" / path).read_text()
+        static = (ROOT / "deploy" / path).read_text(encoding="utf-8")
         assert "try_files $uri $uri/ /index.html" in static
         assert "proxy_pass" not in static
     app = load("compose.app.yml")

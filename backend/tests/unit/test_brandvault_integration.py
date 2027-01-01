@@ -669,7 +669,8 @@ class TestSearchRoute:
         for body, exc in (
             (ai_paths.SearchRequest(query="门店"), ValidationError),  # 不给品牌 = 跨品牌检索，拒绝
             (ai_paths.SearchRequest(query="门店", brand_id="nod_other_tenant"), NotFoundError),
-            (ai_paths.SearchRequest(query="门店", brand_id=BRAND, tags=["a"]), ValidationError),
+            # 标签/日期过滤已支持（B05）；不支持的素材类型仍显式拒绝
+            (ai_paths.SearchRequest(query="门店", brand_id=BRAND, asset_type="bogus"), ValidationError),
             (ai_paths.SearchRequest(image_object_key="k", brand_id=BRAND), DependencyUnavailableError),
         ):
             with pytest.raises(exc):

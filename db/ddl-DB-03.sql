@@ -10,7 +10,7 @@
 -- 本批：DB-03
 -- 表数：62
 -- 外键：89
--- 源文档 SHA256 前 16 位：cd60f386431fdfc5
+-- 源文档 SHA256 前 16 位：73989f964a8ca564
 
 SET NAMES utf8mb4;
 USE `sparkrise`;

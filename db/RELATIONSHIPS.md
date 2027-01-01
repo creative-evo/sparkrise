@@ -1,12 +1,12 @@
 # 表关系与数据流说明
 
-日期：2026-12-15。返回[数据库入口](README.md)。本文件区分定义级关系与实际建库约束，不能把逻辑连线转成跨模块FK/JOIN。
+日期：2027-01-01。返回[数据库入口](README.md)。本文件区分定义级关系与实际建库约束，不能把逻辑连线转成跨模块FK/JOIN。
 
 ## 1. 数量与语义
 
-- 设计层430条关系定义：185个FK定义、245个LR定义。
-- 按当前已激活模板展开：223个物理FK、603条逻辑引用；另有2条导入预留LR不启用。
-- FK的223实例与五份SQL及[展开清单](schema/expanded_foreign_keys.json)逐项一致。所有物理FK在同一逻辑模块内。
+- 设计层449条关系定义：189个FK定义、260个LR定义。
+- 按当前已激活模板展开：227个物理FK、618条逻辑引用；另有2条导入预留LR不启用。
+- FK的227实例与五份SQL及[展开清单](schema/expanded_foreign_keys.json)逐项一致。所有物理FK在同一逻辑模块内。
 - 箭头从子表指向被引用父表；N:1表示多个子记录可引用一条父记录，可选列NULL是否适用看逐表字段；它本身不保证每个父记录都有子记录，也不代表已获授权。
 - 同库不等于共享事务：模块只读写自己的Repository/Session；跨模块通过授权port/固定版本与Outbox-Inbox、原命令回执、对账维持一致性。
 
@@ -114,8 +114,7 @@ flowchart LR
   distribution_publish_task -.->|"LR REL-230"| asset_artifact
   distribution_publish_task -.->|"LR REL-231"| plan_script_revision
 ```
-
-## 3. 全部223个物理外键实例
+## 3. 全部227个物理外键实例
 
 安装位置既含CREATE内FK，也含同批延迟ALTER和finalize补齐；不要只统计CREATE语句中的FK。
 
@@ -304,6 +303,10 @@ flowchart LR
 | `fk_insight_data_import_rel291` / REL-291 | [insight_data_import](dictionary/insight.md#insight_data_import).`tenant_id, workflow_run_id` | [insight_workflow_run](dictionary/insight.md#insight_workflow_run).`tenant_id, run_id` | [ddl-99-finalize.sql](ddl-99-finalize.sql) / finalize补齐 |
 | `fk_insight_import_row_error_rel237` / REL-237 | [insight_import_row_error](dictionary/insight.md#insight_import_row_error).`tenant_id, import_id` | [insight_data_import](dictionary/insight.md#insight_data_import).`tenant_id, import_id` | [ddl-DB-04.sql](ddl-DB-04.sql) / 建表内 |
 | `fk_insight_iteration_suggestion_rel238` / REL-238 | [insight_iteration_suggestion](dictionary/insight.md#insight_iteration_suggestion).`tenant_id, report_id` | [insight_report](dictionary/insight.md#insight_report).`tenant_id, report_id` | [ddl-DB-04.sql](ddl-DB-04.sql) / 建表内 |
+| `fk_insight_market_call_rel444` / REL-444 | [insight_market_call](dictionary/insight.md#insight_market_call).`tenant_id, query_id` | [insight_market_query](dictionary/insight.md#insight_market_query).`tenant_id, query_id` | [ddl-DB-04.sql](ddl-DB-04.sql) / 建表内 |
+| `fk_insight_market_evidence_rel449` / REL-449 | [insight_market_evidence](dictionary/insight.md#insight_market_evidence).`tenant_id, query_id` | [insight_market_query](dictionary/insight.md#insight_market_query).`tenant_id, query_id` | [ddl-DB-04.sql](ddl-DB-04.sql) / 建表内 |
+| `fk_insight_market_evidence_rel450` / REL-450 | [insight_market_evidence](dictionary/insight.md#insight_market_evidence).`tenant_id, call_id` | [insight_market_call](dictionary/insight.md#insight_market_call).`tenant_id, call_id` | [ddl-DB-04.sql](ddl-DB-04.sql) / 建表内 |
+| `fk_insight_market_query_rel439` / REL-439 | [insight_market_query](dictionary/insight.md#insight_market_query).`tenant_id, budget_ref` | [insight_market_budget](dictionary/insight.md#insight_market_budget).`tenant_id, budget_id` | [ddl-DB-04.sql](ddl-DB-04.sql) / 批内延迟ALTER |
 | `fk_insight_report_rel293` / REL-293 | [insight_report](dictionary/insight.md#insight_report).`tenant_id, workflow_run_id` | [insight_workflow_run](dictionary/insight.md#insight_workflow_run).`tenant_id, run_id` | [ddl-99-finalize.sql](ddl-99-finalize.sql) / finalize补齐 |
 | `fk_insight_sync_task_rel292` / REL-292 | [insight_sync_task](dictionary/insight.md#insight_sync_task).`tenant_id, workflow_run_id` | [insight_workflow_run](dictionary/insight.md#insight_workflow_run).`tenant_id, run_id` | [ddl-99-finalize.sql](ddl-99-finalize.sql) / finalize补齐 |
 | `fk_insight_workflow_approval_rel298` / REL-298 | [insight_workflow_approval](dictionary/insight.md#insight_workflow_approval).`tenant_id, run_id` | [insight_workflow_run](dictionary/insight.md#insight_workflow_run).`tenant_id, run_id` | [ddl-DB-03.sql](ddl-DB-03.sql) / 建表内 |
@@ -345,7 +348,7 @@ flowchart LR
 | `fk_viral_workflow_event_rel297` / REL-297 | [viral_workflow_event](dictionary/viral.md#viral_workflow_event).`tenant_id, run_id` | [viral_workflow_run](dictionary/viral.md#viral_workflow_run).`tenant_id, run_id` | [ddl-DB-03.sql](ddl-DB-03.sql) / 建表内 |
 | `fk_viral_workflow_step_rel295` / REL-295 | [viral_workflow_step](dictionary/viral.md#viral_workflow_step).`tenant_id, run_id` | [viral_workflow_run](dictionary/viral.md#viral_workflow_run).`tenant_id, run_id` | [ddl-DB-03.sql](ddl-DB-03.sql) / 建表内 |
 
-## 4. 激活表的全部603条逻辑引用
+## 4. 激活表的全部618条逻辑引用
 
 以下关系由应用维护；不在MySQL创建FK，也不授权跨模块SQL。复合列需整体校验，授权成功不等于目标命令已提交；未知结果查原幂等回执，不能盲重发付费/发布。多态资源类型、JSON数组、hash/ref按受控schema补充验证。
 
@@ -699,6 +702,20 @@ flowchart LR
 | REL-091 | [insight_iteration_suggestion](dictionary/insight.md#insight_iteration_suggestion).`tenant_id, library_id` | [asset_library](dictionary/asset.md#asset_library).`tenant_id, library_id` | N:1 |
 | REL-239 | [insight_iteration_suggestion](dictionary/insight.md#insight_iteration_suggestion).`applied_plan_id` | [plan_plan](dictionary/plan.md#plan_plan).`plan_id` | N:1 |
 | REL-348 | [insight_iteration_suggestion](dictionary/insight.md#insight_iteration_suggestion).`tenant_id, library_id, business_node_id` | [asset_business_node](dictionary/asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+| REL-451 | [insight_market_budget](dictionary/insight.md#insight_market_budget).`tenant_id` | [account_tenant](dictionary/account.md#account_tenant).`tenant_id` | N:1 |
+| REL-440 | [insight_market_call](dictionary/insight.md#insight_market_call).`tenant_id` | [account_tenant](dictionary/account.md#account_tenant).`tenant_id` | N:1 |
+| REL-441 | [insight_market_call](dictionary/insight.md#insight_market_call).`tenant_id, workspace_id` | [account_workspace](dictionary/account.md#account_workspace).`tenant_id, workspace_id` | N:1 |
+| REL-442 | [insight_market_call](dictionary/insight.md#insight_market_call).`tenant_id, library_id` | [asset_library](dictionary/asset.md#asset_library).`tenant_id, library_id` | N:1 |
+| REL-443 | [insight_market_call](dictionary/insight.md#insight_market_call).`tenant_id, library_id, business_node_id` | [asset_business_node](dictionary/asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+| REL-445 | [insight_market_evidence](dictionary/insight.md#insight_market_evidence).`tenant_id` | [account_tenant](dictionary/account.md#account_tenant).`tenant_id` | N:1 |
+| REL-446 | [insight_market_evidence](dictionary/insight.md#insight_market_evidence).`tenant_id, workspace_id` | [account_workspace](dictionary/account.md#account_workspace).`tenant_id, workspace_id` | N:1 |
+| REL-447 | [insight_market_evidence](dictionary/insight.md#insight_market_evidence).`tenant_id, library_id` | [asset_library](dictionary/asset.md#asset_library).`tenant_id, library_id` | N:1 |
+| REL-448 | [insight_market_evidence](dictionary/insight.md#insight_market_evidence).`tenant_id, library_id, business_node_id` | [asset_business_node](dictionary/asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+| REL-434 | [insight_market_query](dictionary/insight.md#insight_market_query).`tenant_id` | [account_tenant](dictionary/account.md#account_tenant).`tenant_id` | N:1 |
+| REL-435 | [insight_market_query](dictionary/insight.md#insight_market_query).`tenant_id, workspace_id` | [account_workspace](dictionary/account.md#account_workspace).`tenant_id, workspace_id` | N:1 |
+| REL-436 | [insight_market_query](dictionary/insight.md#insight_market_query).`tenant_id, library_id` | [asset_library](dictionary/asset.md#asset_library).`tenant_id, library_id` | N:1 |
+| REL-437 | [insight_market_query](dictionary/insight.md#insight_market_query).`tenant_id, library_id, business_node_id` | [asset_business_node](dictionary/asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+| REL-438 | [insight_market_query](dictionary/insight.md#insight_market_query).`actor_account_id` | [account_account](dictionary/account.md#account_account).`account_id` | N:1 |
 | REL-159 | [insight_metric_observation](dictionary/insight.md#insight_metric_observation).`tenant_id` | [account_tenant](dictionary/account.md#account_tenant).`tenant_id` | N:1 |
 | REL-160 | [insight_metric_observation](dictionary/insight.md#insight_metric_observation).`tenant_id, workspace_id` | [account_workspace](dictionary/account.md#account_workspace).`tenant_id, workspace_id` | N:1 |
 | REL-161 | [insight_metric_observation](dictionary/insight.md#insight_metric_observation).`tenant_id, library_id` | [asset_library](dictionary/asset.md#asset_library).`tenant_id, library_id` | N:1 |
@@ -918,6 +935,7 @@ flowchart LR
 | REL-097 | [viral_viral](dictionary/viral.md#viral_viral).`tenant_id, library_id` | [asset_library](dictionary/asset.md#asset_library).`tenant_id, library_id` | N:1 |
 | REL-246 | [viral_viral](dictionary/viral.md#viral_viral).`source_object_id` | [asset_object_manifest](dictionary/asset.md#asset_object_manifest).`object_id` | N:1 |
 | REL-350 | [viral_viral](dictionary/viral.md#viral_viral).`tenant_id, library_id, business_node_id` | [asset_business_node](dictionary/asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+| REL-433 | [viral_viral](dictionary/viral.md#viral_viral).`source_evidence_ref` | [insight_market_evidence](dictionary/insight.md#insight_market_evidence).`evidence_id` | N:1 |
 | REL-098 | [viral_viral_version](dictionary/viral.md#viral_viral_version).`tenant_id` | [account_tenant](dictionary/account.md#account_tenant).`tenant_id` | N:1 |
 | REL-099 | [viral_viral_version](dictionary/viral.md#viral_viral_version).`tenant_id, workspace_id` | [account_workspace](dictionary/account.md#account_workspace).`tenant_id, workspace_id` | N:1 |
 | REL-100 | [viral_viral_version](dictionary/viral.md#viral_viral_version).`tenant_id, library_id` | [asset_library](dictionary/asset.md#asset_library).`tenant_id, library_id` | N:1 |
@@ -955,7 +973,7 @@ flowchart LR
 | REL-279 | [viral_workflow_step](dictionary/viral.md#viral_workflow_step).`model_version_id` | [ai_model_version](dictionary/ai.md#ai_model_version).`model_version_id` | N:1 |
 | REL-355 | [viral_workflow_step](dictionary/viral.md#viral_workflow_step).`tenant_id, library_id, business_node_id` | [asset_business_node](dictionary/asset.md#asset_business_node).`tenant_id, library_id, node_id` | 0..N:1 |
 
-## 5. 完整430条定义级关系（追溯）
+## 5. 完整449条定义级关系（追溯）
 
 模板名不是实际schema，须按同owner实例展开；不创建名为“模块模板”的库。REL-107/108只涉及导入预留位置。定义数量不与物理实例数混算。
 
@@ -1391,6 +1409,25 @@ flowchart LR
 | REL-430 | sparkrise.account_cash_entry (tenant_id, billing_record_id) | sparkrise.account_billing_record (tenant_id, bill_id) | FK | N:1（可空指针为0..N:1） |
 | REL-431 | sparkrise.distribution_credential_version (tenant_id, pa_id) | sparkrise.distribution_platform_account (tenant_id, pa_id) | FK | N:1 |
 | REL-432 | sparkrise.distribution_credential_version (tenant_id) | sparkrise.account_tenant (tenant_id) | LR | N:1 |
+| REL-433 | sparkrise.viral_viral (source_evidence_ref) | sparkrise.insight_market_evidence (evidence_id) | LR | N:1 |
+| REL-434 | sparkrise.insight_market_query (tenant_id) | sparkrise.account_tenant (tenant_id) | LR | N:1 |
+| REL-435 | sparkrise.insight_market_query (tenant_id, workspace_id) | sparkrise.account_workspace (tenant_id, workspace_id) | LR | N:1 |
+| REL-436 | sparkrise.insight_market_query (tenant_id, library_id) | sparkrise.asset_library (tenant_id, library_id) | LR | N:1 |
+| REL-437 | sparkrise.insight_market_query (tenant_id, library_id, business_node_id) | sparkrise.asset_business_node (tenant_id, library_id, node_id) | LR | N:1 |
+| REL-438 | sparkrise.insight_market_query (actor_account_id) | sparkrise.account_account (account_id) | LR | N:1 |
+| REL-439 | sparkrise.insight_market_query (tenant_id, budget_ref) | sparkrise.insight_market_budget (tenant_id, budget_id) | FK | N:1（可空指针为0..N:1） |
+| REL-440 | sparkrise.insight_market_call (tenant_id) | sparkrise.account_tenant (tenant_id) | LR | N:1 |
+| REL-441 | sparkrise.insight_market_call (tenant_id, workspace_id) | sparkrise.account_workspace (tenant_id, workspace_id) | LR | N:1 |
+| REL-442 | sparkrise.insight_market_call (tenant_id, library_id) | sparkrise.asset_library (tenant_id, library_id) | LR | N:1 |
+| REL-443 | sparkrise.insight_market_call (tenant_id, library_id, business_node_id) | sparkrise.asset_business_node (tenant_id, library_id, node_id) | LR | N:1 |
+| REL-444 | sparkrise.insight_market_call (tenant_id, query_id) | sparkrise.insight_market_query (tenant_id, query_id) | FK | N:1 |
+| REL-445 | sparkrise.insight_market_evidence (tenant_id) | sparkrise.account_tenant (tenant_id) | LR | N:1 |
+| REL-446 | sparkrise.insight_market_evidence (tenant_id, workspace_id) | sparkrise.account_workspace (tenant_id, workspace_id) | LR | N:1 |
+| REL-447 | sparkrise.insight_market_evidence (tenant_id, library_id) | sparkrise.asset_library (tenant_id, library_id) | LR | N:1 |
+| REL-448 | sparkrise.insight_market_evidence (tenant_id, library_id, business_node_id) | sparkrise.asset_business_node (tenant_id, library_id, node_id) | LR | N:1 |
+| REL-449 | sparkrise.insight_market_evidence (tenant_id, query_id) | sparkrise.insight_market_query (tenant_id, query_id) | FK | N:1 |
+| REL-450 | sparkrise.insight_market_evidence (tenant_id, call_id) | sparkrise.insight_market_call (tenant_id, call_id) | FK | N:1 |
+| REL-451 | sparkrise.insight_market_budget (tenant_id) | sparkrise.account_tenant (tenant_id) | LR | N:1 |
 
 ## 6. 生命周期、事务与恢复
 

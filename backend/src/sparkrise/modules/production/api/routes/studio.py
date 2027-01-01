@@ -15,8 +15,6 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import text
-
 from sparkrise.common.auth.capabilities import Capability
 from sparkrise.common.contracts.errors import NotFoundError, ReasonCode, ValidationError
 from sparkrise.common.db import session_scope
@@ -25,9 +23,6 @@ from sparkrise.modules.asset.api.routes.shared import (
     engine_of,
     idempotency_key,
     storage_of,
-)
-from sparkrise.modules.asset.infrastructure.persistence.repositories import (
-    ObjectManifestRepository,
 )
 
 router = APIRouter(prefix="/api/v1/production", tags=["production"])
@@ -69,24 +64,12 @@ class StudioJobView(BaseModel):
 
 
 async def _bv_brand_id(db: Any, tenant_id: str, brand_id: str) -> str:
-    from sparkrise.common.config.settings import get_settings
+    from sparkrise.modules.asset.application.brandvault_sync import resolve_bv_brand_id
 
-    settings = get_settings()
-    namespace = str(getattr(settings, "brandvault_namespace_id", "") or "")
-    row = (
-        await db.execute(
-            text(
-                "SELECT bv_brand_id FROM asset_bv_brand_binding "
-                "WHERE tenant_id = :t AND brand_id = :b "
-                "AND (:ns = '' OR namespace_id = :ns) "
-                "ORDER BY revision DESC LIMIT 1"
-            ),
-            {"t": tenant_id, "b": brand_id, "ns": namespace},
-        )
-    ).mappings().first()
-    if not row or not row.get("bv_brand_id"):
+    bv_brand_id = await resolve_bv_brand_id(db, tenant_id=tenant_id, brand_id=brand_id)
+    if not bv_brand_id:
         raise NotFoundError(message="品牌尚未同步到 BrandVault，无法生成")
-    return str(row["bv_brand_id"])
+    return bv_brand_id
 
 
 def _client():
@@ -105,23 +88,19 @@ def _client():
 async def _packshot_url(db: Any, request: Request, tenant_id: str, object_id: str) -> str:
     """包装图 object_id → brandvault 可达的预签名 GET URL。"""
     from sparkrise.common.config.settings import get_settings
-    from sparkrise.modules.asset.application.object_location import select_storage
+    from sparkrise.modules.asset.application.artifact_access import (
+        presign_object_internal_get,
+    )
 
-    settings = get_settings()
-    manifests = ObjectManifestRepository()
-    manifest = await manifests.get(db, tenant_id=tenant_id, object_id=object_id)
-    if not manifest or manifest["status"] != "active":
-        raise NotFoundError(message="包装图对象不存在或尚未就绪")
-    location = await manifests.location(db, manifest=manifest)
-    storage = select_storage(
-        settings, manifest["bucket_alias"], location, default=storage_of(request)
-    )
-    signed = await storage.presign_get_internal(
-        bucket=str(manifest["bucket_alias"]),
-        object_key=str(manifest["object_key"]),
+    return await presign_object_internal_get(
+        db,
+        get_settings(),
+        tenant_id=tenant_id,
+        object_id=object_id,
+        default_storage=storage_of(request),
         ttl_seconds=_PACKSHOT_TTL_SECONDS,
+        missing_message="包装图对象不存在或尚未就绪",
     )
-    return signed.url
 
 
 def _job_view(result: dict[str, Any]) -> StudioJobView:

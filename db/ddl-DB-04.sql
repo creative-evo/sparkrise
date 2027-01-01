@@ -8,9 +8,9 @@
 -- 单库：sparkrise（九模块表以 account_/asset_/ 前缀区分，非 9 个 schema）
 --
 -- 本批：DB-04
--- 表数：17
--- 外键：18
--- 源文档 SHA256 前 16 位：cd60f386431fdfc5
+-- 表数：21
+-- 外键：22
+-- 源文档 SHA256 前 16 位：73989f964a8ca564
 
 SET NAMES utf8mb4;
 USE `sparkrise`;
@@ -478,10 +478,11 @@ CREATE TABLE IF NOT EXISTS `viral_viral` (
   `import_type` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '输入形式；具体允许值见本行枚举规则',
   `source_key` VARCHAR(1024) NULL DEFAULT '' COMMENT '输入对象键；爆款素材与分析的业务字段',
   `source_text` LONGTEXT NULL COMMENT '来源文本；爆款素材与分析的业务字段',
+  `source_text_type` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '输入文本类型（字幕/描述/手填/脚本文案）；仅说明来源类别，不等于已核实逐字字幕',
   `structure_json` JSON NOT NULL COMMENT '结构拆解结果；爆款素材与分析的业务字段；以版本化JSON schema验证，不可执行代码，不含密钥或签名URL',
   `hooks` JSON NOT NULL COMMENT '爆点与钩子列表；爆款素材与分析的业务字段；以版本化JSON schema验证，不可执行代码，不含密钥或签名URL',
   `adapted_script` LONGTEXT NULL COMMENT '仿写脚本；爆款素材与分析的业务字段',
-  `status` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'parsing' COMMENT '本表受控业务状态；具体允许值见本行枚举规则',
+  `status` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'imported' COMMENT '本表受控业务状态；具体允许值见本行枚举规则',
   `degrades` JSON NOT NULL COMMENT '降级原因列表；爆款素材与分析的业务字段；以版本化JSON schema验证，不可执行代码，不含密钥或签名URL',
   `compliance_confirmed` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '用户是否声明合规；爆款素材与分析的业务字段',
   `infringement_risk` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '版权风险提示；爆款素材与分析的业务字段',
@@ -495,6 +496,7 @@ CREATE TABLE IF NOT EXISTS `viral_viral` (
   `workflow_run_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '本域工作流运行标识；来源/约束见本表关系项，从明确的授权上下文取得',
   `last_run_version` BIGINT UNSIGNED NOT NULL COMMENT '已同步的运行状态版本；爆款素材与分析的业务字段',
   `source_object_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '来源对象清单标识；来源/约束见本表关系项，从明确的授权上下文取得',
+  `source_evidence_ref` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '逻辑引用 insight_market_evidence.evidence_id（经许可的公开市场证据来源）；跨模块逻辑引用，无跨模块FK',
   `current_version_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL COMMENT '当前有效版本标识；来源/约束见本表关系项，从明确的授权上下文取得',
   `deleted_at` DATETIME(6) NULL DEFAULT NULL COMMENT '软删除时间，UTC精确到微秒；原时区另列保存',
   `business_node_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '本记录资源归属/查询范围的稳定业务节点ID；不由公司/品牌名称或固定层数推断',
@@ -668,7 +670,10 @@ CREATE TABLE IF NOT EXISTS `insight_market_evidence` (
   UNIQUE KEY `uk_market_evidence` (`tenant_id`, `evidence_id`),
   UNIQUE KEY `uk_market_evidence_dedup` (`tenant_id`, `platform`, `provider`, `content_id`, `window_start`, `window_end`, `caliber_version`, `observed_at`),
   KEY `idx_market_evidence_query` (`tenant_id`, `query_id`),
-  KEY `idx_market_evidence_scope` (`tenant_id`, `library_id`, `created_at`, `evidence_id`)
+  KEY `idx_market_evidence_scope` (`tenant_id`, `library_id`, `created_at`, `evidence_id`),
+  KEY `idx_market_evidence_call` (`tenant_id`, `call_id`),
+  CONSTRAINT `fk_insight_market_evidence_rel449` FOREIGN KEY (`tenant_id`, `query_id`) REFERENCES `insight_market_query` (`tenant_id`, `query_id`) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  CONSTRAINT `fk_insight_market_evidence_rel450` FOREIGN KEY (`tenant_id`, `call_id`) REFERENCES `insight_market_call` (`tenant_id`, `call_id`) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `insight_market_budget` (

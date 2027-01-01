@@ -111,6 +111,11 @@ async def test_completion_replays_one_run_no_implicit_parse(monkeypatch):
         "size": 2048, "etag": "original", "content_type": "text/markdown",
     }))
     monkeypatch.setattr(upload_verify, "build_object_storage", lambda _: storage)
+    # 默认 object_driver 已切 oss（d8b0b3a）：location.driver="minio" → mode "s3" ≠ oss，
+    # select_storage 会另建 S3 实现（真实空实现），这里一并钉到同一替身。
+    from sparkrise.modules.asset.application import object_location
+
+    monkeypatch.setattr(object_location, "build_object_storage", lambda _: storage)
     monkeypatch.setattr(upload_verify, "_read_object_sha256", AsyncMock(return_value=(fixture.SHA_HEX, 2048)))
     finish = AsyncMock()
     monkeypatch.setattr(WorkflowRunRepository, "finish", finish)

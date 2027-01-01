@@ -62,7 +62,7 @@ SparkRise 是面向客户的 AI 营销内容生成平台，包含客户前端、
 | Nginx | `1.27-alpine` | HTTPS 入口、双域路由、API/SSE 反向代理与静态站点 |
 | Nacos | `2.4.3` | 非敏感运行配置、SecretRef 与配置版本；不用于服务注册发现，不存密钥值 |
 | Qdrant | `1.12.4` | 向量检索存储 |
-| MinIO | `RELEASE.2024-12-18T13-15-44Z` | S3 兼容对象存储 |
+| 对象存储 | 阿里云 OSS（`SPARKRISE_OBJECT_DRIVER=oss`，非 Compose 镜像） | 私有对象存储；MinIO 已退役（deploy/README.md §7） |
 
 首期部署使用 Docker 与 Docker Compose。当前后端为模块化单体，同一后端制品按 web、control 和六个 Celery prefork worker 分工运行。
 

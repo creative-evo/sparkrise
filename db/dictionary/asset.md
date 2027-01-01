@@ -1,6 +1,6 @@
 # asset模块数据库字典
 
-日期：2026-12-15。用途：素材库、层级、素材版本、检索与产物。本模块43张激活表，812列。返回[数据库入口](../README.md)；[完整关系说明](../RELATIONSHIPS.md)。
+日期：2027-01-01。用途：素材库、层级、素材版本、检索与产物。本模块43张激活表，814列。返回[数据库入口](../README.md)；[完整关系说明](../RELATIONSHIPS.md)。
 
 本文件是冻结DDL的阅读投影；类型/NULL/默认/键来自SQL，业务规则来自字段设计源，应用规则不冒充数据库CHECK。无真实数据库连接或生产验收。字段中的JS编号与通用规则见[字段约定](../FIELD-CONVENTIONS.md)。
 
@@ -1509,7 +1509,7 @@
 
 ## asset_custom_field_def — 自定义字段定义
 
-**表含义**：库内白名单字段类型、验证schema与定义版本。
+**表含义**：库内白名单字段的稳定field_id当前定义头；definition_version为语义版本，revision为CAS行修订。历史解释由使用时快照承担，精确AS23见31§28。
 
 **逻辑定义**：DBT-024；**所属模块**：asset；**初始化批次**：[ddl-DB-02.sql](../ddl-DB-02.sql)（建表说明起始行161）；**字段数**：14。
 
@@ -2859,7 +2859,7 @@
 
 **表含义**：解析参数与workflow_run受控查询状态投影。
 
-**逻辑定义**：DBT-035；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行607）；**字段数**：20。
+**逻辑定义**：DBT-035；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行607）；**字段数**：22。
 
 **生命周期**：run单写；旧状态非第二真值。
 
@@ -2893,6 +2893,8 @@
 | `index_status` | VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 检索可用状态；具体允许值见本行枚举规则 | 赋值：无；由应用显式写入；规则：允许值：pending, indexing, searchable, degraded, failed, revoked | — |
 | `asset_version_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 本次解析固定的素材版本标识；必须属于同租户同asset_id | 赋值：无；由应用显式写入；规则：不可随asset.current_version_id后续变化；与run输入hash一致 | IX组成列；FK组成列 |
 | `business_node_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 本记录资源归属/查询范围的稳定业务节点ID；不由公司/品牌名称或固定层数推断 | 赋值：无；由应用显式写入；规则：library非空则node必须非空且同库；无库的合法平台/工作空间分支两者均NULL；子记录从权威父对象继承，不能独立改归属 | IX组成列；FK组成列 |
+| `points_reservation_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 点数预约标识；来源/约束见本表关系项 | 赋值：NULL；规则：可空：缺价期/无预约受理的历史任务为NULL；AS-16受理事务与点数预约同写，仅作收尾结算/释放凭据 | — |
+| `points_reserved` | BIGINT | 是 | NULL | 本次解析冻结的点数（BUG-10 有价才受理） | 赋值：NULL；规则：可空：与points_reservation_id同写；收尾时非空且>0才按成功结算（actual=reserved）/失败释放，预约TTL兜底 | — |
 
 ### 实际主键与索引
 
@@ -2937,6 +2939,7 @@
 - degrade保留旧阶段JSON对象；asset.degraded才是总体BOOL标记，不能把两者强转为同类型。
 - asset_version_id固定解析输入，关联同asset_id的asset_version；重新上传新版本创建新业务任务，不能覆盖旧run输入。
 - business_node_id是本库层级作用域；聚合根写入前验证当前路径/授权，子表由同域权威父对象或授权快照继承，禁止客户端单改。公司/品牌/产品由profile_kind解析。
+- points_reservation_id/points_reserved 记录AS-16受理时同事务冻结的点数预约（与account_points_reservation同租户；缺价期/无预约的历史任务为NULL，不猜金额）；解析收尾CAS成功后按成功结算（actual=reserved）/失败释放，二者为空或points_reserved≤0时不结算，预约TTL兜底。
 
 上列规则为设计约束，当前DDL未声明CHECK；必须由应用、唯一键/FK和相应测试共同落实。运行实现是否全部符合，未在本次文档任务验证。
 
@@ -3101,7 +3104,7 @@
 
 **表含义**：输入hash/修订绑定的高风险动作批准。
 
-**逻辑定义**：DBT-072；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行641）；**字段数**：18。
+**逻辑定义**：DBT-072；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行643）；**字段数**：18。
 
 **生命周期**：输入变更后旧批准失效，超时不能自动批准。
 
@@ -3181,7 +3184,7 @@
 
 **表含义**：每次Worker领取/心跳/终结与epoch证据。
 
-**逻辑定义**：DBT-073；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行671）；**字段数**：20。
+**逻辑定义**：DBT-073；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行673）；**字段数**：20。
 
 **生命周期**：新尝试不覆盖旧尝试。
 
@@ -3266,7 +3269,7 @@
 
 **表含义**：单run递增序列的不可变事件，用于SSE恢复。
 
-**逻辑定义**：DBT-074；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行704）；**字段数**：17。
+**逻辑定义**：DBT-074；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行706）；**字段数**：17。
 
 **生命周期**：与状态同事务，不用任务consumer group分摊前端事件。
 
@@ -3456,7 +3459,7 @@
 
 **表含义**：步骤精确调用输入快照/hash/版本、结果和供应商调用引用。
 
-**逻辑定义**：DBT-076；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行734）；**字段数**：19。
+**逻辑定义**：DBT-076；**所属模块**：asset；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行736）；**字段数**：19。
 
 **生命周期**：已提交结果幂等，本域恢复游标丢失可从step恢复。
 

@@ -123,7 +123,10 @@ def expected_schema(db, *, expanded=False):
                 changed.add((table, col))
             for unique, idx, cols in re.findall(r"ADD (UNIQUE )?KEY (\w+) \(([^)]+)\)", changes):
                 spec["indexes"][idx] = (tuple(c.strip() for c in cols.split(",")), bool(unique))
-        if len(changed) != 4:
+        # 66-expand 的 ADD COLUMN 清单：first_intent_id、bv_source_id、bv_chunk_id、
+        # active_location_id、brandvault_edit_id 共 5 列（asset_parse_task 的
+        # points_reservation_id/points_reserved 已进 DB-03 基线，不再由 66-expand 添加）。
+        if len(changed) != 5:
             raise RuntimeError("Incomplete 66 column inventory")
     if len(result) != (195 if expanded else 189) or any(not v["columns"] for v in result.values()):
         raise RuntimeError("Invalid activated baseline inventory")

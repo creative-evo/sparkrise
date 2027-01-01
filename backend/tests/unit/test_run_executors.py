@@ -80,7 +80,9 @@ EXPECTED_RUN_TYPES: frozenset[tuple[str, str]] = frozenset(
         ("asset", "asset.upload_verify"),
         ("asset", "asset.parse"),  # AS ingest（INGEST_RUN_TYPE）
         ("asset", "asset.compliance"),  # AI-06 异步合规（COMPLIANCE_RUN_TYPE）
+        ("asset", "asset.export"),  # AS-28 导出素材包（W4 已登记执行器）
         ("distribution", "publish"),  # DS-03 发布
+        ("distribution", "distribution.export"),  # DS-06 人工导出（W4 已登记执行器）
         ("production", "production.generate"),  # PR-01 生成
         ("production", "production.render_confirm"),  # PR-06 确认渲染
         ("production", "production.regen_shot"),  # PR-07 镜头重生成

@@ -1,6 +1,6 @@
 # insight模块数据库字典
 
-日期：2026-12-15。用途：指标导入、同步、观测与分析报告。本模块20张激活表，424列。返回[数据库入口](../README.md)；[完整关系说明](../RELATIONSHIPS.md)。
+日期：2027-01-01。用途：指标导入、同步、观测与分析报告。本模块24张激活表，505列。返回[数据库入口](../README.md)；[完整关系说明](../RELATIONSHIPS.md)。
 
 本文件是冻结DDL的阅读投影；类型/NULL/默认/键来自SQL，业务规则来自字段设计源，应用规则不冒充数据库CHECK。无真实数据库连接或生产验收。字段中的JS编号与通用规则见[字段约定](../FIELD-CONVENTIONS.md)。
 
@@ -17,6 +17,10 @@
 - [insight_import_row_error：导入行错误](#insight_import_row_error)
 - [insight_inbox_receipt：消费去重回执（insight 实例）](#insight_inbox_receipt)
 - [insight_iteration_suggestion：迭代建议](#insight_iteration_suggestion)
+- [insight_market_budget：市场硬预算](#insight_market_budget)
+- [insight_market_call：市场供应商出站调用](#insight_market_call)
+- [insight_market_evidence：市场证据](#insight_market_evidence)
+- [insight_market_query：市场查询](#insight_market_query)
 - [insight_metric_observation：指标观测明细](#insight_metric_observation)
 - [insight_outbox_event：可靠发件箱（insight 实例）](#insight_outbox_event)
 - [insight_report：分析报告](#insight_report)
@@ -114,7 +118,7 @@
 
 **表含义**：本域内容审核/规则决策和模型证据，非安全审计总表。
 
-**逻辑定义**：DBT-067；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1234）；**字段数**：21。
+**逻辑定义**：DBT-067；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1236）；**字段数**：21。
 
 **生命周期**：版本化追加，只描述该域拥有的业务对象。
 
@@ -889,6 +893,337 @@
 上列规则为设计约束，当前DDL未声明CHECK；必须由应用、唯一键/FK和相应测试共同落实。运行实现是否全部符合，未在本次文档任务验证。
 
 
+<a id="insight_market_budget"></a>
+
+## insight_market_budget — 市场硬预算
+
+**表含义**：租户+用途+UTC自然日的硬预算原子行（上限/已预占/已用），并发预占与结算的锁与CAS锚点。W0新增定义，不生成DDL/迁移。
+
+**逻辑定义**：DBT-098；**所属模块**：insight；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行678）；**字段数**：10。
+
+**生命周期**：按window_date自然行；实际超估仍记真实积分并停止新预占；预算行不删除，保留对账。
+
+**存储**：InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci；字符列有独立字符集/排序规则时以下列定义为准。
+
+**主键**：`budget_id`。
+
+### 全部字段
+
+“未声明DB默认”不等于自动写入0/空JSON；应用赋值说明与DB默认分别列出。生成列未显式声明NULL约束时不从设计非空意图推断DDL强制NOT NULL。
+
+| 字段 | 类型/字符集 | 可空（DDL） | DB默认/生成表达式 | 字段含义（SQL COMMENT） | 应用赋值与业务规则 | 键 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `tenant_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属租户 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | UK组成列 |
+| `budget_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 市场硬预算行主键 | 赋值：应用生成；非自增；规则：PK；本表规则及关联约束 | PK；UK组成列 |
+| `purpose` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 查询用途 | 赋值：无；由应用显式写入；规则：允许值：discovery, benchmark, assistant（monitor留W6，本期不建） | UK组成列 |
+| `window_date` | DATE | 否 | 未声明DB默认 | 预算窗口日（UTC 自然日） | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | UK组成列 |
+| `limit_credits` | DECIMAL(18,6) | 否 | 0 | 当日硬预算（供应商积分） | 赋值：无；由受控配置写入；规则：非负；本表规则及关联约束 | — |
+| `reserved_credits` | DECIMAL(18,6) | 否 | 0 | 已预占未结算 | 赋值：0.000000；规则：非负；本表规则及关联约束 | — |
+| `used_credits` | DECIMAL(18,6) | 否 | 0 | 已结算已用 | 赋值：0.000000；规则：非负；本表规则及关联约束 | — |
+| `created_at` | DATETIME(6) | 否 | 未声明DB默认 | 创建时间，UTC | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | — |
+| `updated_at` | DATETIME(6) | 否 | 未声明DB默认 | 最近修改时间，UTC | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | — |
+| `revision` | BIGINT UNSIGNED | 否 | 1 | 行修订号 | 赋值：1；规则：非负；业务序号/版本从1开始 | — |
+
+### 实际主键与索引
+
+复合UK保证整组列唯一，不表示每列单独唯一；NULL分支与生成键仍按应用规则核验。以下只列DDL实际声明项，不复制设计中被主键覆盖的冗余候选索引。
+
+| 名称 | 类型 | 列顺序 |
+| --- | --- | --- |
+| PRIMARY | PK | `budget_id` |
+| `uk_market_budget` | UK | `tenant_id, purpose, window_date` |
+| `uk_market_budget_tenant_id` | UK | `tenant_id, budget_id` |
+
+### 物理外键（数据库约束）
+
+本表没有向外的物理FK；逻辑引用仍须校验。
+
+**被哪些表物理引用**：[insight_market_query](insight.md#insight_market_query)（REL-439，`fk_insight_market_query_rel439`）
+
+### 逻辑引用（应用维护，不创建FK）
+
+| 关系ID | 本表列 → 拥有模块的目标列 | 设计基数 |
+| --- | --- | --- |
+| REL-451 | `tenant_id` → [account_tenant](account.md#account_tenant).`tenant_id` | N:1 |
+
+### 应用规则与保留边界
+
+- 硬预算按租户+用途+UTC自然日唯一原子行，不按workspace拆分（避免一租户多行绕过上限）；workspace/library/node维度仅记录在query/call/evidence。usage=reserved_credits+used_credits，新预占须满足 usage+本轮预占上限<=limit_credits。
+- 预占：与query/call(planned)同一UoW执行条件更新 UPDATE ... SET reserved_credits=reserved_credits+:max, revision=revision+1 WHERE tenant_id=:t AND budget_id=:b AND reserved_credits+used_credits+:max<=limit_credits；影响0行即409 E0005 MARKET_BUDGET_EXHAUSTED，不建query/call、不调用供应商；禁止先读后写无锁判断，重试按revision CAS。
+- 结算：回执确认计费时同UoW CAS扣reserved_credits并加used_credits（条件reserved_credits>=:settled）；确定失败且上游未计费（param_error/permission/malformed/rate_limit/credits_exhausted）才释放reserved_credits；unknown/timeout/未确认50000保持reserved不释放、不重发、不续发，待人工核对后按原call结算或释放。
+- 实际超估仍按真实积分结算写入used_credits，可能超过limit_credits；此时停止新预占并告警，不用CHECK拒绝真实记账。DDL CHECK只约束 limit_credits>=0 AND reserved_credits>=0 AND used_credits>=0。
+- 预算数值（总试点上限、单租户/日、单query最多1次execute等）由受控配置与W0批准确定，不写死在表结构；收紧limit_credits只影响后续预占，不回改已发生费用与已有query/call。
+- 供应商积分不是客户点数/现金：本表只记provider_credits，不进account_points/billing_record/cash_entry，也不进ai_provider_cost_entry（D3）；对账差异保留mismatch与脱敏证据，不自动调账。
+
+上列规则为设计约束，当前DDL未声明CHECK；必须由应用、唯一键/FK和相应测试共同落实。运行实现是否全部符合，未在本次文档任务验证。
+
+
+<a id="insight_market_call"></a>
+
+## insight_market_call — 市场供应商出站调用
+
+**表含义**：每次对外部供应商的出站调用一行：脱敏回执摘要、错误分类、供应商积分与对账状态。W0新增定义，不生成DDL/迁移。
+
+**逻辑定义**：DBT-096；**所属模块**：insight；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行618）；**字段数**：19。
+
+**生命周期**：与query受理同UoW创建（planned）；回执/分类/费用按revision CAS更新；载荷与回执摘要不覆盖已确认事实，unknown保留预占待核对。
+
+**存储**：InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci；字符列有独立字符集/排序规则时以下列定义为准。
+
+**主键**：`call_id`。
+
+### 全部字段
+
+“未声明DB默认”不等于自动写入0/空JSON；应用赋值说明与DB默认分别列出。生成列未显式声明NULL约束时不从设计非空意图推断DDL强制NOT NULL。
+
+| 字段 | 类型/字符集 | 可空（DDL） | DB默认/生成表达式 | 字段含义（SQL COMMENT） | 应用赋值与业务规则 | 键 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `tenant_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属租户 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | UK组成列；IX组成列；FK组成列 |
+| `workspace_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属工作空间 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | — |
+| `library_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属素材库/界面项目 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | — |
+| `business_node_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 业务节点ID | 赋值：无；由应用显式写入；规则：library非空则node必须非空且同库；子记录从权威父对象继承，不能独立改归属 | — |
+| `call_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 市场供应商出站调用主键 | 赋值：应用生成；非自增；规则：PK；本表规则及关联约束 | PK；UK组成列 |
+| `query_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属市场查询（同模块引用 insight_market_query） | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | UK组成列；IX组成列；FK组成列 |
+| `attempt` | BIGINT UNSIGNED | 否 | 未声明DB默认 | 出站尝试序号 | 赋值：无；由应用显式写入；规则：非负；业务序号/版本从1开始 | UK组成列 |
+| `endpoint` | VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 供应商端点/能力名 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | — |
+| `request_digest` | BINARY(32) | 否 | 未声明DB默认 | 请求参数规范摘要 SHA256 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | — |
+| `sent_at` | DATETIME(6) | 是 | NULL | 发出时间，UTC | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | — |
+| `receipt_digest` | BINARY(32) | 是 | NULL | 脱敏回执摘要 SHA256 | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `response_sha256` | BINARY(32) | 是 | NULL | 响应体 SHA256（不存原响应） | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `classification` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 'unknown' | ok/no_result_confirmed/param_error/permission/timeout/rate_limit/credits_exhausted/malformed/unknown | 赋值：'unknown'；规则：允许值：ok, no_result_confirmed, param_error, permission, timeout, rate_limit, credits_exhausted, malformed, unknown | — |
+| `cost_credits` | DECIMAL(18,6) | 是 | NULL | 本次调用供应商积分（十进制） | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `cost_status` | VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin | 否 | 'unknown' | estimated/settled/unknown/frozen/released | 赋值：'unknown'；规则：允许值：estimated, settled, unknown, released | — |
+| `reconcile_state` | VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin | 否 | 'pending' | planned/sent/pending/done | 赋值：'pending'；规则：允许值：pending, matched, mismatch | — |
+| `created_at` | DATETIME(6) | 否 | 未声明DB默认 | 创建时间，UTC | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | — |
+| `updated_at` | DATETIME(6) | 否 | 未声明DB默认 | 最近修改时间，UTC | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | — |
+| `revision` | BIGINT UNSIGNED | 否 | 1 | 行修订号 | 赋值：1；规则：非负；业务序号/版本从1开始 | — |
+
+### 实际主键与索引
+
+复合UK保证整组列唯一，不表示每列单独唯一；NULL分支与生成键仍按应用规则核验。以下只列DDL实际声明项，不复制设计中被主键覆盖的冗余候选索引。
+
+| 名称 | 类型 | 列顺序 |
+| --- | --- | --- |
+| PRIMARY | PK | `call_id` |
+| `uk_market_call` | UK | `tenant_id, call_id` |
+| `uk_market_call_query_attempt` | UK | `tenant_id, query_id, attempt` |
+| `idx_market_call_query` | IX | `tenant_id, query_id` |
+
+### 物理外键（数据库约束）
+
+| 约束/关系ID | 本表列 → 父表列 | 安装位置 |
+| --- | --- | --- |
+| `fk_insight_market_call_rel444` / REL-444 | `tenant_id, query_id` → [insight_market_query](insight.md#insight_market_query).`tenant_id, query_id` | [ddl-DB-04.sql](../ddl-DB-04.sql)：建表内 |
+
+上述FK均ON DELETE RESTRICT / ON UPDATE RESTRICT，存在校验不替代租户授权。
+
+**被哪些表物理引用**：[insight_market_evidence](insight.md#insight_market_evidence)（REL-450，`fk_insight_market_evidence_rel450`）
+
+### 逻辑引用（应用维护，不创建FK）
+
+| 关系ID | 本表列 → 拥有模块的目标列 | 设计基数 |
+| --- | --- | --- |
+| REL-440 | `tenant_id` → [account_tenant](account.md#account_tenant).`tenant_id` | N:1 |
+| REL-441 | `tenant_id, workspace_id` → [account_workspace](account.md#account_workspace).`tenant_id, workspace_id` | N:1 |
+| REL-442 | `tenant_id, library_id` → [asset_library](asset.md#asset_library).`tenant_id, library_id` | N:1 |
+| REL-443 | `tenant_id, library_id, business_node_id` → [asset_business_node](asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+
+### 应用规则与保留边界
+
+- 每次出站调用一行：与query同UoW创建（classification='unknown'、cost_status='unknown'、reconcile_state='pending'），提交后才允许外呼；sent_at记录派发授权时刻，落库即视为已可能外呼，进程崩溃/超时/失联按unknown保留预占、不自动重试、不重发。
+- 唯一(tenant_id, query_id, attempt)保证同查询每次出站仅一行；同一次出站的投递重试/重放只读原call或查单，不新建attempt；只读session/permission查询按实际调用分别记录，异步提交成功计1次、轮询沿原task_id不新建付费execute。
+- classification按代码error_classifier同一枚举：ok, no_result_confirmed, param_error, permission, timeout, rate_limit, credits_exhausted, malformed, unknown。仅当(api, code=50000, msg命中已登记"无结果"模板, data.data为空数组/空对象, call_session存在)才记no_result_confirmed；白名单初始为空，未经供应商确认或批准小额实测前50000一律unknown。timeout归未知；未确认不写空缓存、不自动重试、不续发后续付费步骤，保留脱敏回执人工核对。
+- cost_credits为供应商积分（单位provider_credits），不是客户点数/现金、不进ai成本；cost_status：unknown（初始或结果未知，保持预占）、estimated（按端点登记上限估算未结算）、settled（remaining_ai_score_decimal差值明确一致才结算；受同账号并发影响不一致保持unknown）、released（确定失败且上游未计费，释放预占）。实际超估仍记录真实积分并停止新预占。
+- reconcile_state：pending/matched/mismatch；matched只表示已与回执/剩余积分/预算核对一致，不改写已发生的供应商计费事实；mismatch保留脱敏证据人工处理，不自动调账。
+- receipt_digest/response_sha256只存摘要，不存原始响应JSON整包、原始msg、Authorization/会话原值；回执/分类/费用仅受权worker按revision CAS更新，客户端不可写。
+
+上列规则为设计约束，当前DDL未声明CHECK；必须由应用、唯一键/FK和相应测试共同落实。运行实现是否全部符合，未在本次文档任务验证。
+
+
+<a id="insight_market_evidence"></a>
+
+## insight_market_evidence — 市场证据
+
+**表含义**：按许可与口径暂存的受限市场证据快照（MarketContent/MarketMetrics白名单）；不是可任意检索的内容库。W0新增定义，不生成DDL/迁移。
+
+**逻辑定义**：DBT-097；**所属模块**：insight；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行645）；**字段数**：22。
+
+**生命周期**：按去重键复用；许可到期或撤权后隐藏/失效，不删原call对账证据；不建DBT-099～（content/creator/metric_snapshot）。
+
+**存储**：InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci；字符列有独立字符集/排序规则时以下列定义为准。
+
+**主键**：`evidence_id`。
+
+### 全部字段
+
+“未声明DB默认”不等于自动写入0/空JSON；应用赋值说明与DB默认分别列出。生成列未显式声明NULL约束时不从设计非空意图推断DDL强制NOT NULL。
+
+| 字段 | 类型/字符集 | 可空（DDL） | DB默认/生成表达式 | 字段含义（SQL COMMENT） | 应用赋值与业务规则 | 键 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `tenant_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属租户 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | UK组成列；IX组成列；FK组成列 |
+| `workspace_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属工作空间 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | — |
+| `library_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属素材库/界面项目 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | IX组成列 |
+| `business_node_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 业务节点ID | 赋值：无；由应用显式写入；规则：library非空则node必须非空且同库；子记录从权威父对象继承，不能独立改归属 | — |
+| `evidence_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 市场证据主键 | 赋值：应用生成；非自增；规则：PK；本表规则及关联约束 | PK；UK组成列；IX组成列 |
+| `query_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属市场查询 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | IX组成列；FK组成列 |
+| `call_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 来源调用 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | IX组成列；FK组成列 |
+| `platform` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 平台编码 | 赋值：无；由应用显式写入；规则：平台编码注册表；不同平台不得直接合并排名 | UK组成列 |
+| `provider` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 供应商编码 | 赋值：无；由应用显式写入；规则：同作品不同供应商不重复算两条样本 | UK组成列 |
+| `content_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 平台稳定作品 ID（字符串） | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | UK组成列 |
+| `content_type` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 'video' | 内容类型 | 赋值：无；由应用显式写入；规则：首期允许值：video；image_text/live仅预留语义，未支持前拒绝 | — |
+| `metrics` | JSON | 否 | 未声明DB默认 | MarketMetrics 白名单投影 | 赋值：无DB默认；应用按schema写入；规则：本表规则及关联约束 | — |
+| `observed_at` | DATETIME(6) | 否 | 未声明DB默认 | 观测时间，UTC | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | UK组成列 |
+| `window_start` | DATETIME(6) | 否 | 未声明DB默认 | 统计窗口起点，UTC | 赋值：无DB默认；应用写UTC时间；规则：开始必须早于结束；边界定义见本表规则 | UK组成列 |
+| `window_end` | DATETIME(6) | 否 | 未声明DB默认 | 统计窗口终点，UTC | 赋值：无DB默认；应用写UTC时间；规则：开始必须早于结束；边界定义见本表规则 | UK组成列 |
+| `caliber_version` | VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 指标口径版本 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | UK组成列 |
+| `provider_version` | VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin | 否 | '' | 供应商适配器版本 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | — |
+| `license_version` | VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin | 否 | '' | 许可版本 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | — |
+| `expires_at` | DATETIME(6) | 是 | NULL | 证据有效期截止，UTC | 赋值：无DB默认；由许可策略写入UTC时间；规则：本表规则及关联约束 | — |
+| `created_at` | DATETIME(6) | 否 | 未声明DB默认 | 创建时间，UTC | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | IX组成列 |
+| `updated_at` | DATETIME(6) | 否 | 未声明DB默认 | 最近修改时间，UTC | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | — |
+| `revision` | BIGINT UNSIGNED | 否 | 1 | 行修订号 | 赋值：1；规则：非负；业务序号/版本从1开始 | — |
+
+### 实际主键与索引
+
+复合UK保证整组列唯一，不表示每列单独唯一；NULL分支与生成键仍按应用规则核验。以下只列DDL实际声明项，不复制设计中被主键覆盖的冗余候选索引。
+
+| 名称 | 类型 | 列顺序 |
+| --- | --- | --- |
+| PRIMARY | PK | `evidence_id` |
+| `uk_market_evidence` | UK | `tenant_id, evidence_id` |
+| `uk_market_evidence_dedup` | UK | `tenant_id, platform, provider, content_id, window_start, window_end, caliber_version, observed_at` |
+| `idx_market_evidence_query` | IX | `tenant_id, query_id` |
+| `idx_market_evidence_scope` | IX | `tenant_id, library_id, created_at, evidence_id` |
+| `idx_market_evidence_call` | IX | `tenant_id, call_id` |
+
+### 物理外键（数据库约束）
+
+| 约束/关系ID | 本表列 → 父表列 | 安装位置 |
+| --- | --- | --- |
+| `fk_insight_market_evidence_rel449` / REL-449 | `tenant_id, query_id` → [insight_market_query](insight.md#insight_market_query).`tenant_id, query_id` | [ddl-DB-04.sql](../ddl-DB-04.sql)：建表内 |
+| `fk_insight_market_evidence_rel450` / REL-450 | `tenant_id, call_id` → [insight_market_call](insight.md#insight_market_call).`tenant_id, call_id` | [ddl-DB-04.sql](../ddl-DB-04.sql)：建表内 |
+
+上述FK均ON DELETE RESTRICT / ON UPDATE RESTRICT，存在校验不替代租户授权。
+
+**被哪些表物理引用**：无DDL物理入向引用。
+
+### 逻辑引用（应用维护，不创建FK）
+
+| 关系ID | 本表列 → 拥有模块的目标列 | 设计基数 |
+| --- | --- | --- |
+| REL-445 | `tenant_id` → [account_tenant](account.md#account_tenant).`tenant_id` | N:1 |
+| REL-446 | `tenant_id, workspace_id` → [account_workspace](account.md#account_workspace).`tenant_id, workspace_id` | N:1 |
+| REL-447 | `tenant_id, library_id` → [asset_library](asset.md#asset_library).`tenant_id, library_id` | N:1 |
+| REL-448 | `tenant_id, library_id, business_node_id` → [asset_business_node](asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+
+### 应用规则与保留边界
+
+- 证据是按许可缓存的受限快照，不是可任意查询的内容库；DBT-099～（market_content/creator/metric_snapshot）本期不建，仅当许可持久化且检索确有需要再评估（62 §3.2）。证据只作报告/仿写引用，不写IN-04自有观测。
+- 去重键(tenant_id, platform, provider, content_id, window_start, window_end, caliber_version, observed_at)：重复返回复用原evidence_id，不重复插行；同作品不同供应商不重复算两条样本，未验证映射不得合并。去重键不含library_id，同租户复用只保留首次query/call/scope归属；跨库引用须在当前scope经许可复核，不得仅凭evidence_id跨库读取。
+- metrics为market-metrics.v1有界白名单JSON："未提供"→null显示"—"，真实0显示0；区间字符串/指数不参与加减乘除或环比，缺失不补0，估算不冒充实测；阅读/播放/曝光不自动合并。不含评论/评论人/画像/弹幕/带货商品/销售额/销量区间。
+- expires_at到期后结果不可读（隐藏或仅显示许可允许摘要并标失效），不得再作为报告或仿写证据；撤权/删除同规则隐藏；许可到期清理不删除原call对账证据。
+- content_id按平台稳定字符串保存；仅供应商内部ID时先按provider隔离并验证映射，未验证不得合并或绑定作品；不存原始响应JSON、原始游标、鉴权串与会话原值。
+
+上列规则为设计约束，当前DDL未声明CHECK；必须由应用、唯一键/FK和相应测试共同落实。运行实现是否全部符合，未在本次文档任务验证。
+
+
+<a id="insight_market_query"></a>
+
+## insight_market_query — 市场查询
+
+**表含义**：外部市场查询的受理、确认与状态；查询结果只落本域调用/证据，不写IN-04自有观测。W0新增定义，不生成DDL/迁移。
+
+**逻辑定义**：DBT-095；**所属模块**：insight；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行574）；**字段数**：30。
+
+**生命周期**：受理与确认状态按CAS推进；参数/报价/许可快照留存，到期隐藏结果并停止复用；原查询不因结果过期删除。
+
+**存储**：InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci；字符列有独立字符集/排序规则时以下列定义为准。
+
+**主键**：`query_id`。
+
+### 全部字段
+
+“未声明DB默认”不等于自动写入0/空JSON；应用赋值说明与DB默认分别列出。生成列未显式声明NULL约束时不从设计非空意图推断DDL强制NOT NULL。
+
+| 字段 | 类型/字符集 | 可空（DDL） | DB默认/生成表达式 | 字段含义（SQL COMMENT） | 应用赋值与业务规则 | 键 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `tenant_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属租户，来自可信服务上下文，不能用客户端自报值绕过授权 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | UK组成列；IX组成列；FK组成列 |
+| `workspace_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属工作空间；跨域逻辑引用sparkrise.account_workspace | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | — |
+| `library_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属素材库/界面项目；跨域逻辑引用sparkrise.asset_library | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | IX组成列 |
+| `business_node_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 本记录资源归属/查询范围的稳定业务节点ID | 赋值：无；由应用显式写入；规则：library非空则node必须非空且同库；子记录从权威父对象继承，不能独立改归属 | IX组成列 |
+| `query_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 市场查询主键；由应用生成稳定不透明ID | 赋值：应用生成；非自增；规则：PK；本表规则及关联约束 | PK；UK组成列；IX组成列 |
+| `command_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 幂等业务命令标识（入口Idempotency-Key绑定） | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | UK组成列 |
+| `actor_account_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 发起查询的本人账号 | 赋值：无；由可信身份显式写入；规则：本表规则及关联约束 | IX组成列 |
+| `purpose` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 查询用途：discovery, benchmark, assistant | 赋值：无；由应用显式写入；规则：允许值：discovery, benchmark, assistant（monitor留W6，本期不落库） | IX组成列 |
+| `platform` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 外部内容平台编码；首期仅douyin | 赋值：无；由应用显式写入；规则：平台编码注册表；首期仅douyin，不接受任意值 | IX组成列 |
+| `provider` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 市场数据供应商编码；由服务端路由选定 | 赋值：无；由应用显式写入；规则：首期仅chanmama；客户端/模型不可指定供应商或地址 | — |
+| `capability` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 市场能力编码 | 赋值：无；由应用显式写入；规则：允许值：search_content, get_content, get_ranking（首期启用）；get_transcript, get_creator, list_creator_contents关闭，不落新查询 | — |
+| `kind` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 'content_search' | 查询种类：content_search, content_detail, benchmark_cohort | 赋值：'content_search'；规则：本表规则及关联约束 | — |
+| `request_hash` | BINARY(32) | 否 | 未声明DB默认 | 规范化请求参数SHA256 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | IX组成列 |
+| `params_snapshot` | JSON | 否 | 未声明DB默认 | 规范化请求参数快照（不含密钥/URL） | 赋值：无DB默认；应用按schema写入；规则：本表规则及关联约束 | — |
+| `provider_version` | VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin | 否 | '' | 路由选定的供应商适配器版本 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | — |
+| `session_ref` | VARCHAR(255) | 是 | NULL | 供应商会话的受控加密或哈希引用，不存session_id原值 | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `cursor_ref` | VARCHAR(1024) | 是 | NULL | 下一页游标的受控引用 | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `status` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 'accepted' | accepted, running, succeeded, partial, failed, unknown, awaiting_confirmation, expired | 赋值：'accepted'；规则：允许值：accepted, running, succeeded, partial, failed, unknown, awaiting_confirmation, expired | — |
+| `attempt` | BIGINT UNSIGNED | 否 | 0 | 已派发出站尝试序号 | 赋值：0；规则：非负；业务序号/版本从1开始 | — |
+| `quote_ref` | JSON | 否 | 未声明DB默认 | 报价与确认快照（quote版本、预估积分、bill_to、confirmed） | 赋值：无DB默认；应用按schema写入；规则：本表规则及关联约束 | — |
+| `budget_ref` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 预占的硬预算行标识（同模块引用insight_market_budget.budget_id） | 赋值：NULL；规则：本表规则及关联约束 | IX组成列；FK组成列 |
+| `result_items` | JSON | 是 | NULL | 市场内容安全投影（MarketContent 列表） | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `result_warnings` | JSON | 是 | NULL | 安全警告（WarningCode 枚举） | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `session_summary` | JSON | 是 | NULL | 供应商 session 提醒摘要（不含 session_id） | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `cost_summary` | JSON | 是 | NULL | 成本摘要（estimated/settled/unknown/frozen） | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `as_of` | DATETIME(6) | 是 | NULL | 结果数据截至时间 | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `expires_at` | DATETIME(6) | 是 | NULL | 结果/游标可读截止，UTC | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `created_at` | DATETIME(6) | 否 | 未声明DB默认 | 创建时间，UTC精确到微秒；原时区另列保存 | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | IX组成列 |
+| `updated_at` | DATETIME(6) | 否 | 未声明DB默认 | 最近修改时间，UTC；不可变记录保持创建时值 | 赋值：无DB默认；应用写UTC时间；规则：本表规则及关联约束 | — |
+| `revision` | BIGINT UNSIGNED | 否 | 1 | 行修订号；条件更新时比较旧值并递增 | 赋值：1；规则：非负；业务序号/版本从1开始 | — |
+
+### 实际主键与索引
+
+复合UK保证整组列唯一，不表示每列单独唯一；NULL分支与生成键仍按应用规则核验。以下只列DDL实际声明项，不复制设计中被主键覆盖的冗余候选索引。
+
+| 名称 | 类型 | 列顺序 |
+| --- | --- | --- |
+| PRIMARY | PK | `query_id` |
+| `uk_market_query` | UK | `tenant_id, query_id` |
+| `uk_market_query_command` | UK | `tenant_id, command_id` |
+| `idx_market_query_budget` | IX | `tenant_id, budget_ref` |
+| `idx_market_query_fingerprint` | IX | `tenant_id, actor_account_id, purpose, platform, request_hash` |
+| `idx_market_query_scope` | IX | `tenant_id, library_id, created_at, query_id` |
+| `idx_market_query_node` | IX | `tenant_id, library_id, business_node_id` |
+
+### 物理外键（数据库约束）
+
+| 约束/关系ID | 本表列 → 父表列 | 安装位置 |
+| --- | --- | --- |
+| `fk_insight_market_query_rel439` / REL-439 | `tenant_id, budget_ref` → [insight_market_budget](insight.md#insight_market_budget).`tenant_id, budget_id` | [ddl-DB-04.sql](../ddl-DB-04.sql)：批内延迟ALTER |
+
+上述FK均ON DELETE RESTRICT / ON UPDATE RESTRICT，存在校验不替代租户授权。
+
+**被哪些表物理引用**：[insight_market_call](insight.md#insight_market_call)（REL-444，`fk_insight_market_call_rel444`）；[insight_market_evidence](insight.md#insight_market_evidence)（REL-449，`fk_insight_market_evidence_rel449`）
+
+### 逻辑引用（应用维护，不创建FK）
+
+| 关系ID | 本表列 → 拥有模块的目标列 | 设计基数 |
+| --- | --- | --- |
+| REL-434 | `tenant_id` → [account_tenant](account.md#account_tenant).`tenant_id` | N:1 |
+| REL-435 | `tenant_id, workspace_id` → [account_workspace](account.md#account_workspace).`tenant_id, workspace_id` | N:1 |
+| REL-436 | `tenant_id, library_id` → [asset_library](asset.md#asset_library).`tenant_id, library_id` | N:1 |
+| REL-437 | `tenant_id, library_id, business_node_id` → [asset_business_node](asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+| REL-438 | `actor_account_id` → [account_account](account.md#account_account).`account_id` | N:1 |
+
+### 应用规则与保留边界
+
+- 受理前置：租户/平台/purpose/能力白名单、当前scope与许可、注册filters/sort schema、quote且confirmed、硬预算预占齐备，才同UoW写query+call(planned)+Outbox；外呼不在请求内。关闭/未授权/预算耗尽/会话待确认不建query（503 E0011 MARKET_DISABLED、403 E0003 MARKET_NOT_AUTHORIZED、409 E0005 MARKET_BUDGET_EXHAUSTED/MARKET_SESSION_CONFIRMATION_REQUIRED、409 E0009 MARKET_QUOTE_STALE）。
+- 幂等以(tenant_id, command_id)为准：同键同request_hash回原query（不重复外呼/不重复预占），同键异hash 409 E0010；同scope/actor/purpose/platform/request_hash指纹仅作合并/告警，不阻断过期后合法重查。幂等回执过期清理不删除仍unknown/未对账的query。
+- status仅受控命令CAS推进：accepted→running→succeeded/partial/failed；发送后失联或未登记50000一律unknown（不写空结果、不自动重试、不续发后续付费步骤，保留脱敏回执人工核对）；回执data.call_session.notify=true立即置awaiting_confirmation并停新查询，仅下一次POST带session_acknowledge=true+新quote+confirmed=true才沿原会话继续；到期/撤权/删除置expired并隐藏结果。取消只阻止新调用，已发出仍按原call对账。
+- session_ref不存X-CMM-Session-Id原值（仅受控加密或哈希引用），原值只在worker内存使用，不写日志/队列/Broker/全局缓存；cursor_ref不含供应商原始游标；params_snapshot不含私聊原文/评论/画像/密钥。
+- budget_ref指向insight_market_budget行；预占/结算CAS在同一UoW完成，unknown保持预占不自动释放、不重发。切换供应商/路由须重新报价确认；已发出未知只能按原call核对，禁止换供应商重发。
+- 本表只记录外部市场查询与证据引用，不是IN-04自有观测、不是IN-05报告、不写account点数账本；供应商积分成本记于insight_market_call/预算，不进ai成本、不折客户点数（D3）。
+
+上列规则为设计约束，当前DDL未声明CHECK；必须由应用、唯一键/FK和相应测试共同落实。运行实现是否全部符合，未在本次文档任务验证。
+
+
 <a id="insight_metric_observation"></a>
 
 ## insight_metric_observation — 指标观测明细
@@ -1087,7 +1422,7 @@
 | `workspace_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 所属工作空间；跨域逻辑引用sparkrise.account_workspace | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | — |
 | `report_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 分析报告主键；由应用生成稳定不透明ID，禁止复用显示名称 | 赋值：应用生成；非自增；规则：PK；本表规则及关联约束 | PK；UK组成列；IX组成列 |
 | `library_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 素材库/界面项目标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | IX组成列 |
-| `report_type` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 报告类型；具体允许值见本行枚举规则 | 赋值：无；由应用显式写入；规则：允许值：single, batch, suggestion | — |
+| `report_type` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 报告类型；具体允许值见本行枚举规则 | 赋值：无；由应用显式写入；规则：允许值：content_performance, account_diagnosis, competitor_analysis, trend_forecast, attribution, custom, industry_benchmark（W0 统一：前6值与31/代码一致，industry_benchmark 为新增行业对标） | — |
 | `target_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 带target_type的目标业务对象标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | — |
 | `conclusion` | LONGTEXT | 是 | 未声明DB默认 | 分析结论；分析报告的业务字段 | 赋值：''；规则：本表规则及关联约束 | — |
 | `evidence` | JSON | 否 | 未声明DB默认 | 分析证据结构；分析报告的业务字段；以版本化JSON schema验证，不可执行代码，不含密钥或签名URL | 赋值：无DB默认；应用按schema写入；规则：本表规则及关联约束 | — |
@@ -1102,7 +1437,7 @@
 | `prompt_version_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 提示词版本标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：NULL；规则：本表规则及关联约束 | — |
 | `workflow_version_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 工作流定义版本标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：NULL；规则：本表规则及关联约束 | — |
 | `result_schema_version` | VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 报告结果schema版本；分析报告的业务字段 | 赋值：无；由应用显式写入；规则：本表规则及关联约束 | — |
-| `evidence_status` | VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 证据充足性；具体允许值见本行枚举规则 | 赋值：无；由应用显式写入；规则：允许值：sufficient, insufficient, invalid | — |
+| `evidence_status` | VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 证据充足性；具体允许值见本行枚举规则 | 赋值：无；由应用显式写入；规则：允许值：sufficient, insufficient, invalid, partial（W0 增 partial：部分证据可用但未完整覆盖） | — |
 | `workflow_run_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 本域工作流运行标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：NULL；规则：本表规则及关联约束 | IX组成列；FK组成列 |
 | `last_run_version` | BIGINT UNSIGNED | 否 | 未声明DB默认 | 已同步的运行状态版本；分析报告的业务字段 | 赋值：无；由应用显式写入；规则：非负；业务序号/版本从1开始 | — |
 | `business_node_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 本记录资源归属/查询范围的稳定业务节点ID；不由公司/品牌名称或固定层数推断 | 赋值：无；由应用显式写入；规则：library非空则node必须非空且同库；无库的合法平台/工作空间分支两者均NULL；子记录从权威父对象继承，不能独立改归属 | IX组成列 |
@@ -1145,7 +1480,9 @@
 
 - data_hash固定报告证据；evidence_status=insufficient时不编造效果结论。模型解释不是确定性指标或财务账本真值。
 - business_node_id是本库层级作用域；聚合根写入前验证当前路径/授权，子表由同域权威父对象或授权快照继承，禁止客户端单改。公司/品牌/产品由profile_kind解析。
-- 报告预检无授权数据或不满足注册report_type最小证据时拒绝生成，不建付费run/预约/LLM调用。wire sufficient映射本列sufficient，insufficient_evidence映射insufficient；验证非法映射invalid但不得成功交付。insufficient时conclusion=NULL/空且无增长/建议结论；未达交付标准按账本真实释放或全额退款。
+- 报告预检无授权数据或不满足注册report_type最小证据时拒绝生成，不建付费run/预约/LLM调用。wire sufficient映射本列sufficient，insufficient_evidence映射insufficient，partial映射partial；验证非法映射invalid但不得成功交付。insufficient时conclusion=NULL/空且无增长/建议结论；partial时不冒称完整结论，须在detail.evidence/sample_summary列明缺失范围与limitations；未达交付标准按账本真实释放或全额退款。
+- report_type 以31 IN-05_post/代码6值为基线并增 industry_benchmark（W0）：行业对标请求须带 cohort_ref（31 IN-05_post 请求扩展），target_ids 限本人有权作品/指标1..20，不得写入 IN-04 自有观察、不得在请求内触发市场外呼；证据不足返回409 E0005 不建付费run（03:379 既有规则沿用）。
+- industry_benchmark 的 cohort_ref 与 sample_summary{n_works,n_authors,window,source_label,limitations[]} 写入 data_snapshot/detail 受控JSON（不新增物理列；随版本化报告schema登记，schema 版本 32）；JSON 不含评论/画像/弹幕/密钥/签名URL，样本不足或选择偏差不得外推行业分位。
 
 上列规则为设计约束，当前DDL未声明CHECK；必须由应用、唯一键/FK和相应测试共同落实。运行实现是否全部符合，未在本次文档任务验证。
 
@@ -1238,7 +1575,7 @@
 
 **表含义**：输入hash/修订绑定的高风险动作批准。
 
-**逻辑定义**：DBT-072；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1265）；**字段数**：18。
+**逻辑定义**：DBT-072；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1267）；**字段数**：18。
 
 **生命周期**：输入变更后旧批准失效，超时不能自动批准。
 
@@ -1318,7 +1655,7 @@
 
 **表含义**：每次Worker领取/心跳/终结与epoch证据。
 
-**逻辑定义**：DBT-073；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1295）；**字段数**：20。
+**逻辑定义**：DBT-073；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1297）；**字段数**：20。
 
 **生命周期**：新尝试不覆盖旧尝试。
 
@@ -1403,7 +1740,7 @@
 
 **表含义**：单run递增序列的不可变事件，用于SSE恢复。
 
-**逻辑定义**：DBT-074；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1328）；**字段数**：17。
+**逻辑定义**：DBT-074；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1330）；**字段数**：17。
 
 **生命周期**：与状态同事务，不用任务consumer group分摊前端事件。
 
@@ -1484,7 +1821,7 @@
 
 **表含义**：本域任务的状态/租约/输入版本与SSE重放根。
 
-**逻辑定义**：DBT-075；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1181）；**字段数**：40。
+**逻辑定义**：DBT-075；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1183）；**字段数**：40。
 
 **生命周期**：单域单写，epoch拒绝旧Worker提交。
 
@@ -1593,7 +1930,7 @@
 
 **表含义**：步骤精确调用输入快照/hash/版本、结果和供应商调用引用。
 
-**逻辑定义**：DBT-076；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1358）；**字段数**：19。
+**逻辑定义**：DBT-076；**所属模块**：insight；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1360）；**字段数**：19。
 
 **生命周期**：已提交结果幂等，本域恢复游标丢失可从step恢复。
 

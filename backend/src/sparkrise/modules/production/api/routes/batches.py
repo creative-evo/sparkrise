@@ -11,8 +11,6 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import text
-
 from sparkrise.common.auth.capabilities import Capability
 from sparkrise.common.contracts.errors import NotFoundError, ReasonCode, ValidationError
 from sparkrise.common.db import session_scope
@@ -75,24 +73,12 @@ class EditBatchView(BaseModel):
 
 
 async def _bv_brand_id(db, tenant_id: str, brand_id: str) -> str:
-    from sparkrise.common.config.settings import get_settings
+    from sparkrise.modules.asset.application.brandvault_sync import resolve_bv_brand_id
 
-    settings = get_settings()
-    namespace = str(getattr(settings, "brandvault_namespace_id", "") or "")
-    row = (
-        await db.execute(
-            text(
-                "SELECT bv_brand_id FROM asset_bv_brand_binding "
-                "WHERE tenant_id = :t AND brand_id = :b "
-                "AND (:ns = '' OR namespace_id = :ns) "
-                "ORDER BY revision DESC LIMIT 1"
-            ),
-            {"t": tenant_id, "b": brand_id, "ns": namespace},
-        )
-    ).mappings().first()
-    if not row or not row.get("bv_brand_id"):
+    bv_brand_id = await resolve_bv_brand_id(db, tenant_id=tenant_id, brand_id=brand_id)
+    if not bv_brand_id:
         raise NotFoundError(message="品牌尚未同步到 BrandVault，无法批量出片")
-    return str(row["bv_brand_id"])
+    return bv_brand_id
 
 
 def _client():

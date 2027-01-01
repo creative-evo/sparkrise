@@ -109,10 +109,10 @@ def _strip_column(line: str) -> str | None:
     s = re.sub(r"\s+COMMENT\s+'.*$", "", s)
     s = re.sub(r"\s+CHARACTER\s+SET\s+\w+", "", s)
     s = re.sub(r"\s+COLLATE\s+\w+", "", s)
-    # MySQL 生成列（``GENERATED ALWAYS AS (expr) STORED/VIRTUAL``）是 MySQL 特性，
-    # sqlite 测试库不需要——剥掉，避免把 ``IF()`` 等 MySQL 函数带进 sqlite 建表
-    # （否则 Linux sqlite 3.40 报 ``no such function: IF``，本地 3.37 静默忽略）。
-    s = re.sub(r"\s+GENERATED\s+ALWAYS\s+AS\s+\(.*?\)\s+(STORED|VIRTUAL)", "", s)
+    # MySQL 生成列（``GENERATED ALWAYS AS (expr) STORED/VIRTUAL``）：sqlite 3.31+
+    # 原生支持同语法，**保留**它（剥掉会让 ``scope_key``/``root_slot`` 恒为 NULL，
+    # 依赖它们的查询会静默查空）。表达式里的 MySQL 函数 ``IF()``/``CONCAT()``
+    # 由 :meth:`SqliteDB.__init__` 在连接上注册（sqlite 没有内置）。
     m = re.match(r"`(\w+)`\s+(\w+)(\([^)]*\))?(.*)$", s, re.S)
     if not m:
         return None
@@ -313,6 +313,21 @@ class SqliteDB:
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = None
         self.conn.isolation_level = None  # 自动提交，CAS 不依赖事务
+        # MySQL 生成列表达式里的函数（DDL 原文保留）：CONCAT 语义与 MySQL 一致
+        # （任一参数 NULL 则结果 NULL），IF(cond,a,b) 三元；必须 deterministic
+        # 才能出现在 sqlite 生成列表达式里。
+        self.conn.create_function(
+            "CONCAT",
+            -1,
+            lambda *args: None if any(a is None for a in args) else "".join(str(a) for a in args),
+            deterministic=True,
+        )
+        self.conn.create_function(
+            "IF",
+            3,
+            lambda cond, a, b: a if cond else b,
+            deterministic=True,
+        )
         # MySQL 的 ``DUAL`` 是虚拟单行表；``common/outbox.py`` 的
         # ``INSERT ... SELECT ... FROM DUAL WHERE NOT EXISTS (...)``
         # （"占位式幂等插入"）依赖它。sqlite 没有，这里补一个真表，

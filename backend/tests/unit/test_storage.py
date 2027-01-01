@@ -694,9 +694,11 @@ class TestBuildObjectStorageEnvironment:
         from sparkrise.common.config.settings import Settings
         from sparkrise.common.storage import S3ObjectStorage, build_object_storage
 
+        # 默认驱动已切 ``oss``（d8b0b3a），本用例专测 ``object_driver="s3"`` 的旧 MinIO 分支。
         settings = Settings(
             object_access_key="AKIATEST",
             object_secret_key="secret-test-value",
+            object_driver="s3",
         )
         assert isinstance(build_object_storage(settings), S3ObjectStorage)
 

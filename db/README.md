@@ -11,8 +11,8 @@
 | 建库前置 | [01-create-domains.sql](../deploy/init/mysql/01-create-domains.sql) | 仅CREATE DATABASE sparkrise，不创建业务表、运行账号或权限 | 1个业务库 |
 | 1 | [ddl-DB-01.sql](ddl-DB-01.sql) | 本批表、索引与同批FK（含批内延迟ALTER） | 79表 / 1520列 / 44个FK |
 | 2 | [ddl-DB-02.sql](ddl-DB-02.sql) | 本批表、索引与同批FK（含批内延迟ALTER） | 27表 / 488列 / 68个FK |
-| 3 | [ddl-DB-03.sql](ddl-DB-03.sql) | 本批表、索引与同批FK（含批内延迟ALTER） | 62表 / 1363列 / 61个FK |
-| 4 | [ddl-DB-04.sql](ddl-DB-04.sql) | 本批表、索引与同批FK（含批内延迟ALTER） | 17表 / 367列 / 12个FK |
+| 3 | [ddl-DB-03.sql](ddl-DB-03.sql) | 本批表、索引与同批FK（含批内延迟ALTER） | 62表 / 1365列 / 61个FK |
+| 4 | [ddl-DB-04.sql](ddl-DB-04.sql) | 本批表、索引与同批FK（含批内延迟ALTER） | 21表 / 450列 / 16个FK（含 W0 新增 insight_market_query/call/evidence/budget 四表） |
 | 5 | [ddl-99-finalize.sql](ddl-99-finalize.sql) | 跨批物理FK补齐，不新增表 | 0表 / 0列 / 38个FK |
 
 批次对应业务：DB-01为身份/配置/消息幂等等基础；DB-02为素材/层级/版本/规划脚本等；DB-03为运行/步骤/AI费用/生产与点数事务等；DB-04为分发/指标/仿写及私聊业务实体等。按实际每表批次查下方索引，不能仅凭模块名决定执行哪个文件。
@@ -38,7 +38,7 @@ finalize的“跨批”是脚本批次间依赖，**不是跨模块或跨库外�
 
 1. 冻结目标环境、MySQL8.4、发布镜像/SQL SHA、库状态、TLS、独立迁移身份及批准证据；任何已有数据先确认备份与恢复路径，不能擅自清库。
 2. 创建sparkrise，按§1逐份执行四批，再执行finalize；记录每步结果，失败立即停下定位。**不能用db/*.sql或递归整目录执行代替明确文件清单。**
-3. 以同一冻结基线核185表、3738列、223FK、字段注释/默认/索引及字符集；之后以受审迁移入口完成0001_baseline登记。Alembic自己的alembic_version另计。
+3. 以同一冻结基线核189表、3823列、227FK、字段注释/默认/索引及字符集；之后以受审迁移入口完成0001_baseline登记。Alembic自己的alembic_version另计。
 4. 运行身份权限按批准manifest精确授表/列、私网host与TLS，执行真实正反向权限验证；当前校验器只做计划校验，不apply。
 5. 业务种子/首位客户邀请/平台身份/价格/预算/业务层级等是另一个受控初始化阶段，DDL建表不等于这些已初始化。bootstrap工具和seed脚本必须先核用途、参数、幂等/批准与目标，不整目录运行、不创建默认密码或无证据赠点。
 6. 最后做应用真实读写、重复命令/并发、原费用/消息隔离、备份恢复验收，满足准入才开放客户流量。完整部署边界见[部署说明](../deploy/README.md)。
@@ -59,25 +59,27 @@ CREATE TABLE IF NOT EXISTS并不证明整个批次可安全重放：批内还有
 
 | 口径 | 数量 | 含义 |
 | --- | --- | --- |
-| 逻辑设计定义 / 字段行 | 94 / 1790 | 包括13种可复用模板和1个导入预留定义 |
-| 规划物理位置 | 186 | 包括未激活的migration_entity_ownership_map |
-| 当前冻结DDL激活表 / 展开字段 | 185 / 3738 | 模板按模块展开后的实际CREATE TABLE与列；不是云端实测表数 |
-| 关系定义 | 430 | 185个FK定义 + 245个LR定义 |
-| 当前展开物理FK / LR | 223 / 603 | 另2条LR属于导入预留；不把LR当数据库约束 |
+| 逻辑设计定义 / 字段行 | 98 / 1875 | 包括13种可复用模板和1个导入预留定义（26§14/§15口径） |
+| 规划物理位置 | 190 | 包括未激活的migration_entity_ownership_map |
+| 当前冻结DDL激活表 / 展开字段 | 189 / 3823 | 模板按模块展开后的实际CREATE TABLE与列（DDL 实测，含4张市场表）；不是云端实测表数 |
+| 关系定义 | 449 | 189个FK定义 + 260个LR定义（26§14/§15） |
+| 当前展开物理FK / LR | 227 / 618 | 按26定义展开：227个物理FK实例（[展开清单](schema/expanded_foreign_keys.json)），五份SQL已安装227条（189条批次内联含批内延迟ALTER + 38条 finalize），与清单逐项一致；LR展开618条（260 LR定义，不含REL-107/108两条预留）；不把LR当数据库约束 |
 
 | 模块 | 激活表数 | 展开列数 | 用途与完整字典 |
 | --- | --- | --- | --- |
 | account | 25 | 408 | [账号、租户、权限、点数与现金](dictionary/account.md) |
-| asset | 43 | 812 | [素材库、层级、素材版本、检索与产物](dictionary/asset.md) |
+| asset | 43 | 814 | [素材库、层级、素材版本、检索与产物](dictionary/asset.md) |
 | plan | 16 | 357 | [营销规划、日历内容与脚本版本](dictionary/plan.md) |
 | production | 16 | 371 | [内容生成、编辑与镜头重生成](dictionary/production.md) |
 | distribution | 17 | 376 | [平台授权、发布、回执与动态凭据](dictionary/distribution.md) |
-| insight | 20 | 424 | [指标导入、同步、观测与分析报告](dictionary/insight.md) |
+| insight | 24 | 505 | [指标导入、同步、观测与分析报告](dictionary/insight.md)（含 W0 新增4张市场表） |
 | viral | 16 | 348 | [爆款素材分析与仿写](dictionary/viral.md) |
 | ai | 16 | 307 | [模型目录、供应商调用与费用预算](dictionary/ai.md) |
 | conversation | 16 | 335 | [本人私有对话、轮次与消息](dictionary/conversation.md) |
 
-每张表均包含用途、所属模块/批次、生命周期、全部字段类型/可空/默认/注释/应用规则、实际主键/索引、出入向物理FK及出向逻辑引用。详见[完整关系、ER示意和430条定义](RELATIONSHIPS.md)；字段JSON结构及JS-01～JS-22见[字段约定](FIELD-CONVENTIONS.md)。
+每张表均包含用途、所属模块/批次、生命周期、全部字段类型/可空/默认/注释/应用规则、实际主键/索引、出入向物理FK及出向逻辑引用。详见[完整关系、ER示意和449条定义](RELATIONSHIPS.md)（2027-01-01 按26与冻结DDL重生成：189表/449关系定义/227个FK实例（DDL已安装227）/618条LR展开）；字段JSON结构及JS-01～JS-22见[字段约定](FIELD-CONVENTIONS.md)。
+
+**DDL 与 26 的差异现状（2027-01-01 已修部分见下，剩余差异待裁决）**：2027-01-01 已补 `db/ddl-DB-04.sql` 中 `insight_market_evidence` 的 REL-449（tenant_id, query_id→insight_market_query）与 REL-450（tenant_id, call_id→insight_market_call）两条 FK 及子索引 `idx_market_evidence_call`，`viral_viral` 补 `source_text_type`/`source_evidence_ref` 两列且 `status` 默认对齐 26（`imported`），`tools/schema/gen_ddl.py` 头部注释改为 98/1875/227；26 的 DBT-035 补 `points_reservation_id`/`points_reserved` 两列（与 DDL-015 线上 ALTER 及代码一致），总字段 1873→1875。**仍未统一（26 与冻结 DDL 不一致，本轮未改）**：DB-04 的 4 张 `insight_market_*` 表是手工维护段（不是 gen_ddl.py 逐字输出），与 26 仍有差异——`insight_market_query.provider_version`、`insight_market_evidence.provider_version/license_version/content_type`、`insight_market_budget.limit_credits/reserved_credits/used_credits` 在 DDL 带 DEFAULT（`''`/`'video'`/`0`），26 为 NOT NULL 无默认；`insight_market_call.sent_at`、`insight_market_evidence.call_id/expires_at` 在 DDL 可空，26 为 NOT NULL；`insight_market_call` 的索引名/集合不同（DDL `uk_market_call_query_attempt`+`idx_market_call_query`，26 为 `uk_market_call_attempt`+`idx_market_call_reconcile`）；`insight_market_budget` 的 DDL `uk_market_budget` 是 (tenant_id, purpose, window_date) 而 26 中 `uk_market_budget`/`uk_market_budget_tenant_id` 重复为 (tenant_id, budget_id)、另有 `uk_market_budget_window`；DDL 的 `result_items/result_warnings/session_summary/cost_summary` 写 `NULL DEFAULT NULL`。其中 `sent_at` 可空（受理时 planned call 不写 sent_at）与 `provider_version` 有默认值（query 插入不写该列）是当前代码写入所依赖，与 26 的 NOT NULL/无默认直接冲突，需裁决后统一改 26 或改代码，再重生成 DDL。`db/ddl-DB-04.sql` 头部“外键：22”是生成器口径（含 6 条跨批 FK 在 finalize 安装），文件内实际 16 条。
 
 ## 6. 通用字段、权限与数据约定
 
@@ -92,7 +94,7 @@ CREATE TABLE IF NOT EXISTS并不证明整个批次可安全重放：批内还有
 
 ## 7. 当前核对证据与未验证
 
-本次逐表核对185表字段集合/类型、普通列可空与3738条SQL COMMENT对设计定义一致，223FK与展开JSON一致；所有出向引用的父表/列存在且物理FK不跨模块。PK、实际索引及生成表达式从SQL提取展示。没有连接MySQL/云端，没有执行DDL/迁移/授权或容量与恢复测试。
+2027-01-01 按26与冻结DDL重生成字典、RELATIONSHIPS.md与展开清单：逐表核对189表3823列（DDL实测），DDL内227个FK约束与展开清单227条逐一对应；所有出向引用的父表/列存在且物理FK不跨模块。PK、实际索引及生成表达式从SQL提取展示。没有连接MySQL/云端，没有执行DDL/迁移/授权或容量与恢复测试。
 
 两目录DDL与FK清单相同；迁移env.py存在正式目录新增dev/staging显式主机名例外的差异，本次不覆盖源码。两者生产默认都要求校验主机名，本文仅说明生产共同约束。
 
@@ -100,13 +102,14 @@ CREATE TABLE IF NOT EXISTS并不证明整个批次可安全重放：批内还有
 
 | 输入 | SHA256 |
 | --- | --- |
-| [db/ddl-DB-01.sql](ddl-DB-01.sql) | `7341c6599e761a7bf7770a3622f220788b653caeab05830e2e58d0ba44dc4a86` |
-| [db/ddl-DB-02.sql](ddl-DB-02.sql) | `73c8716b26fc9a3232eaa56b3879734655e73c1655dff85da1be3a85b667e352` |
-| [db/ddl-DB-03.sql](ddl-DB-03.sql) | `fa8c8dc2844381373954a213ac82aeea0cb5a5394950fe9ddfb4eefd3868300c` |
-| [db/ddl-DB-04.sql](ddl-DB-04.sql) | `df352bdaa7e3ee4426601ea16cdd5f22b156f857a06119ed971046fa1cb1e9f8` |
+| [db/ddl-DB-01.sql](ddl-DB-01.sql) | `b8bc66cb884953246d782fbcb029674f835ae60c2b276b8264f6a49ecee9c11e` |
+| [db/ddl-DB-02.sql](ddl-DB-02.sql) | `a6afdd1b6f01ab13ae3ba1b8b48b9444e92425d9ff8d0422b50a81f4adf7f530` |
+| [db/ddl-DB-03.sql](ddl-DB-03.sql) | `526e0a449d1f9eddb92417385424cf1f768a5bc7b645b668208962c146db72e5` |
+| [db/ddl-DB-04.sql](ddl-DB-04.sql) | `d25f068cb9a097a52c99545e455faf378fded808c79cf0a3a5cbd06a6701d967` |
 | [db/ddl-99-finalize.sql](ddl-99-finalize.sql) | `746855dd0856482a93bb87d31d3ef975f22938af18b209432ee3aa834d5036fe` |
-| [db/schema/expanded_foreign_keys.json](schema/expanded_foreign_keys.json) | `d0238b7be7828301aa71b007620d375657d15df6dc7bf30bbd96282999095442` |
-| [db/migrations/env.py](migrations/env.py) | `010e61d313c9e74992794ad7f76ca6bcfde4d897aabb4c89c75599466bc119af` |
+| [db/schema/expanded_foreign_keys.json](schema/expanded_foreign_keys.json) | `4d9c9831ac05b7f8c77adad78411d06e0c8cac2639f314b8aef39c2e360b1c29` |
+| [db/migrations/env.py](migrations/env.py) | `305d45cdf8035708827679a32707852f86654b9cf6c4db10ef178e2016fe9bd3` |
+| [db/migrations/66-expand.sql](migrations/66-expand.sql) | `7a449b781e272ec5111725a62cf30db623232d5505658256b15077cce888fe4c` |
 | [db/migrations/versions/0001_baseline.py](migrations/versions/0001_baseline.py) | `6bc42107fedd7a012da257faccf101a32fe111d11861ba62b592665720461702` |
 | [db/alembic.ini](alembic.ini) | `fea0443ed0252359ab50e90ecd5ae3d35e8abd887b6c2c89d70b777368ca4264` |
 | [deploy/init/mysql/01-create-domains.sql](../deploy/init/mysql/01-create-domains.sql) | `b3f194cc6f68e8c459e84e2d74425f7237630b769951e79f6bb4e5c6b3a3a480` |

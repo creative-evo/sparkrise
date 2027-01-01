@@ -1,6 +1,6 @@
 {
-  "definition_level_fk": 185,
-  "physical_fk_instances": 223,
+  "definition_level_fk": 189,
+  "physical_fk_instances": 227,
   "expansion_errors": [],
   "instances": [
     {
@@ -2009,6 +2009,42 @@
       "parent": "sparkrise.distribution_platform_account",
       "parent_columns": "tenant_id, pa_id",
       "constraint_name": "fk_distribution_credential_version_rel431"
+    },
+    {
+      "relation": "REL-439",
+      "owner": "insight",
+      "child": "sparkrise.insight_market_query",
+      "child_columns": "tenant_id, budget_ref",
+      "parent": "sparkrise.insight_market_budget",
+      "parent_columns": "tenant_id, budget_id",
+      "constraint_name": "fk_insight_market_query_rel439"
+    },
+    {
+      "relation": "REL-444",
+      "owner": "insight",
+      "child": "sparkrise.insight_market_call",
+      "child_columns": "tenant_id, query_id",
+      "parent": "sparkrise.insight_market_query",
+      "parent_columns": "tenant_id, query_id",
+      "constraint_name": "fk_insight_market_call_rel444"
+    },
+    {
+      "relation": "REL-449",
+      "owner": "insight",
+      "child": "sparkrise.insight_market_evidence",
+      "child_columns": "tenant_id, query_id",
+      "parent": "sparkrise.insight_market_query",
+      "parent_columns": "tenant_id, query_id",
+      "constraint_name": "fk_insight_market_evidence_rel449"
+    },
+    {
+      "relation": "REL-450",
+      "owner": "insight",
+      "child": "sparkrise.insight_market_evidence",
+      "child_columns": "tenant_id, call_id",
+      "parent": "sparkrise.insight_market_call",
+      "parent_columns": "tenant_id, call_id",
+      "constraint_name": "fk_insight_market_evidence_rel450"
     }
   ]
 }

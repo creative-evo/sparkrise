@@ -10,7 +10,7 @@
 -- 本批：DB-02
 -- 表数：27
 -- 外键：70
--- 源文档 SHA256 前 16 位：cd60f386431fdfc5
+-- 源文档 SHA256 前 16 位：73989f964a8ca564
 
 SET NAMES utf8mb4;
 USE `sparkrise`;
@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS `asset_company_profile` (
   CONSTRAINT `fk_asset_company_profile_rel318` FOREIGN KEY (`tenant_id`, `library_id`, `node_id`) REFERENCES `asset_business_node` (`tenant_id`, `library_id`, `node_id`) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 -- DBT-024 sparkrise.asset_custom_field_def（自定义字段定义）
---   库内白名单字段类型、验证schema与定义版本。
+--   库内白名单字段的稳定field_id当前定义头；definition_version为语义版本，revision为CAS行修订。历史解释由使用时快照承担，精确AS23见31§28。
 CREATE TABLE IF NOT EXISTS `asset_custom_field_def` (
   `tenant_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属租户，来自可信服务上下文，不能用客户端自报值绕过授权',
   `workspace_id` VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin NOT NULL COMMENT '所属工作空间；跨域逻辑引用sparkrise.account_workspace',

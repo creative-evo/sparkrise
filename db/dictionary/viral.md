@@ -1,6 +1,6 @@
 # viral模块数据库字典
 
-日期：2026-12-15。用途：爆款素材分析与仿写。本模块16张激活表，348列。返回[数据库入口](../README.md)；[完整关系说明](../RELATIONSHIPS.md)。
+日期：2027-01-01。用途：爆款素材分析与仿写。本模块16张激活表，350列。返回[数据库入口](../README.md)；[完整关系说明](../RELATIONSHIPS.md)。
 
 本文件是冻结DDL的阅读投影；类型/NULL/默认/键来自SQL，业务规则来自字段设计源，应用规则不冒充数据库CHECK。无真实数据库连接或生产验收。字段中的JS编号与通用规则见[字段约定](../FIELD-CONVENTIONS.md)。
 
@@ -110,7 +110,7 @@
 
 **表含义**：本域内容审核/规则决策和模型证据，非安全审计总表。
 
-**逻辑定义**：DBT-067；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1991）；**字段数**：21。
+**逻辑定义**：DBT-067；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1993）；**字段数**：21。
 
 **生命周期**：版本化追加，只描述该域拥有的业务对象。
 
@@ -657,7 +657,7 @@
 
 **表含义**：受控链接/文件/文本输入及结构拆解任务。
 
-**逻辑定义**：DBT-053；**所属模块**：viral；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行470）；**字段数**：28。
+**逻辑定义**：DBT-053；**所属模块**：viral；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行470）；**字段数**：30。
 
 **生命周期**：来源/许可声明留存，URL出网受控。
 
@@ -676,13 +676,14 @@
 | `viral_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 爆款素材与分析主键；由应用生成稳定不透明ID，禁止复用显示名称 | 赋值：应用生成；非自增；规则：PK；本表规则及关联约束 | PK；UK组成列；IX组成列；FK组成列 |
 | `library_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 素材库/界面项目标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：无；可信上下文显式写入；规则：本表规则及关联约束 | UK组成列；IX组成列 |
 | `source_url` | VARCHAR(1024) | 是 | '' | 受控外部来源地址；爆款素材与分析的业务字段 | 赋值：''；规则：本表规则及关联约束 | — |
-| `import_type` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 输入形式；具体允许值见本行枚举规则 | 赋值：无；由应用显式写入；规则：允许值：link, video, text | — |
+| `import_type` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 输入形式；具体允许值见本行枚举规则 | 赋值：无；由应用显式写入；规则：允许值：url, file, text（W0 与31:151 VR-01统一；file分支用source_object_id；旧值link/video与object别名不再登记） | — |
 | `source_key` | VARCHAR(1024) | 是 | '' | 输入对象键；爆款素材与分析的业务字段 | 赋值：''；规则：本表规则及关联约束 | — |
 | `source_text` | LONGTEXT | 是 | 未声明DB默认 | 来源文本；爆款素材与分析的业务字段 | 赋值：''；规则：本表规则及关联约束 | — |
+| `source_text_type` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 输入文本类型（字幕/描述/手填/脚本文案）；仅说明来源类别，不等于已核实逐字字幕 | 赋值：NULL；规则：允许值：subtitle, description, manual, script_copy；NULL=不适用/未分类；仅import_type=text时使用，原始文案不进日志/队列/共享缓存 | — |
 | `structure_json` | JSON | 否 | 未声明DB默认 | 结构拆解结果；爆款素材与分析的业务字段；以版本化JSON schema验证，不可执行代码，不含密钥或签名URL | 赋值：无DB默认；应用按schema写入；规则：本表规则及关联约束 | — |
 | `hooks` | JSON | 否 | 未声明DB默认 | 爆点与钩子列表；爆款素材与分析的业务字段；以版本化JSON schema验证，不可执行代码，不含密钥或签名URL | 赋值：无DB默认；应用按schema写入；规则：本表规则及关联约束 | — |
 | `adapted_script` | LONGTEXT | 是 | 未声明DB默认 | 仿写脚本；爆款素材与分析的业务字段 | 赋值：''；规则：本表规则及关联约束 | — |
-| `status` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 'parsing' | 本表受控业务状态；具体允许值见本行枚举规则 | 赋值：'parsing'；规则：允许值：parsing, analyzed, rewritten, failed | — |
+| `status` | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | 否 | 'imported' | 本表受控业务状态；具体允许值见本行枚举规则 | 赋值：'imported'；规则：允许值：imported, structuring, structured, adapting, adapted, confirmed, failed, archived（对齐代码VIRAL_STATUS现状；状态机以25状态机批准为准，25尚未收录viral状态机时沿用本列） | — |
 | `degrades` | JSON | 否 | 未声明DB默认 | 降级原因列表；爆款素材与分析的业务字段；以版本化JSON schema验证，不可执行代码，不含密钥或签名URL | 赋值：无DB默认；应用按schema写入；规则：本表规则及关联约束 | — |
 | `compliance_confirmed` | TINYINT(1) | 否 | 0 | 用户是否声明合规；爆款素材与分析的业务字段 | 赋值：0；规则：只能0或1 | — |
 | `infringement_risk` | TINYINT(1) | 否 | 0 | 版权风险提示；爆款素材与分析的业务字段 | 赋值：0；规则：只能0或1 | — |
@@ -696,6 +697,7 @@
 | `workflow_run_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 本域工作流运行标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：NULL；规则：本表规则及关联约束 | IX组成列；FK组成列 |
 | `last_run_version` | BIGINT UNSIGNED | 否 | 未声明DB默认 | 已同步的运行状态版本；爆款素材与分析的业务字段 | 赋值：无；由应用显式写入；规则：非负；业务序号/版本从1开始 | — |
 | `source_object_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 来源对象清单标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：NULL；规则：本表规则及关联约束 | — |
+| `source_evidence_ref` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 逻辑引用 insight_market_evidence.evidence_id（经许可的公开市场证据来源）；跨模块逻辑引用，无跨模块FK | 赋值：NULL；规则：本表规则及关联约束 | — |
 | `current_version_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 是 | NULL | 当前有效版本标识；来源/约束见本表关系项，从明确的授权上下文取得 | 赋值：NULL；规则：本表规则及关联约束 | IX组成列；FK组成列 |
 | `deleted_at` | DATETIME(6) | 是 | NULL | 软删除时间，UTC精确到微秒；原时区另列保存 | 赋值：NULL；规则：本表规则及关联约束 | — |
 | `business_node_id` | VARCHAR(150) CHARACTER SET ascii COLLATE ascii_bin | 否 | 未声明DB默认 | 本记录资源归属/查询范围的稳定业务节点ID；不由公司/品牌名称或固定层数推断 | 赋值：无；由应用显式写入；规则：library非空则node必须非空且同库；无库的合法平台/工作空间分支两者均NULL；子记录从权威父对象继承，不能独立改归属 | IX组成列 |
@@ -734,11 +736,16 @@
 | REL-097 | `tenant_id, library_id` → [asset_library](asset.md#asset_library).`tenant_id, library_id` | N:1 |
 | REL-246 | `source_object_id` → [asset_object_manifest](asset.md#asset_object_manifest).`object_id` | N:1 |
 | REL-350 | `tenant_id, library_id, business_node_id` → [asset_business_node](asset.md#asset_business_node).`tenant_id, library_id, node_id` | N:1 |
+| REL-433 | `source_evidence_ref` → [insight_market_evidence](insight.md#insight_market_evidence).`evidence_id` | N:1 |
 
 ### 应用规则与保留边界
 
 - source_url只能由受控抓取适配器访问，协议/域/IP/重定向/大小/超时白名单；合规声明不是版权自动通过。
 - business_node_id是本库层级作用域；聚合根写入前验证当前路径/授权，子表由同域权威父对象或授权快照继承，禁止客户端单改。公司/品牌/产品由profile_kind解析。
+- import_type 与31:151 VR-01统一为 url/file/text：url 用 source_url、file 用 source_object_id、text 用 source_text；W2代码现为 url/text/object 属待整改漂移，本表不登记 object 别名。
+- status 对齐代码 VIRAL_STATUS 现值 imported/structuring/structured/adapting/adapted/confirmed/failed/archived，默认 imported（旧 parsing/analyzed/rewritten/failed 为文档漂移）；状态迁移仍以25状态机批准为准，25未收录viral状态机前按代码现值执行，archived 仅随软删 deleted_at 同写。
+- source_text_type 仅标注用户提交/授权文本类别（subtitle/description/manual/script_copy），不证明其为逐字字幕；供应商「视频脚本文案」进入 viral 须经许可与用途校验，不得自动认作字幕，原文不落日志/队列/Broker/共享缓存。
+- source_evidence_ref 仅存 insight_market_evidence.evidence_id，跨模块逻辑引用（REL-433）：使用前经 insight 受权 port 复验当前许可、未过期与本人有权，不存原响应/评论/画像；NULL 表示非市场证据来源。workflow_run_id 复用既有字段，不因 D1 202 回执改造新增run列。
 
 上列规则为设计约束，当前DDL未声明CHECK；必须由应用、唯一键/FK和相应测试共同落实。运行实现是否全部符合，未在本次文档任务验证。
 
@@ -749,7 +756,7 @@
 
 **表含义**：固定模型/提示词/来源快照的仿写和确认版本。
 
-**逻辑定义**：DBT-054；**所属模块**：viral；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行509）；**字段数**：24。
+**逻辑定义**：DBT-054；**所属模块**：viral；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行511）；**字段数**：24。
 
 **生命周期**：仅新增版本，确认hash绑定生产handoff。
 
@@ -838,7 +845,7 @@
 
 **表含义**：一份仿写修订到生产任务的幂等交接。
 
-**逻辑定义**：DBT-055；**所属模块**：viral；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行544）；**字段数**：17。
+**逻辑定义**：DBT-055；**所属模块**：viral；**初始化批次**：[ddl-DB-04.sql](../ddl-DB-04.sql)（建表说明起始行546）；**字段数**：17。
 
 **生命周期**：接收事件按版本应用，不重复创建生产任务。
 
@@ -918,7 +925,7 @@
 
 **表含义**：输入hash/修订绑定的高风险动作批准。
 
-**逻辑定义**：DBT-072；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行2022）；**字段数**：18。
+**逻辑定义**：DBT-072；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行2024）；**字段数**：18。
 
 **生命周期**：输入变更后旧批准失效，超时不能自动批准。
 
@@ -998,7 +1005,7 @@
 
 **表含义**：每次Worker领取/心跳/终结与epoch证据。
 
-**逻辑定义**：DBT-073；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行2052）；**字段数**：20。
+**逻辑定义**：DBT-073；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行2054）；**字段数**：20。
 
 **生命周期**：新尝试不覆盖旧尝试。
 
@@ -1083,7 +1090,7 @@
 
 **表含义**：单run递增序列的不可变事件，用于SSE恢复。
 
-**逻辑定义**：DBT-074；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行2085）；**字段数**：17。
+**逻辑定义**：DBT-074；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行2087）；**字段数**：17。
 
 **生命周期**：与状态同事务，不用任务consumer group分摊前端事件。
 
@@ -1164,7 +1171,7 @@
 
 **表含义**：本域任务的状态/租约/输入版本与SSE重放根。
 
-**逻辑定义**：DBT-075；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1938）；**字段数**：40。
+**逻辑定义**：DBT-075；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行1940）；**字段数**：40。
 
 **生命周期**：单域单写，epoch拒绝旧Worker提交。
 
@@ -1273,7 +1280,7 @@
 
 **表含义**：步骤精确调用输入快照/hash/版本、结果和供应商调用引用。
 
-**逻辑定义**：DBT-076；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行2115）；**字段数**：19。
+**逻辑定义**：DBT-076；**所属模块**：viral；**初始化批次**：[ddl-DB-03.sql](../ddl-DB-03.sql)（建表说明起始行2117）；**字段数**：19。
 
 **生命周期**：已提交结果幂等，本域恢复游标丢失可从step恢复。
 

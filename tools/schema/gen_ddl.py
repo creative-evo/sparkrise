@@ -3,7 +3,7 @@
 
 ## 为什么用生成器而不是手写 DDL
 
-`26` 有 **94 个表定义 / 1790 个字段 / 223 个物理 FK**。手写必然出错、
+`26` 有 **98 个表定义 / 1875 个字段 / 227 个物理 FK**。手写必然出错、
 且文档一改就失去同步。生成器保证：
 
 1. **单一来源**：`26` 是唯一字段权威，DDL 是它的投影
@@ -27,7 +27,7 @@
 
 ::
 
-    python tools/schema/gen_ddl.py                 # 生成全部 94 表
+    python tools/schema/gen_ddl.py                 # 生成全部 98 表
     python tools/schema/gen_ddl.py --batch DB-01   # 只生成 DB-01
     python tools/schema/gen_ddl.py --check         # 只校验不写文件
 """
@@ -229,7 +229,7 @@ def expand_templates(tables: list[TableDef]) -> list[TableDef]:
 def remap_fk_for_instances(fks: list[dict], templates: set[str]) -> list[dict]:
     """把模板 FK 实例化为各模块的 FK。
 
-    ``expanded_foreign_keys.json`` 里已含实例化后的 FK（223 条里的
+    ``expanded_foreign_keys.json`` 里已含实例化后的 FK（227 条里的
     asset_workflow_run 等），所以这里主要是**补全约束名**：
     文件名里的 owner/table 已正确，只需确认命名符合 §5781。
     """
@@ -241,7 +241,7 @@ def parse_template_modules() -> dict[str, list[str]]:
 
     13 个模板按模块展开成实例：``workflow_run`` → ``asset_workflow_run`` /
     ``plan_workflow_run`` / ... 文档声明展开后共 **105 个实例**，
-    加 81 个非模板表 = **186 个表位置**（与 §5781 一致）。
+    加 85 个非模板表 = **190 个表位置**（与 §5781 一致）。
     """
     text = DOC.read_text(encoding="utf-8")
     i = text.find("### 3.2")

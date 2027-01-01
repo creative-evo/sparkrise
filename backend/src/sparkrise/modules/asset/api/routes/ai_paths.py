@@ -1218,22 +1218,10 @@ async def _search_via_brandvault(
     asset_ids = sorted({str(v["asset_id"]) for vs in versions.values() for v in vs})
     tag_map: dict[str, tuple[list[str], Any]] = {}
     if (body.tags or body.date_from or body.date_to) and asset_ids:
-        from sqlalchemy import text
+        from sparkrise.modules.asset.application.brandvault_sync import asset_tag_rows
 
-        placeholders = ", ".join(f":aid{i}" for i in range(len(asset_ids)))
-        params: dict[str, Any] = {"t": scope.tenant_id}
-        for i, aid in enumerate(asset_ids):
-            params[f"aid{i}"] = aid
         async with session_scope(engine_of(request)) as db:
-            rows = (
-                await db.execute(
-                    text(
-                        "SELECT asset_id, tags, created_at FROM asset_asset "
-                        f"WHERE tenant_id = :t AND asset_id IN ({placeholders})"
-                    ),
-                    params,
-                )
-            ).mappings().all()
+            rows = await asset_tag_rows(db, tenant_id=scope.tenant_id, asset_ids=asset_ids)
         for r in rows:
             raw = r["tags"]
             if isinstance(raw, list):

@@ -67,8 +67,9 @@ class TestDdlArtifacts:
         for n in ("DB-01", "DB-02", "DB-03", "DB-04", "99-finalize"):
             names.extend(pat.findall(ddl_files[n]))
 
-        # CHG-013：新增 insight_market_call→query(REL-444) 与 insight_market_query→budget(REL-439) 两条同模块 FK（223 + 2）。
-        assert len(names) == 225, f"FK 总数 {len(names)}，应为 225"
+        # CHG-013：新增 insight_market_call→query(REL-444)、insight_market_query→budget(REL-439)、
+        # insight_market_evidence→query/call(REL-449/450) 四条同模块 FK（223 + 4）。
+        assert len(names) == 227, f"FK 总数 {len(names)}，应为 227"
         assert len(set(names)) == len(names), "存在重复约束名"
 
         bad = [

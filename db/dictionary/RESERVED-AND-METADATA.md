@@ -38,7 +38,7 @@
 
 ## 2. alembic_version：迁移工具元数据
 
-[Alembic环境](../migrations/env.py)对业务表清单比对时显式排除alembic_version；它由Alembic维护迁移版本，不在185张业务基线表、3738列或94个业务定义内。当前revision为0001_baseline。
+[Alembic环境](../migrations/env.py)对业务表清单比对时显式排除alembic_version；它由Alembic维护迁移版本，不在189张业务基线表、3823列或98个业务定义内。当前revision为0001_baseline。
 
 已只读核对uv.lock锁定Alembic1.13.3与本地同版本包的runtime/migration.py：当前env.py没有覆盖version_table/version_table_pk，工具默认模型如下。它不是五份业务DDL创建的表；实际数据库结构尚未查询，仍应部署时核SHOW CREATE。
 

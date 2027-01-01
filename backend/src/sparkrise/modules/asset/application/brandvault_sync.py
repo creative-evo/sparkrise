@@ -397,6 +397,45 @@ async def unusable_timeline_assets(session: Any, *, tenant_id: str, asset_uids: 
     return bad
 
 
-__all__ = ["asset_rights_license", "asset_uid_for", "brand_for_node", "brand_payload", "effective_license",
+async def resolve_bv_brand_id(session: Any, *, tenant_id: str, brand_id: str) -> str | None:
+    """SR 品牌节点 → 当前配置命名空间下最新的 BrandVault 远端 ``bv_brand_id``。
+
+    未同步 / 无绑定返回 ``None``（调用方决定报错文案）；SQL 属资产域。
+    """
+    from sparkrise.common.config.settings import get_settings
+
+    settings = get_settings()
+    namespace = str(getattr(settings, "brandvault_namespace_id", "") or "")
+    row = (await session.execute(text(
+        "SELECT bv_brand_id FROM asset_bv_brand_binding "
+        "WHERE tenant_id = :t AND brand_id = :b "
+        "AND (:ns = '' OR namespace_id = :ns) "
+        "ORDER BY revision DESC LIMIT 1"
+    ), {"t": tenant_id, "b": brand_id, "ns": namespace})).mappings().first()
+    if not row or not row.get("bv_brand_id"):
+        return None
+    return str(row["bv_brand_id"])
+
+
+async def asset_tag_rows(session: Any, *, tenant_id: str, asset_ids: list[str]) -> list[dict[str, Any]]:
+    """按 ``asset_id`` 取 ``tags`` 与 ``created_at``（AS-15 本地候选范围过滤用）。
+
+    SQL 留在资产域内（路由层不写裸 SQL）；调用方负责把 ``tags`` 的 JSON 文本/列表归一。
+    """
+    ids = [str(a) for a in dict.fromkeys(asset_ids) if a]
+    if not ids:
+        return []
+    placeholders = ", ".join(f":aid{i}" for i in range(len(ids)))
+    params: dict[str, Any] = {"t": tenant_id}
+    for i, aid in enumerate(ids):
+        params[f"aid{i}"] = aid
+    rows = (await session.execute(text(
+        "SELECT asset_id, tags, created_at FROM asset_asset "
+        f"WHERE tenant_id = :t AND asset_id IN ({placeholders})"
+    ), params)).mappings().all()
+    return [dict(r) for r in rows]
+
+
+__all__ = ["asset_rights_license", "asset_tag_rows", "resolve_bv_brand_id", "asset_uid_for", "brand_for_node", "brand_payload", "effective_license",
            "license_equivalent", "resolve_render_media", "unusable_timeline_assets", "ingest_object_key",
            "license_payload", "load_sync_inputs", "map_hits_to_versions", "sha_range_for", "sync_version"]
