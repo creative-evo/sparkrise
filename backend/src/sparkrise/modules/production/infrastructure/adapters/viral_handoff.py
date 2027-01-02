@@ -186,28 +186,30 @@ class ProductionViralHandoffAdapter:
 
             reservation: Any = None
             try:
-                reservation = await self._points.reserve_points(
-                    tenant_id=tenant_id,
-                    reserved_points=quote.quoted_points,
-                    source_kind="production",
-                    source_ref=str(run["run_id"]),
-                    command_id=command_id[:150],
-                    request_payload={
-                        "source": "viral.handoff",
-                        "viral_id": viral_id,
-                        "version_id": version_id,
-                        "version_hash": version_hash,
-                        "points": quote.quoted_points,
-                    },
-                )
-                await tasks.reserve_points(
-                    db,
-                    tenant_id=tenant_id,
-                    task_id=str(task["task_id"]),
-                    expected_revision=int(task["revision"]),
-                    reservation_id=reservation.reservation_id,
-                    reserved_points=quote.quoted_points,
-                )
+                if quote.quoted_points > 0:
+                    reservation = await self._points.reserve_points(
+                        tenant_id=tenant_id,
+                        reserved_points=quote.quoted_points,
+                        source_kind="production",
+                        source_ref=str(run["run_id"]),
+                        command_id=command_id[:150],
+                        request_payload={
+                            "source": "viral.handoff",
+                            "viral_id": viral_id,
+                            "version_id": version_id,
+                            "version_hash": version_hash,
+                            "points": quote.quoted_points,
+                        },
+                    )
+                    await tasks.reserve_points(
+                        db,
+                        tenant_id=tenant_id,
+                        task_id=str(task["task_id"]),
+                        expected_revision=int(task["revision"]),
+                        reservation_id=reservation.reservation_id,
+                        reserved_points=quote.quoted_points,
+                    )
+                # 点数功能关闭（0 点报价）：不冻结，任务不写预约凭据，直接提交
                 await db.commit()
             except Exception:
                 # 本域没提交成 → 把刚冻结的点数还回去（best effort）
@@ -226,7 +228,9 @@ class ProductionViralHandoffAdapter:
             "task_id": str(task["task_id"]),
             "status": str(task["status"]),
             "cost_points": int(quote.quoted_points),
-            "points_reservation_id": reservation.reservation_id,
+            "points_reservation_id": (
+                reservation.reservation_id if reservation is not None else None
+            ),
             "content_id": viral_id,
         }
         return _view(row, run_id=str(run["run_id"]), created=True)

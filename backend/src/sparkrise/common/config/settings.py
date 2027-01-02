@@ -217,6 +217,15 @@ class Settings(BaseSettings):
     market_max_execute_per_query: int = 1
     market_max_polls: int = 10
 
+    # ---- 9.4 点数功能总开关（用户 2027-01-03：点数功能先不启用）----
+    #
+    # 默认 False：全部「点数收费入口」跳过定价解析、冻结、结算、释放——
+    # 素材解析 AS-16 / 合规检查 AI-06 / 视频生成 PR-01 / 爆款交接 VR-05 均按
+    # 「未收费」受理（受理响应 cost_points=0、无预约凭据）；AC-12 报价返回
+    # cost_points=0（不拒 503）。点数账户、流水、充值订单、管理端只读查询仍
+    # 可使用。设为 true 恢复原有收费逻辑（03 §5 / 31 §12 的 E3002 冻结）。
+    points_enabled: bool = False
+
     # ---- 10. 外部依赖 ----
     provider_alias_llm: str = ""
     provider_alias_embedding: str = ""
@@ -295,6 +304,9 @@ class Settings(BaseSettings):
     #: 生产应保持 true 并使用受信 CA 签发证书（66 §18）。仅作用于 brandvault 连接，
     #: 不影响 307 成片下载目标（仍强制 HTTPS + 主机白名单校验）。
     brandvault_verify_ssl: bool = True
+    #: 自签证书信任的 CA 文件路径（如 BV 交付包的 server.crt）。非空时优先于
+    #: brandvault_verify_ssl，让自签 HTTPS 按证书受信而非直接关闭校验。
+    brandvault_ca_bundle: str = ""
     #: 单次 HTTP 调用超时（秒）；渲染是异步的，这里不是渲染时长
     brandvault_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     #: 出片轮询间隔与总上限（秒）。超时 = 可重试失败（同 request_id 重投不会重复渲染）

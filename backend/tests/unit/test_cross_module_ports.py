@@ -198,7 +198,14 @@ class TestWiring:
 
 
 class TestPointsPort:
-    """``AccountPointsPort`` 必须真的改 account 的两层余额。"""
+    """``AccountPointsPort`` 必须真的改 account 的两层余额。
+
+    本类守的是**点数功能开启时**的收费行为；用 autouse fixture 把开关视为 True。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _points_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(pp_mod, "points_enabled", lambda: True)
 
     def test_port_protocol_is_satisfied(self) -> None:
         """实现类必须**结构上**满足 Protocol（否则装配时才发现）。"""
@@ -397,7 +404,14 @@ def _generation_body(points: int = 40) -> tasks_route.CreateGenerationTaskReques
 
 
 class TestGenerationRouteFreezes:
-    """余额不足 → 拒且**任务不落库**；余额够 → 真的留下冻结行。"""
+    """余额不足 → 拒且**任务不落库**；余额够 → 真的留下冻结行。
+
+    守的是点数功能开启时的收费行为；用 autouse fixture 把开关视为 True。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _points_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(pp_mod, "points_enabled", lambda: True)
 
     def test_insufficient_points_blocks_task(
         self, monkeypatch: pytest.MonkeyPatch
@@ -858,6 +872,10 @@ def _handoff_kwargs(**over: Any) -> dict[str, Any]:
 
 
 class TestViralHandoffCreatesTask:
+    @pytest.fixture(autouse=True)
+    def _points_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(pp_mod, "points_enabled", lambda: True)
+
     def test_adapter_is_protocol_shaped(self) -> None:
         adapter = ProductionViralHandoffAdapter(object(), points=_points(_db()))
         assert isinstance(adapter, ViralHandoffPort)

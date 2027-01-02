@@ -843,7 +843,17 @@ def _edit_view(row: dict[str, Any]) -> EditVersionView:
 
 
 def _require_priced(policy_id: str | None, points: int, what: str) -> None:
-    """动作定价必须存在，否则拒绝发供应商请求（503 E0011）。"""
+    """动作定价必须存在，否则拒绝发供应商请求（503 E0011）。
+
+    点数功能关闭（``SPARKRISE_POINTS_ENABLED=false``）时不做定价闸门：
+    该功能按「未收费」受理，由执行侧按 0 点跑完。
+    """
+    from sparkrise.modules.account.infrastructure.adapters.points_port import (
+        points_enabled,
+    )
+
+    if not points_enabled():
+        return
     if not policy_id or points <= 0:
         raise PolicyNotConfiguredError(
             message=f"{what}未配置动作定价，暂不发起供应商请求",

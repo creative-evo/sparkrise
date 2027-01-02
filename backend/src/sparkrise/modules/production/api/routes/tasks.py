@@ -77,6 +77,18 @@ router = APIRouter(prefix="/api/v1/production", tags=["production"])
 
 log = get_logger("production.routes.tasks")
 
+
+def points_billing_enabled() -> bool:
+    """点数功能总开关（``SPARKRISE_POINTS_ENABLED``，默认关闭）。
+
+    关闭时 PR-01 不再冻结/校验点数、报价可按 0 点受理；只读查询照常。
+    """
+    from sparkrise.modules.account.infrastructure.adapters.points_port import (
+        points_enabled,
+    )
+
+    return points_enabled()
+
 #: 单 run 的执行上限（运营常量，不是客户契约）
 RUN_MAX_STEPS = 8
 RUN_MAX_TOKENS = 120_000
@@ -88,12 +100,16 @@ RUN_MAX_TOKENS = 120_000
 
 
 class Quote(BaseModel):
-    """报价确认。**点数只从这里来**，不接受「直接指定 cost_points」。"""
+    """报价确认。**点数只从这里来**，不接受「直接指定 cost_points」。
+
+    ``quoted_points`` 默认须为正整数；点数功能关闭时（``SPARKRISE_POINTS_ENABLED=false``）
+    AC-12 报价固定 0 点，此时允许 0（仍不接受负数）。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     pricing_policy_id: str = Field(min_length=1, max_length=150)
-    quoted_points: int = Field(gt=0)
+    quoted_points: int = Field(ge=0)
     quote_id: str | None = Field(default=None, max_length=150)
 
 
@@ -286,7 +302,7 @@ async def create_generation_task(
     tasks = GenerateTaskRepository()
     runs = WorkflowRunRepository("production")
     # 点数真账在 account：经装配好的 typed port 同步冻结（不写假 ID、不发无人消费的事件）
-    points = points_of(request)
+    points = points_of(request) if points_billing_enabled() else None
 
     async with session_scope(engine_of(request)) as db:
         run = await runs.start(
@@ -380,40 +396,44 @@ async def create_generation_task(
         # 现在：port 在自己的 UoW 里真冻结，余额不足抛
         # ``InsufficientBudgetError``（409 / ``BUDGET_EXCEEDED``）；
         # 本域事务随异常回滚，**任务行不会落库**。
-        reservation = await points.reserve_points(
-            tenant_id=scope.tenant_id,
-            reserved_points=body.quote.quoted_points,
-            source_kind="production",
-            source_ref=str(run["run_id"]),
-            command_id=key[:150],
-            request_payload={
-                "source": "production.generate",
-                "task_id": str(task["task_id"]),
-                "run_id": str(run["run_id"]),
-                "pricing_policy_id": body.quote.pricing_policy_id,
-                "points": body.quote.quoted_points,
-            },
-        )
-        reservation_id = reservation.reservation_id
-        try:
-            await tasks.reserve_points(
-                db,
+        reservation_id: str | None = None
+        if points is not None and body.quote.quoted_points > 0:
+            reservation = await points.reserve_points(
                 tenant_id=scope.tenant_id,
-                task_id=str(task["task_id"]),
-                expected_revision=as_int(task["revision"], 1),
-                reservation_id=reservation_id,
                 reserved_points=body.quote.quoted_points,
+                source_kind="production",
+                source_ref=str(run["run_id"]),
+                command_id=key[:150],
+                request_payload={
+                    "source": "production.generate",
+                    "task_id": str(task["task_id"]),
+                    "run_id": str(run["run_id"]),
+                    "pricing_policy_id": body.quote.pricing_policy_id,
+                    "points": body.quote.quoted_points,
+                },
             )
+            reservation_id = reservation.reservation_id
+        try:
+            if reservation_id is not None:
+                await tasks.reserve_points(
+                    db,
+                    tenant_id=scope.tenant_id,
+                    task_id=str(task["task_id"]),
+                    expected_revision=as_int(task["revision"], 1),
+                    reservation_id=reservation_id,
+                    reserved_points=body.quote.quoted_points,
+                )
             await db.commit()
         except Exception:
             # 本域没提交成 → 把刚冻结的点数还回去（best effort）。
             # 补偿也失败时，预约的 expires_at 到期会被 control 回收。
-            await _release_quietly(
-                points,
-                tenant_id=scope.tenant_id,
-                reservation_id=reservation_id,
-                reason="production 建任务事务失败",
-            )
+            if reservation_id is not None:
+                await _release_quietly(
+                    points,
+                    tenant_id=scope.tenant_id,
+                    reservation_id=reservation_id,
+                    reason="production 建任务事务失败",
+                )
             raise
 
     return GenerationTaskAccepted(
@@ -424,7 +444,11 @@ async def create_generation_task(
         points_reservation_id=reservation_id,
         revision=as_int(task["revision"], 1),
         accepted=True,
-        note="生成任务已受理；点数已冻结，成功结算/失败释放由 worker 驱动",
+        note=(
+            "生成任务已受理；点数已冻结，成功结算/失败释放由 worker 驱动"
+            if reservation_id is not None
+            else "生成任务已受理；点数功能未启用，本次不冻结/不扣点"
+        ),
         **run_refs("production", str(run["run_id"])),
     )
 
@@ -587,10 +611,16 @@ def _validate(body: CreateGenerationTaskRequest) -> None:
             message=f"非法 material_preference {body.material_preference}",
             reason=ReasonCode.VALIDATION_FAILED,
         )
-    if not body.quote.quoted_points:
+    if points_billing_enabled():
+        if not body.quote.quoted_points:
+            raise ValidationError(
+                message="缺少报价确认（quoted_points）",
+                reason=ReasonCode.POLICY_MISSING,
+            )
+    elif body.quote.quoted_points < 0:
         raise ValidationError(
-            message="缺少报价确认（quoted_points）",
-            reason=ReasonCode.POLICY_MISSING,
+            message="quoted_points 不能为负",
+            reason=ReasonCode.VALIDATION_FAILED,
         )
     if not body.script_revision_id:
         # 显式 Prompt 也不能绕过脚本确认

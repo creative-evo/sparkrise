@@ -72,6 +72,9 @@ x-env: &common-env
   # brandvault AI 服务（内网；留空 = 不启用，行为与接入前一致）。
   # 令牌不走 ENV：经 D1 只读挂载的 bootstrap 凭据 ``brandvault_api_token`` 提供。
   SPARKRISE_BRANDVAULT_BASE_URL: ${SPARKRISE_BRANDVAULT_BASE_URL:-}
+  # 点数功能总开关（用户 2027-01-03：先不启用；默认 false = 全部收费入口不冻结/不校验点数）
+  # 设为 true 恢复「余额不足 409 E3002」等原有收费逻辑；只读账户/流水/充值查询始终可用
+  SPARKRISE_POINTS_ENABLED: ${SPARKRISE_POINTS_ENABLED:-false}
   # Qdrant
   SPARKRISE_QDRANT_HOST: ${SPARKRISE_QDRANT_HOST:-sr-qdrant}
   SPARKRISE_QDRANT_PORT: "6333"

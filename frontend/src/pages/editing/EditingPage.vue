@@ -1095,7 +1095,10 @@ async function requestAudioQuote(kind: 'voice' | 'bgm'): Promise<void> {
       `${current.edit_id}:${current.revision}:${kind}:${voiceTag}`,
       kind,
     )
-    if (!quote.pricing_policy_id || quote.cost_points <= 0) {
+    // 点数功能关闭（默认）时 AC-12 报价固定 0 点（pricing_policy_id=points-disabled）：
+    // 0 点是合法的「未收费」报价，不能当「定价未配置」拒掉。
+    const pointsDisabled = quote.pricing_policy_id === 'points-disabled'
+    if (!quote.pricing_policy_id || (quote.cost_points <= 0 && !pointsDisabled)) {
       audioPolicyMissing.value = true
       audioPolicyDetail.value = '服务端返回的报价没有定价策略或点数为 0'
       return

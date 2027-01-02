@@ -171,7 +171,17 @@ def _code_of(fn: Any) -> str:
 
 
 class TestAcceptBillingGate:
-    """有价才受理：缺价 / 0 价 / 端口未装配都在建 run 之前拒绝。"""
+    """有价才受理：缺价 / 0 价 / 端口未装配都在建 run 之前拒绝。
+
+    点数功能默认关闭（``SPARKRISE_POINTS_ENABLED=false``）；本组用例守的是
+    **开启时的计费门禁**，统一用 autouse fixture 把开关视为 True。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _points_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from sparkrise.modules.account.infrastructure.adapters import points_port as pp
+
+        monkeypatch.setattr(pp, "points_enabled", lambda: True)
 
     async def test_no_price_is_503_e0011_and_creates_nothing(
         self, monkeypatch: pytest.MonkeyPatch

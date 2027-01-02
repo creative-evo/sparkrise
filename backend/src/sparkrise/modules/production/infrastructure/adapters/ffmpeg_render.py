@@ -90,6 +90,15 @@ from sparkrise.common.observability.logging import get_logger, log_extra
 
 log = get_logger("production.adapters.ffmpeg_render")
 
+
+def _points_billing_disabled() -> bool:
+    """点数功能关闭（``SPARKRISE_POINTS_ENABLED=false``）：渲染按 0 点执行。"""
+    from sparkrise.modules.account.infrastructure.adapters.points_port import (
+        points_enabled,
+    )
+
+    return not points_enabled()
+
 #: 任务名（与 ``production/application/tasks.py::TASK_NAME_RENDER`` 同值）。
 #: 这里不 import 那个模块：适配器不该反向依赖应用层。
 TASK_NAME_RENDER = "sr.production.render.media"
@@ -178,7 +187,7 @@ class FfmpegRenderAdapter:
         snapshot = dict(source_snapshot or {})
         images, duration, resolution, fps = self._parse_snapshot(snapshot)
         audio = self._parse_audio(snapshot)
-        actual_points = _require_points(snapshot)
+        actual_points = _require_points(snapshot, allow_zero=not _points_billing_disabled())
 
         binary = self.resolve_binary()
         out_path = self._output_path(tenant_id=tenant_id, task_id=task_id)
@@ -469,8 +478,11 @@ class FfmpegRenderAdapter:
 # ---------------------------------------------------------------------------
 
 
-def _require_points(snapshot: dict[str, Any]) -> int:
-    """结算点数：``actual_points`` 优先，其次 ``quoted_points``；都没有就报错。"""
+def _require_points(snapshot: dict[str, Any], *, allow_zero: bool = False) -> int:
+    """结算点数：``actual_points`` 优先，其次 ``quoted_points``；都没有就报错。
+
+    ``allow_zero=True``（点数功能关闭）时，缺省按 0 点执行、不报错。
+    """
     for key in ("actual_points", "quoted_points"):
         value = snapshot.get(key)
         if value is None or value == "":
@@ -488,6 +500,8 @@ def _require_points(snapshot: dict[str, Any]) -> int:
                 reason=ReasonCode.VALIDATION_FAILED,
             )
         return points
+    if allow_zero:
+        return 0
     raise ValidationError(
         message=(
             "source_snapshot 缺结算点数（actual_points / quoted_points）："

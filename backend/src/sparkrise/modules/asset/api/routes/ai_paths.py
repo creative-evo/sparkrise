@@ -143,13 +143,29 @@ INGEST_PRICING_VERSION = "asset-ingest-pricing.v1"
 INGEST_ACTION_POINTS: dict[str, int] = {}
 
 
+def _points_billing_enabled() -> bool:
+    """点数功能总开关（``SPARKRISE_POINTS_ENABLED``，默认关闭）。
+
+    关闭时 AS-16 / AI-06 不解析定价、不冻结点数、不写预约凭据；
+    ``run_executor._bill_*`` 对无预约的任务直接跳过，链路天然通。
+    """
+    from sparkrise.modules.account.infrastructure.adapters.points_port import (
+        points_enabled,
+    )
+
+    return points_enabled()
+
+
 async def _require_ingest_price(request: Request, tenant_id: str) -> int:
     """服务端解析 AS-16 的价格；没价或 0 价一律 503 ``E0011``（不伪造免费）。
 
     测试注入点优先（``INGEST_ACTION_POINTS``），否则按 account 已激活的
     ``points_quote`` 策略解析（``_pricing_of``）；不用客户端 quote，也不把
     ``max_cost`` 记成 0 就放行受理。
+    点数功能关闭时返回 0（未收费，不计价、不冻结）。
     """
+    if not _points_billing_enabled():
+        return 0
     points = INGEST_ACTION_POINTS.get(INGEST_PRICING_ACTION)
     if points is None or points <= 0:
         pricing = _pricing_of(request)
@@ -813,7 +829,10 @@ async def _require_compliance_price(request: Request, tenant_id: str) -> int:
 
     测试注入点优先（``SERVER_ACTION_POINTS``），否则按 account 已激活的
     ``points_quote`` 策略解析（GAP-03：真实定价源）。
+    点数功能关闭时返回 0（未收费，不计价、不冻结）。
     """
+    if not _points_billing_enabled():
+        return 0
     points = SERVER_ACTION_POINTS.get(COMPLIANCE_PRICING_ACTION)
     if points is None or points <= 0:
         pricing = _pricing_of(request)
@@ -1011,7 +1030,7 @@ async def create_compliance_check(
         # 且在**建 run 之前**拦下（不建 run、不冻结点数）。
         # 放在证据预检之后：缺证据是客户端能自己修的 409，缺价是能力未开通的 503。
         server_points = await _require_compliance_price(request, scope.tenant_id)
-        points = _points_of(request)
+        points = _points_of(request) if _points_billing_enabled() else None
 
         claim = await idem.begin(
             db,
@@ -1063,21 +1082,25 @@ async def create_compliance_check(
         # 冻结走 account 的 typed port（自己的 UoW，失败时本域事务整体回滚）。
         # ``reserved_points`` 只取**服务端**解析出的价：客户端 ``quote`` 只是
         # 参与幂等 hash 的输入，永远不当金额用（`31` §279「cost_points 不接受客户端赋值」）。
-        reservation = await points.reserve_points(
-            tenant_id=scope.tenant_id,
-            reserved_points=server_points,
-            source_kind="asset",
-            source_ref=run_id,
-            command_id=key[:150],
-            request_payload={
-                "source": "asset.compliance",
-                "action": COMPLIANCE_PRICING_ACTION,
-                "run_id": run_id,
-                "input_hash": input_hash,
-                "points": server_points,
-                "pricing_version": COMPLIANCE_PRICING_VERSION,
-            },
-        )
+        # 点数功能关闭时不计价、不冻结，快照里的预约字段留空（runner 跳过结算）。
+        reservation = None
+        if _points_billing_enabled():
+            points = _points_of(request)
+            reservation = await points.reserve_points(
+                tenant_id=scope.tenant_id,
+                reserved_points=server_points,
+                source_kind="asset",
+                source_ref=run_id,
+                command_id=key[:150],
+                request_payload={
+                    "source": "asset.compliance",
+                    "action": COMPLIANCE_PRICING_ACTION,
+                    "run_id": run_id,
+                    "input_hash": input_hash,
+                    "points": server_points,
+                    "pricing_version": COMPLIANCE_PRICING_VERSION,
+                },
+            )
         try:
             # 预约凭据随冻结快照一起落库：asset 侧没有点数列（不新增表/列），
             # 而 runner 必须拿到 reservation_id 才能「allow 结算 / 拒绝释放」。
@@ -1098,8 +1121,10 @@ async def create_compliance_check(
                     "run_id": run_id,
                     "revision": 1,
                     "input_hash": input_hash,
-                    "points_reservation_id": reservation.reservation_id,
-                    "points_reserved": server_points,
+                    "points_reservation_id": (
+                        reservation.reservation_id if reservation is not None else None
+                    ),
+                    "points_reserved": server_points if reservation is not None else None,
                 },
             )
             # transition(queued) 已同事务写 RunStateChanged；再投一条会让 run 跑两遍。
@@ -1115,12 +1140,13 @@ async def create_compliance_check(
         except Exception:
             # 本域没提交成（run/step/回执都不落库）→ 把刚冻结的点数还回去。
             # 不回滚就已经收了钱，会出现「有预约、没任务」的孤儿冻结。
-            await _release_quietly(
-                points,
-                tenant_id=scope.tenant_id,
-                reservation_id=reservation.reservation_id,
-                reason="asset.compliance 受理事务失败",
-            )
+            if reservation is not None:
+                await _release_quietly(
+                    points,
+                    tenant_id=scope.tenant_id,
+                    reservation_id=reservation.reservation_id,
+                    reason="asset.compliance 受理事务失败",
+                )
             raise
 
     return view
@@ -1466,21 +1492,26 @@ async def ingest_asset(
         run_id = str(run["run_id"])
         # BUG-10：有价才受理 → 建 run 后立即冻结（account 自己的 UoW），
         # reservation_id 持久化到 parse_task，runner 收尾后 settle/release。
-        points = _points_of(request)
-        reservation = await points.reserve_points(
-            tenant_id=scope.tenant_id,
-            reserved_points=server_points,
-            source_kind="asset",
-            source_ref=run_id,
-            command_id=key[:150],
-            request_payload={
-                "source": "asset.ingest",
-                "action": INGEST_PRICING_ACTION,
-                "run_id": run_id,
-                "points": server_points,
-                "pricing_version": INGEST_PRICING_VERSION,
-            },
-        )
+        # 点数功能关闭（SPARKRISE_POINTS_ENABLED=false）时不计价、不冻结点数，
+        # 预约凭据留空（run_executor 收尾对空凭据直接跳过结算）。
+        points = None
+        reservation = None
+        if _points_billing_enabled():
+            points = _points_of(request)
+            reservation = await points.reserve_points(
+                tenant_id=scope.tenant_id,
+                reserved_points=server_points,
+                source_kind="asset",
+                source_ref=run_id,
+                command_id=key[:150],
+                request_payload={
+                    "source": "asset.ingest",
+                    "action": INGEST_PRICING_ACTION,
+                    "run_id": run_id,
+                    "points": server_points,
+                    "pricing_version": INGEST_PRICING_VERSION,
+                },
+            )
         try:
             created = await tasks.create(
                 db,
@@ -1492,8 +1523,8 @@ async def ingest_asset(
                 asset_version_id=version.version_id,
                 workflow_run_id=run_id,
                 last_run_version=1,
-                points_reservation_id=reservation.reservation_id,
-                points_reserved=server_points,
+                points_reservation_id=(reservation.reservation_id if reservation is not None else None),
+                points_reserved=(server_points if reservation is not None else None),
             )
             parse_id = str(created["parse_id"])
             # 重新接单解析：上一次失败的素材主档复位为「待解析」，任务终态会再回写成败
@@ -1528,12 +1559,13 @@ async def ingest_asset(
             await db.commit()
         except Exception:
             # 本域没提交成（run/parse_task/回执都不落库）→ 把刚冻结的点数还回去。
-            await _release_quietly(
-                points,
-                tenant_id=scope.tenant_id,
-                reservation_id=reservation.reservation_id,
-                reason="asset.ingest 受理事务失败",
-            )
+            if reservation is not None:
+                await _release_quietly(
+                    points,
+                    tenant_id=scope.tenant_id,
+                    reservation_id=reservation.reservation_id,
+                    reason="asset.ingest 受理事务失败",
+                )
             raise
 
     return view

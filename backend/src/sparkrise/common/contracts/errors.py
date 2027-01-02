@@ -398,6 +398,18 @@ class PointsInsufficientError(AppError):
     default_message = "可用点数不足，请调整任务或联系管理员"
 
 
+class PointsFeatureDisabledError(AppError):
+    """E0011 点数功能未启用（503）。
+
+    ``SPARKRISE_POINTS_ENABLED=false``（默认）时，只读的「点数交易」
+    （报价/账户流水/充值/管理端查询）仍可用；任何需要冻结点数才能受理的
+    写入口返回本错误，而不是静默免费放行（``03``：未配置定价不许当成 0 点）。
+    """
+
+    code = ErrorCode.POLICY_NOT_CONFIGURED
+    default_message = "点数功能尚未启用"
+
+
 class ReviewRejectedError(AppError):
     """E3003 内容审核未通过（422）。"""
 

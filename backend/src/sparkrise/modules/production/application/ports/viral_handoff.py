@@ -74,12 +74,24 @@ def parse_handoff_quote(raw: Any) -> HandoffQuote:
             reason=ReasonCode.POLICY_MISSING,
         )
     points = raw.get("quoted_points")
+    if points == 0 and _handoff_points_disabled():
+        # 点数功能关闭（默认）：AC-12 报价固定 0 点，0 点是合法的「未收费」报价
+        return HandoffQuote(pricing_policy_id=policy_id.strip(), quoted_points=0)
     if not isinstance(points, int) or isinstance(points, bool) or points <= 0:
         raise ValidationError(
             message="quote.quoted_points 必须是正整数",
             reason=ReasonCode.VALIDATION_FAILED,
         )
     return HandoffQuote(pricing_policy_id=policy_id.strip(), quoted_points=int(points))
+
+
+def _handoff_points_disabled() -> bool:
+    """点数功能是否关闭（``SPARKRISE_POINTS_ENABLED=false``）。"""
+    from sparkrise.modules.account.infrastructure.adapters.points_port import (
+        points_enabled,
+    )
+
+    return not points_enabled()
 
 
 @runtime_checkable

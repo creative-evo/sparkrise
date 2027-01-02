@@ -513,9 +513,15 @@ class TestValidation:
     async def test_missing_price_is_503_e0011_zero_side_effects(
         self, monkeypatch: pytest.MonkeyPatch, patched: SqliteDB
     ) -> None:
-        """BUG-10：服务端定价为空（未开通）→ 503 E0011，**不建 run / 不出站**。"""
-        from sparkrise.common.contracts.errors import PolicyNotConfiguredError
+        """BUG-10：服务端定价为空（未开通）→ 503 E0011，**不建 run / 不出站**。
 
+        该门禁只在点数功能开启（``SPARKRISE_POINTS_ENABLED=true``）时生效；
+        默认关闭时 AS-16 不计价、不冻结，直接受理。
+        """
+        from sparkrise.common.contracts.errors import PolicyNotConfiguredError
+        from sparkrise.modules.account.infrastructure.adapters import points_port as pp
+
+        monkeypatch.setattr(pp, "points_enabled", lambda: True)
         monkeypatch.setattr(ai_paths, "INGEST_ACTION_POINTS", {})
         _seed(patched)
         with pytest.raises(PolicyNotConfiguredError):
@@ -523,6 +529,23 @@ class TestValidation:
         assert patched.count("asset_workflow_run") == 0
         assert patched.count("asset_parse_task") == 0
         assert patched.count("asset_outbox_event") == 0
+
+    async def test_points_disabled_accepts_without_price_or_freeze(
+        self, monkeypatch: pytest.MonkeyPatch, patched: SqliteDB
+    ) -> None:
+        """点数功能关闭（默认）：无定价、无冻结也受理，任务无预约凭据。"""
+        from sparkrise.modules.account.infrastructure.adapters import points_port as pp
+
+        monkeypatch.setattr(pp, "points_enabled", lambda: False)
+        monkeypatch.setattr(ai_paths, "INGEST_ACTION_POINTS", {})
+        _seed(patched)
+        view, _ = await _accept(_body())
+        assert view.task_id.startswith("par_")
+        assert patched.count("asset_workflow_run") == 1
+        assert patched.count("asset_parse_task") == 1
+        row = patched.fetch("asset_parse_task", parse_id=view.task_id)
+        assert row["points_reservation_id"] is None
+        assert row["points_reserved"] is None
 
 
 # ---------------------------------------------------------------------------

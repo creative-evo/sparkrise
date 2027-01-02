@@ -68,6 +68,15 @@ from sparkrise.common.storage import (
 
 log = get_logger("production.adapters.brandvault_render")
 
+
+def _points_billing_disabled() -> bool:
+    """点数功能关闭（``SPARKRISE_POINTS_ENABLED=false``）：出片按 0 点执行。"""
+    from sparkrise.modules.account.infrastructure.adapters.points_port import (
+        points_enabled,
+    )
+
+    return not points_enabled()
+
 RATIO_TO_RESOLUTION = {
     "9:16": "1080x1920",
     "3:4": "1080x1440",
@@ -195,7 +204,7 @@ class BrandvaultRenderAdapter:
             raise DependencyUnavailableError(message="出片输入未经服务端解析（缺 _trusted），拒绝执行",
                                              reason=ReasonCode.POLICY_MISSING)
         actual_points = int(trusted.get("cost_points") or 0)
-        if actual_points <= 0:
+        if actual_points <= 0 and not _points_billing_disabled():
             raise ValidationError(message="任务没有冻结点数，不能出片结算", reason=ReasonCode.VALIDATION_FAILED)
         uids = [str(u) for u in trusted.get("asset_uids") or []]
         clips = build_clips({"target_duration": snapshot.get("target_duration"),

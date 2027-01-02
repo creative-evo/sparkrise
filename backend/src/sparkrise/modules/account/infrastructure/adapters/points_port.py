@@ -31,6 +31,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sparkrise.common.contracts.errors import (
     ConflictError,
     InsufficientBudgetError,
+    PointsFeatureDisabledError,
     PointsInsufficientError,
     NotFoundError,
     ReasonCode,
@@ -62,6 +63,17 @@ _MAX_ATTEMPTS = 3
 DEFAULT_SCOPE_KIND = "tenant"
 
 
+def points_enabled() -> bool:
+    """点数功能总开关（``SPARKRISE_POINTS_ENABLED``，默认关闭）。
+
+    全部「点数收费入口」共用这一判定：关闭时调用方不再调 ``reserve_points``
+    / ``resolve_action_price`` 这类计费动作，只读的报价与账户查询照常可用。
+    """
+    from sparkrise.common.config.settings import get_settings
+
+    return bool(getattr(get_settings(), "points_enabled", False))
+
+
 class AccountPointsPort:
     """用 account 自己的仓储实现 ``PointsPort``。"""
 
@@ -86,7 +98,11 @@ class AccountPointsPort:
 
         E3002 是「客户点数不足」，不是 E0005「AI 供应商现金预算超限」——
         契约 `03` §5 明确区分，前端据错误码给不同指引（充值 vs 稍后重试）。
+        点数功能关闭时直接抛 ``PointsFeatureDisabledError``（503 E0011），
+        不允许调用方静默跳过冻结。
         """
+        if not points_enabled():
+            raise PointsFeatureDisabledError()
         amount = _positive_points(reserved_points, field="reserved_points")
         if not source_kind.strip():
             raise ValidationError(

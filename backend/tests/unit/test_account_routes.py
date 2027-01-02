@@ -589,14 +589,25 @@ class TestPointsQuote:
         assert src.count("PolicyNotConfiguredError") >= 2
 
     def test_never_returns_zero_cost(self) -> None:
-        """不许「猜 0 点」——那会让付费动作免费跑。"""
+        """不许「猜 0 点」——那会让付费动作免费跑。
+
+        唯一例外是 ``SPARKRISE_POINTS_ENABLED=false``（点数功能关闭）时的
+        显式 0 点分支：它必须由 ``points_enabled()`` 判定门控，而不是缺省回落。
+        """
         from sparkrise.modules.account.api.routes import points_quotes
 
         src = inspect.getsource(points_quotes)
-        assert not re.search(r"cost_points\s*=\s*0\b", src)
         assert not re.search(r"or\s+0\s*#.*默认", src)
         # 价格只能来自策略体
         assert 'entry.get("cost_points")' in src
+        # 0 点只允许出现在「点数功能已关闭」分支内：函数体里 ``if not points_enabled()``
+        # 判定后的分支才写 ``cost_points=0``（docstring 里的说明文字不算代码）
+        fn_src = inspect.getsource(points_quotes.create_points_quote)
+        assert "if not points_enabled():" in fn_src
+        after_gate = fn_src.split("if not points_enabled():", 1)[1]
+        assert "cost_points=0," in after_gate
+        # 判定分支之前（策略解析段）不许出现 zero 赋值
+        assert "cost_points=0" not in fn_src.split("if not points_enabled():", 1)[0].split('"""')[-1]
 
     def test_cost_not_from_client(self) -> None:
         """金额不可由客户赋值（`31` §279）。"""

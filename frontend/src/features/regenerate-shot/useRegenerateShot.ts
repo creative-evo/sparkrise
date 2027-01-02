@@ -93,7 +93,10 @@ export function useRegenerateShot(deps: UseRegenerateShotDeps) {
     try {
       // input_hash 参与签名：换了镜头/父版本就是另一份报价
       const result = await requestShotRegenQuote(`${editId}:${revision}:${shotId.value.trim()}`)
-      if (!result.pricing_policy_id || result.cost_points <= 0) {
+      // 点数功能关闭（默认）时 AC-12 报价固定 0 点，pricing_policy_id 为
+      // 'points-disabled'：此时 0 点是合法的「未收费」报价，不能当「定价未配置」拒掉。
+      const pointsDisabled = result.pricing_policy_id === 'points-disabled'
+      if (!result.pricing_policy_id || (result.cost_points <= 0 && !pointsDisabled)) {
         // 后端已拒；这里再兜一层，避免「0 点」被当成免费
         error.value = toApiError(new Error('定价未配置'))
         phase.value = 'failed'

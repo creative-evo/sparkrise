@@ -901,6 +901,48 @@ describe('局部再生：父 revision 绑定 + 无报价不提交', () => {
     wrapper.unmount()
   })
 
+  it('点数功能关闭：0 点报价（points-disabled）不再当「定价未配置」拒掉', async () => {
+    const zeroQuote = {
+      ...QUOTE,
+      cost_points: 0,
+      pricing_policy_id: 'points-disabled',
+      quote_id: 'quo-zero',
+    }
+    postMock.mockImplementation(async (path: string) =>
+      path === '/api/v1/account/points-quotes' ? zeroQuote : REGEN_ACCEPTED,
+    )
+    const { wrapper } = await mountPage()
+    await tabButton(wrapper, '局部重生成')?.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.timeline .clip')[0]?.trigger('click')
+    await flushPromises()
+    await actionButton(wrapper, '获取报价')?.trigger('click')
+    await flushPromises()
+    // 0 点报价被接受：不再显示「该动作暂未开放（定价未配置）」
+    expect(wrapper.text()).not.toContain('该动作暂未开放（定价未配置）')
+    wrapper.unmount()
+  })
+
+  it('音频重生成：点数关闭时 0 点报价不再当「定价未配置」', async () => {
+    const zeroQuote = {
+      ...QUOTE,
+      action: 'video.audio_regen',
+      cost_points: 0,
+      pricing_policy_id: 'points-disabled',
+      quote_id: 'quo-zero-audio',
+    }
+    postMock.mockImplementation(async (path: string) =>
+      path === '/api/v1/account/points-quotes' ? zeroQuote : REGEN_ACCEPTED,
+    )
+    const { wrapper } = await mountPage()
+    await tabButton(wrapper, '字幕')?.trigger('click')
+    await flushPromises()
+    await actionButton(wrapper, '重新生成配音')?.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('该动作暂未开放（定价未配置）')
+    wrapper.unmount()
+  })
+
   it('音频重生成：报价未配置 → 显示原因，不发供应商请求', async () => {
     postMock.mockRejectedValue(
       new ApiError({

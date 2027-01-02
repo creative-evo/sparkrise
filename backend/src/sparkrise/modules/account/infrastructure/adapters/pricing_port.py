@@ -28,6 +28,14 @@ class AccountPricingPort:
     async def resolve_action_price(
         self, *, tenant_id: str, action_key: str
     ) -> int | None:
+        from sparkrise.modules.account.infrastructure.adapters.points_port import (
+            points_enabled,
+        )
+
+        if not points_enabled():
+            # 点数功能关闭：不再解析「服务端定价」——调用方按未收费放行，
+            # 不对任何 action 要求定价（也不返回 0 去伪装成有价）。
+            return None
         repo = BusinessPolicyRepository()
         async with session_scope(self._engine) as db:
             active = await repo.get_active(

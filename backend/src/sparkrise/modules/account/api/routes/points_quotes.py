@@ -123,12 +123,52 @@ async def create_points_quote(
     """`AC-12`：按**已激活策略**报价，未配置动作一律 503 ``E0011``。
 
     不要求能力：只读价格不消耗任何点数，任何已登录的租户成员都可以问价。
+
+    **点数功能关闭（默认）**：报价固定 ``cost_points=0``（不需要先有激活
+    策略），调用方据此按「未收费」受理；这是唯一允许 ``0 点`` 的时期，
+    策略未配置的拒绝逻辑在开关重新打开后恢复。
     """
     from sparkrise.common.db import session_scope
+    from sparkrise.modules.account.infrastructure.adapters.points_port import (
+        points_enabled,
+    )
 
     scope = current_scope(request)
     state = request.app.state.sr
     policy_repo = BusinessPolicyRepository()
+
+    if not points_enabled():
+        ttl = _ttl_seconds(None)
+        expires_at = datetime.now(UTC) + timedelta(seconds=ttl)
+        quote_id = "quo_" + secrets.token_hex(12)
+        policy_id = "points-disabled"
+        signature = _sign_quote(
+            request,
+            {
+                "quote_id": quote_id,
+                "action": body.action,
+                "mode": body.mode,
+                "cost_points": 0,
+                "pricing_policy_id": policy_id,
+                "policy_version_no": 0,
+                "input_hash": body.input_hash,
+                "model_version_id": body.model_version_id,
+                "actor_id": scope.account_id,
+                "tenant_id": scope.tenant_id,
+                "workspace_id": scope.workspace_id,
+                "exp": int(expires_at.timestamp()),
+            },
+        )
+        return QuoteView(
+            quote_id=quote_id,
+            action=body.action,
+            cost_points=0,
+            pricing_policy_id=policy_id,
+            input_hash=body.input_hash,
+            model_version_id=body.model_version_id,
+            expires_at=expires_at,
+            signature=signature,
+        )
 
     async with session_scope(state.engine) as db:
         active = await policy_repo.get_active(

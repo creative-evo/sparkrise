@@ -288,10 +288,31 @@ class TestRenderAdapter:
             with pytest.raises(DependencyUnavailableError):
                 await _adapter(fake, InMemoryObjectStorage())(task_id="gtk_1", tenant_id=TENANT, stage="render",
                                                               source_snapshot=snap)
+        assert fake.submitted == []
+
+    async def test_zero_cost_refused_when_points_enabled(self, monkeypatch) -> None:
+        """点数功能启用时 0 点任务不能出片结算；关闭时（默认）按 0 点放行。"""
+        from types import SimpleNamespace
+
+        from sparkrise.modules.production.infrastructure.adapters import brandvault_render as br
+
+        monkeypatch.setattr(br, "_points_billing_disabled", lambda: False)
+        fake = FakeBrandvault()
         with pytest.raises(ValidationError):
             await _adapter(fake, InMemoryObjectStorage())(task_id="gtk_1", tenant_id=TENANT, stage="render",
                                                           source_snapshot=_snapshot(cost_points=0))
         assert fake.submitted == []
+
+    async def test_zero_cost_allowed_when_points_disabled(self, monkeypatch) -> None:
+        """点数功能关闭（默认）：0 点出片可提交，结算 actual_points=0。"""
+        from sparkrise.modules.production.infrastructure.adapters import brandvault_render as br
+
+        monkeypatch.setattr(br, "_points_billing_disabled", lambda: True)
+        fake = FakeBrandvault()
+        out = await _adapter(fake, InMemoryObjectStorage())(task_id="gtk_1", tenant_id=TENANT, stage="render",
+                                                           source_snapshot=_snapshot(cost_points=0))
+        assert out["settle"]["actual_points"] == 0
+        assert fake.submitted
 
     async def test_non_retryable_failure_is_validation(self) -> None:
         fake = FakeBrandvault(final={"status": "failed", "retryable": False,
