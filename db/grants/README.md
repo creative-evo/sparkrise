@@ -6,10 +6,10 @@
 -- 各账号 GRANT 条数：
 --   sr_web              196
 --   sr_control           86
---   sr_w_ic              17
---   sr_w_ip              19
---   sr_w_bc             120
---   sr_w_bp              19
---   sr_w_media           88
---   sr_w_integration     42
---   合计                  587
+--   sr_w_ic              19
+--   sr_w_ip              21
+--   sr_w_bc             122
+--   sr_w_bp              21
+--   sr_w_media           90
+--   sr_w_integration     44
+--   合计                  599

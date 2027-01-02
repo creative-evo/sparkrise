@@ -79,10 +79,29 @@ class TestModuleIsolation:
         assert any(t.startswith(f"{allowed}_") for t in tables), (
             f"{account} 应能访问 {allowed}_ 表"
         )
-        # 禁止的模块表一张都不能有
+        # 禁止的模块表一张都不能有。
+        # 例外：各 worker 在任务收尾要调 AccountPointsPort 结算/退点，仅放行
+        # 点数余额/冻结两张表（account_points_account / account_points_reservation），
+        # 其余 account_* 表（口令、账本、充值、审计等）仍禁止——CONFIG 47 §445。
+        points_tables = {"account_points_account", "account_points_reservation"}
         for mod in forbidden:
-            leaked = [t for t in tables if t.startswith(f"{mod}_") and mod != allowed]
+            leaked = [
+                t for t in tables
+                if t.startswith(f"{mod}_") and mod != allowed
+                and not (account.startswith("sr_w_") and t in points_tables)
+            ]
             assert not leaked, f"{account} 不应访问 {mod}_ 表: {leaked[:3]}"
+
+
+class TestWorkerPointsTables:
+    """worker 只能拿到点数结算/退点必需的两张 account 表（不得更多）。"""
+
+    def test_workers_have_points_tables_only(self) -> None:
+        for acc in ("sr_w_ic", "sr_w_ip", "sr_w_bc", "sr_w_bp", "sr_w_media", "sr_w_integration"):
+            acct_tables = {t for t in _granted_tables(_read(acc)) if t.startswith("account_")}
+            assert acct_tables == {"account_points_account", "account_points_reservation"}, (
+                f"{acc} 的 account_* 表应只有点数余额/冻结两张，实际 {sorted(acct_tables)}"
+            )
 
 
 class TestSensitiveTables:

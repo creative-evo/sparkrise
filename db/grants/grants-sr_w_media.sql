@@ -8,7 +8,7 @@
 --   - 43 §4.2：按实际 inventory 下发
 --
 -- **不授**：CREATE/ALTER/DROP（属 sr_migrate）、GRANT OPTION、FILE、SUPER
--- 表数：87 / 195
+-- 表数：89 / 195
 
 SET NAMES utf8mb4;
 USE `sparkrise`;
@@ -25,6 +25,10 @@ SET @sql := IF(@has > 0,
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+-- ---- account ----
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_points_account` TO 'sr_w_media'@'%';
+GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`account_points_reservation` TO 'sr_w_media'@'%';
 
 -- ---- asset ----
 GRANT SELECT, INSERT, UPDATE, DELETE ON `sparkrise`.`asset_ai_label_record` TO 'sr_w_media'@'%';

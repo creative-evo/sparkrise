@@ -79,6 +79,20 @@ INFRA_TEMPLATES: tuple[str, ...] = (
     "configuration_binding",
 )
 
+#: 各 worker 账号为了「点数三段式」第三段（结算/退点）必须能访问的 account 表。
+#:
+#: 解析（asset.parse）、合规（asset.compliance）、生成渲染（production.generate /
+#: render）、爆款交接都会在 worker 内调用 ``AccountPointsPort``（settle_points /
+#: release_points），而该适配器只读写 ``account_points_account`` 与
+#: ``account_points_reservation``。不给权限时失败任务的冻结只能等 15 分钟 TTL
+#: 由 control 回收（47 §445 实测 `1142 SELECT command denied`）。
+#: 只放这两张「点数余额/冻结」表，**不放** account_account / account_billing_record
+#: 等其余 account 表——保持最小权限边界。
+WORKER_POINTS_TABLES: tuple[str, ...] = (
+    "account_points_account",
+    "account_points_reservation",
+)
+
 #: 只授 INSERT 的表（不可变账本）
 APPEND_ONLY: tuple[str, ...] = (
     "account_security_audit",
@@ -174,6 +188,12 @@ def tables_for_account(account: str, all_tables: list[str]) -> list[str]:
     if account == "sr_web":
         for t in all_tables:
             if t.endswith("_configuration_version") or t.endswith("_configuration_binding"):
+                out.add(t)
+
+    # 各 worker 在任务收尾时要调 AccountPointsPort 结算/退点（见 WORKER_POINTS_TABLES）
+    if account.startswith("sr_w_"):
+        for t in WORKER_POINTS_TABLES:
+            if t in all_tables:
                 out.add(t)
 
     return sorted(out)

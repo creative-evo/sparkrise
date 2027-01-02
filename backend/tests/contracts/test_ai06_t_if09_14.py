@@ -722,7 +722,17 @@ class TestTIF13EvidenceGapIs409:
 
 
 class TestTIF14PricingBoundary:
-    """T-IF14 缺有效报价或 0 点策略返 E0011 不伪造免费；allow 结果才结算。"""
+    """T-IF14 缺有效报价或 0 点策略返 E0011 不伪造免费；allow 结果才结算。
+
+    本类守的是**点数功能开启时**的定价门禁（``SPARKRISE_POINTS_ENABLED=true``）；
+    默认关闭时 AI-06 不计价、不冻结，由 test_points_feature_switch 覆盖。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _points_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from sparkrise.modules.account.infrastructure.adapters import points_port as pp
+
+        monkeypatch.setattr(pp, "points_enabled", lambda: True)
 
     async def test_missing_price_is_503_e0011_without_side_effects(
         self, monkeypatch: pytest.MonkeyPatch, db: SqliteDB
