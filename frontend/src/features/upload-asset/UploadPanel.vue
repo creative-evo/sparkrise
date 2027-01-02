@@ -45,7 +45,11 @@ const PHASE_LABEL: Record<UploadPhase, string> = {
   uploading: '上传中',
   completing: '服务端校验',
   registering: '登记素材',
-  'awaiting-parse': '已上传，等待解析',
+  'awaiting-parse': '已上传，准备解析',
+  ingesting: '提交 AI 解析',
+  parsing: 'AI 解析中',
+  parsed: 'AI 解析完成',
+  'parse-failed': 'AI 解析失败',
   duplicate: '内容重复，未重复登记',
   'register-failed': '字节已上传，素材未登记',
   rejected: '已拒绝（本地校验未通过）',
@@ -83,6 +87,8 @@ const hasFinished = computed(() =>
   props.rows.some(
     (row) =>
       row.phase === 'awaiting-parse' ||
+      row.phase === 'parsed' ||
+      row.phase === 'parse-failed' ||
       row.phase === 'duplicate' ||
       row.phase === 'register-failed' ||
       row.phase === 'failed' ||
@@ -107,7 +113,7 @@ defineExpose({ openPicker })
 
     <p class="sr-muted upload__hint">
       上传是私有直传：浏览器拿到短签名地址后直接把文件发给对象存储，文件不经过应用服务器。
-      这里的进度只表示**已传字节**；是否可检索由服务端解析决定，不要以进度条当成解析完成。
+      这里的进度只表示**已传字节**；登记为素材后会自动提交 AI 解析，解析结果以任务状态为准。
     </p>
 
     <p v-if="props.targetLabel" class="sr-muted upload__target">
@@ -139,6 +145,13 @@ defineExpose({ openPicker })
           max="100"
           :aria-label="`${row.name} 已传字节`"
         />
+        <progress
+          v-else-if="row.phase === 'parsing'"
+          class="upload__bar"
+          :value="row.parseProgress ?? 0"
+          max="100"
+          :aria-label="`${row.name} 解析进度`"
+        />
         <div class="upload__progress-text">
           <span v-if="row.phase === 'uploading'">
             已传 {{ formatBytes(row.loadedBytes) }} / {{ formatBytes(row.sizeBytes) }}
@@ -148,8 +161,15 @@ defineExpose({ openPicker })
           </span>
           <span v-else-if="row.phase === 'completing'">服务端比对大小与指纹…</span>
           <span v-else-if="row.phase === 'registering'">登记素材主档…</span>
-          <span v-else-if="row.phase === 'awaiting-parse'" class="upload__done">
-            已上传并登记为素材，等待解析（服务端校验依据：{{ row.verifiedSource || '未回报' }}）
+          <span v-else-if="row.phase === 'awaiting-parse'">
+            已上传并登记为素材，准备提交 AI 解析（服务端校验依据：{{ row.verifiedSource || '未回报' }}）
+          </span>
+          <span v-else-if="row.phase === 'ingesting'">正在提交 AI 解析任务…</span>
+          <span v-else-if="row.phase === 'parsing'">
+            AI 解析中{{ row.parseStage ? ` · ${row.parseStage}` : '' }}{{ typeof row.parseProgress === 'number' ? ` · ${row.parseProgress}%` : '' }}
+          </span>
+          <span v-else-if="row.phase === 'parsed'" class="upload__done">
+            AI 解析完成（服务端校验依据：{{ row.verifiedSource || '未回报' }}）
           </span>
           <span v-else-if="row.phase === 'duplicate'" class="sr-muted">
             已上传，但内容与该节点下已有素材相同，未重复登记
@@ -164,13 +184,13 @@ defineExpose({ openPicker })
 
         <div class="sr-row upload__actions">
           <Button
-            v-if="row.phase === 'failed' || row.phase === 'rejected' || row.phase === 'register-failed'"
+            v-if="row.phase === 'failed' || row.phase === 'rejected' || row.phase === 'register-failed' || row.phase === 'parse-failed'"
             @click="emit('retry', row.id)"
           >
-            {{ row.phase === 'register-failed' ? '只重试登记' : '重试' }}
+            {{ row.phase === 'register-failed' ? '只重试登记' : row.phase === 'parse-failed' ? '重试解析' : '重试' }}
           </Button>
           <Button
-            v-if="row.phase === 'awaiting-parse' || row.phase === 'duplicate' || row.phase === 'register-failed' || row.phase === 'failed' || row.phase === 'rejected'"
+            v-if="row.phase === 'awaiting-parse' || row.phase === 'parsed' || row.phase === 'parse-failed' || row.phase === 'duplicate' || row.phase === 'register-failed' || row.phase === 'failed' || row.phase === 'rejected'"
             variant="ghost"
             @click="emit('remove', row.id)"
           >

@@ -341,7 +341,7 @@ describe('素材网格：next_cursor 是唯一的分页真值', () => {
 })
 
 describe('上传面板：传完 ≠ 已解析', () => {
-  it('awaiting-parse 显示「等待解析」，绝不出现「已完成」', () => {
+  it('awaiting-parse 显示「准备提交解析」，绝不出现「已完成」', () => {
     const rows: UploadRow[] = [
       {
         id: 'row-1',
@@ -354,9 +354,56 @@ describe('上传面板：传完 ≠ 已解析', () => {
       },
     ]
     const wrapper = mount(UploadPanel, { props: { rows, canManage: true } })
-    expect(wrapper.text()).toContain('等待解析')
+    expect(wrapper.text()).toContain('准备提交 AI 解析')
     expect(wrapper.text()).toContain('head')
     expect(wrapper.text()).not.toContain('已完成')
+    wrapper.unmount()
+  })
+
+  it('parsing 显示真实进度，parsed 才显示解析完成', () => {
+    const rows: UploadRow[] = [
+      {
+        id: 'row-3',
+        name: 'clip.mp4',
+        sizeBytes: 2048,
+        phase: 'parsing',
+        loadedBytes: 2048,
+        attempt: 1,
+        parseProgress: 40,
+        parseStage: 'probe',
+      },
+    ]
+    const wrapper = mount(UploadPanel, { props: { rows, canManage: true } })
+    expect(wrapper.text()).toContain('AI 解析中')
+    expect(wrapper.text()).toContain('probe')
+    expect(wrapper.text()).toContain('40%')
+    wrapper.unmount()
+
+    const doneWrapper = mount(UploadPanel, {
+      props: {
+        rows: [{ ...rows[0]!, phase: 'parsed', parseProgress: 100, parseStage: 'done' }],
+        canManage: true,
+      },
+    })
+    expect(doneWrapper.text()).toContain('AI 解析完成')
+    doneWrapper.unmount()
+  })
+
+  it('parse-failed 显示失败原因并给「重试解析」按钮', () => {
+    const rows: UploadRow[] = [
+      {
+        id: 'row-4',
+        name: 'clip.mp4',
+        sizeBytes: 2048,
+        phase: 'parse-failed',
+        loadedBytes: 2048,
+        attempt: 1,
+        errorMessage: 'AI 解析失败（transcript_empty）',
+      },
+    ]
+    const wrapper = mount(UploadPanel, { props: { rows, canManage: true } })
+    expect(wrapper.text()).toContain('transcript_empty')
+    expect(wrapper.text()).toContain('重试解析')
     wrapper.unmount()
   })
 

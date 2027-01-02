@@ -59,6 +59,10 @@ export type UploadPhase =
   | 'completing'
   | 'registering'
   | 'awaiting-parse'
+  | 'ingesting'
+  | 'parsing'
+  | 'parsed'
+  | 'parse-failed'
   | 'duplicate'
   | 'register-failed'
   | 'rejected'
@@ -70,6 +74,10 @@ export const UPLOAD_ENDPOINTS = {
     `/api/v1/asset/upload-intents/${encodeURIComponent(intentId)}/completion`,
   /** `AS-40`：首次登记素材主档（201；同 intent 重放 200 原档）。 */
   assets: '/api/v1/asset/assets',
+  /** `AS-16`：素材入库接单（202）；登记主档后由队列自动提交解析。 */
+  ingest: '/api/v1/ai/assets/ingest',
+  /** `AI-03`：解析任务状态（轮询）。 */
+  task: (taskId: string) => `/api/v1/ai/tasks/${encodeURIComponent(taskId)}`,
 } as const
 
 /**

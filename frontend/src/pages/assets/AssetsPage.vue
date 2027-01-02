@@ -188,7 +188,7 @@ const showRecycle = ref(false)
 const STAT_CARDS = [
   { key: '', label: '项目素材总数', dot: '#6c4cf6' },
   { key: 'ready', label: '已入 RAG 向量库', dot: '#1ea87b' },
-  { key: 'pending', label: 'AI 解析中', dot: '#e8992d' },
+  { key: 'pending', label: '待解析', dot: '#e8992d' },
   { key: 'failed', label: '解析失败（需处理）', dot: '#e25252' },
 ] as const
 
@@ -1652,7 +1652,19 @@ const uploadPanel = ref<{ openPicker: () => void } | null>(null)
 const uploadQueue = useUploadQueue({
   api,
   resolveBusinessNodeId: () => uploadTargetNodeId.value,
+  // 解析任务进入终态后刷新列表：素材状态以服务端为准，前端不自行改本地行
+  onParseSettled: () => refreshAssetViews(),
 })
+
+/** 统一刷新素材相关查询（上传完成、解析终态、手动开始解析后都用它）。 */
+function refreshAssetViews(): void {
+  void listQuery.refetch()
+  void catalogQuery.refetch()
+  void nodesQuery.refetch()
+  if (selectedId.value) {
+    void detailQuery.refetch()
+  }
+}
 
 function startUpload(): void {
   // 不可上传时把原因**说出来**：之前直接 return，用户只看到按钮「点了没反应”。
@@ -1689,10 +1701,8 @@ watch(
   () => uploadQueue.createdAssetIds.value.length,
   (count) => {
     if (count > 0) {
-      void listQuery.refetch()
-      void catalogQuery.refetch()
       // D-4：新登记素材会让节点子树 asset_count 变化，同步刷新统计卡来源。
-      void nodesQuery.refetch()
+      refreshAssetViews()
     }
   },
 )
@@ -1764,6 +1774,33 @@ const retrySummary = computed(() => {
   return `本轮重试 ${list.length} 条：受理 ${accepted} 条，未受理 ${list.length - accepted} 条`
 })
 
+/** 手动开始/重试解析后的后台轮询：终态后刷新列表（不阻塞重试按钮）。 */
+const parseWatchers = new Set<string>()
+async function watchParseTask(assetId: string, taskId: string): Promise<void> {
+  if (parseWatchers.has(assetId)) {
+    return
+  }
+  parseWatchers.add(assetId)
+  try {
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      try {
+        const view = await api.get<{ status: string }>(
+          `/api/v1/ai/tasks/${encodeURIComponent(taskId)}`,
+        )
+        if (view.status === 'ready' || view.status === 'failed') {
+          refreshAssetViews()
+          return
+        }
+      } catch {
+        // 单次查询失败不打断轮询：任务仍在跑，下一次再查；用户也可手动刷新
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+  } finally {
+    parseWatchers.delete(assetId)
+  }
+}
+
 async function requestParseRetry(asset: AssetView): Promise<RetryOutcome> {
   const name = assetName(asset)
   const assetId = asset.asset_id
@@ -1786,6 +1823,7 @@ async function requestParseRetry(asset: AssetView): Promise<RetryOutcome> {
       },
       { idempotencyKey: commandId },
     )
+    void watchParseTask(assetId, accepted.task_id)
     return { assetId, name, ok: true, taskId: accepted.task_id }
   } catch (error) {
     if (error instanceof ApiError) {
@@ -2489,8 +2527,8 @@ onBeforeUnmount(() => {
           <div>
             <h3>解析任务列表</h3>
             <div class="sub">
-              AI 解析中 ({{ stats.pending }}) / 成功 ({{ stats.ready }}) / 失败 ({{ stats.failed }})
-              三态管理，解析成功后自动写入 RAG 向量库
+              待解析 ({{ stats.pending }}) / 成功 ({{ stats.ready }}) / 失败 ({{ stats.failed }})
+              上传登记后自动提交解析；解析成功后自动写入 RAG 向量库
             </div>
           </div>
           <button
@@ -2544,16 +2582,16 @@ onBeforeUnmount(() => {
                 <td>v{{ asset.version }}</td>
                 <td class="right">
                   <button
-                    v-if="asset.status === 'failed'"
+                    v-if="asset.status === 'failed' || asset.status === 'pending'"
                     type="button"
                     class="link"
                     :class="{ disabled: retryBusy || Boolean(retryBlockedReason) }"
                     :disabled="retryBusy || Boolean(retryBlockedReason)"
-                    :data-testid="`asset-retry-${asset.asset_id}`"
-                    :title="retryBlockedReason || RETRY_MECHANISM"
+                    :data-testid="asset.status === 'failed' ? `asset-retry-${asset.asset_id}` : `asset-start-parse-${asset.asset_id}`"
+                    :title="retryBlockedReason || (asset.status === 'pending' ? '按素材当前版本提交 AI 解析' : RETRY_MECHANISM)"
                     @click="retryOne(asset)"
                   >
-                    {{ retryingAssetId === asset.asset_id ? '重试中…' : '重试' }}
+                    {{ retryingAssetId === asset.asset_id ? (asset.status === 'failed' ? '重试中…' : '提交中…') : (asset.status === 'failed' ? '重试' : '开始解析') }}
                   </button>
                   <button type="button" class="link" @click="selectAsset(asset.asset_id)">查看</button>
                 </td>

@@ -16,7 +16,7 @@ import type { AssetView } from '@/shared/api/types'
 
 /** `asset_asset.status` → 中文（后端枚举见 `asset/domain/entities.py`）。 */
 const STATUS_LABEL: Record<string, string> = {
-  pending: '解析中',
+  pending: '待解析',
   ready: '成功',
   failed: '失败',
   deleted: '已删除',
@@ -91,7 +91,7 @@ export const CAT_TABS: readonly { key: string; value: string }[] = [
 export const STATUS_OPTIONS: readonly { label: string; value: string }[] = [
   { label: '全部状态', value: '' },
   { label: '成功', value: 'ready' },
-  { label: '解析中', value: 'pending' },
+  { label: '待解析', value: 'pending' },
   { label: '失败', value: 'failed' },
 ]
 
