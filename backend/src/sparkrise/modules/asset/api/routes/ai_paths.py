@@ -1178,6 +1178,44 @@ async def search_assets(body: SearchRequest, request: Request) -> SearchResponse
     return await _search_via_brandvault(body, request, scope, client)
 
 
+class ShotcardsView(BaseModel):
+    """BV 镜头卡（``files`` 值为相对路径：SHOTS.md / timeline.md / shots/NNN.md）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    asset_uid: str
+    shots: int = 0
+    files: dict[str, str] = Field(default_factory=dict)
+
+
+@router.get("/assets/{asset_uid}/shotcards", response_model=ShotcardsView)
+async def get_asset_shotcards(asset_uid: str, request: Request) -> ShotcardsView:
+    """镜头卡（供脚本生成用的镜头描述）：代理 BV ``GET /ai/assets/{uid}/shotcards``。
+
+    ``{asset_uid}`` 是 **BV 素材 UID**（``ast_<sha256[:32]>``，AS-15 检索命中里返回），
+    不是 SR 的 ``asset_id``。brandvault 未配置时 503（能力未就绪，不是「没有镜头卡」）。
+    """
+    scope = current_scope(request)
+    scope.require(Capability.ASSET_MANAGE)
+
+    from sparkrise.common.config.settings import get_settings
+    from sparkrise.common.providers.brandvault import (
+        BrandvaultClient,
+        brandvault_config_problem,
+    )
+
+    settings = get_settings()
+    problem = brandvault_config_problem(settings)
+    if problem is not None:
+        raise not_implemented("镜头卡", f"brandvault 未配置（{problem}）")
+    result = await BrandvaultClient(settings).get_shotcards(asset_uid)
+    return ShotcardsView(
+        asset_uid=str(result.get("asset_uid") or asset_uid),
+        shots=int(result.get("shots") or 0),
+        files={str(k): str(v) for k, v in (result.get("files") or {}).items()},
+    )
+
+
 #: AS-15 ``asset_type`` → brandvault 检索单元 ``kind``
 _KIND_BY_ASSET_TYPE = {"video": "shot", "image": "image", "logo": "image", "audio": "audio"}
 

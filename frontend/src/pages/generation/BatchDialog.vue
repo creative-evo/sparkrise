@@ -110,11 +110,23 @@ async function refresh() {
       <div v-if="result" class="result">
         <p>batch_id：{{ result.batch_id }} · generated：{{ result.generated }}</p>
         <p v-if="result.shortfall_reason" class="hint">{{ result.shortfall_reason }}</p>
+        <p v-if="result.status_counts && Object.keys(result.status_counts).length">
+          状态统计：
+          <span v-for="(count, status) in result.status_counts" :key="status">{{ status }}={{ count }} </span>
+        </p>
         <ul>
           <li v-for="v in result.variants" :key="v.index">
             #{{ v.index }} — edit_id：{{ v.edit_id || '（未提交）' }} · status：{{ v.status || '-' }}
           </li>
         </ul>
+        <template v-if="result.rejected_candidates && result.rejected_candidates.length">
+          <h4>被拒候选（{{ result.rejected_candidates.length }} 条）</h4>
+          <ul>
+            <li v-for="(item, index) in result.rejected_candidates" :key="index">
+              槽位 {{ item.slot ?? '-' }} · {{ item.clip_key ?? '-' }}：{{ item.reason ?? '' }}
+            </li>
+          </ul>
+        </template>
       </div>
     </dialog>
   </div>

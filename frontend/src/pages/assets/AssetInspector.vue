@@ -19,7 +19,7 @@ import { useContextStore } from '@/app/providers/context'
 import { useSessionStore } from '@/app/providers/session'
 import { api } from '@/app/providers/http'
 import { scopedQueryKey } from '@/app/providers/query'
-import { ApiError } from '@/shared/api/errors'
+import { ApiError, toApiError } from '@/shared/api/errors'
 import { newIdempotencyKey } from '@/shared/api/idempotency'
 import { CAPABILITY } from '@/shared/api/types'
 import type {
@@ -32,6 +32,7 @@ import type {
   Page,
   Revision,
 } from '@/shared/api/types'
+import { bvAssetUidOf, getAssetShotcards, type ShotcardsView } from '@/features/shotcard/api'
 import { formatBytes } from '@/features/upload-asset/validate'
 import { createAssetUploader, describeUploadError } from '@/features/upload-asset/uploader'
 import { formatDateTime } from '@/shared/lib/dates'
@@ -201,6 +202,35 @@ function resetTo(asset: AssetView | null): void {
 }
 
 watch(() => props.asset, (asset) => resetTo(asset), { immediate: true })
+
+// 镜头卡（BrandVault）：切换选中素材时清空上一次结果，避免把 A 的镜头卡展示给 B。
+const shotcards = ref<ShotcardsView | null>(null)
+const shotcardsLoading = ref(false)
+const shotcardsError = ref('')
+watch(
+  () => props.asset?.asset_id,
+  () => {
+    shotcards.value = null
+    shotcardsError.value = ''
+  },
+)
+
+async function loadShotcards() {
+  const uid = props.asset?.brandvault_asset_uid || bvAssetUidOf(props.asset?.sha256_hex)
+  if (!uid) {
+    shotcardsError.value = '该素材缺少 sha256，无法定位 BrandVault 镜头卡'
+    return
+  }
+  shotcardsLoading.value = true
+  shotcardsError.value = ''
+  try {
+    shotcards.value = await getAssetShotcards(uid)
+  } catch (e) {
+    shotcardsError.value = toApiError(e as ApiError).message
+  } finally {
+    shotcardsLoading.value = false
+  }
+}
 
 const dirtyChecker = () => metaDirty.value || brandDirty.value
 onMounted(() => context.registerDirty('素材详情与品牌档案', dirtyChecker))
@@ -551,6 +581,23 @@ const shape = computed(() => {
           <div><dt>创建</dt><dd>{{ formatDateTime(props.asset.created_at) }}</dd></div>
           <div><dt>更新</dt><dd>{{ formatDateTime(props.asset.updated_at) }}</dd></div>
         </dl>
+
+        <!-- 镜头卡（BrandVault）：给脚本生成用的镜头描述；BV 未配置时接口 503，如实显示 -->
+        <section class="insp-section">
+          <div class="insp-section-head">
+            <h4>镜头卡（BrandVault）</h4>
+            <Button variant="ghost" :loading="shotcardsLoading" @click="loadShotcards">
+              {{ shotcardsLoading ? '读取中…' : '查看镜头卡' }}
+            </Button>
+          </div>
+          <p v-if="shotcardsError" class="field-error">{{ shotcardsError }}</p>
+          <template v-if="shotcards">
+            <p class="small muted">共 {{ shotcards.shots }} 个镜头 · {{ shotcards.asset_uid }}</p>
+            <ul v-if="Object.keys(shotcards.files).length">
+              <li v-for="(path, name) in shotcards.files" :key="name">{{ name }}：{{ path }}</li>
+            </ul>
+          </template>
+        </section>
 
         <!-- 三类标签分开：手工 / AI / 项目，不能混成一个池子 -->
         <div class="tags-block">

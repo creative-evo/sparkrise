@@ -15,8 +15,10 @@ from sparkrise.common.observability import metrics
 _BV_OPERATIONS: frozenset[str] = frozenset(
     {
         "health", "upsert_brand", "ingest", "get_task", "get_asset",
-        "search", "check_compliance", "submit_edit", "get_edit",
+        "get_shotcards", "search", "check_compliance", "submit_edit", "get_edit",
         "download_video", "download_subtitles", "submit_batch", "get_batch",
+        "submit_studio", "get_studio", "resume_studio", "download_keyframes",
+        "submit_plan", "get_plan",
     }
 )
 

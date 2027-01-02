@@ -534,6 +534,8 @@ export interface AssetView {
   revision: Revision
   created_at: string
   updated_at: string
+  /** BrandVault 素材 UID（`ast_<sha256[:32]>`），镜头卡接口用；旧响应可能没有。 */
+  brandvault_asset_uid?: string | null
 }
 
 /** `AS-39` 不可变版本（预览仍需 `AS-27` 重新授权，不能直接拿地址）。 */

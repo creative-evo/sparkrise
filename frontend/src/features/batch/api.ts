@@ -44,8 +44,13 @@ export interface BatchVariant {
 
 export interface EditBatchView {
   batch_id: string
+  requested?: number | null
   generated: number
   shortfall_reason?: string | null
+  pool_sizes?: Record<string, unknown> | null
+  rejected_candidates?: Array<Record<string, unknown>>
+  diversity?: Record<string, unknown> | null
+  status_counts?: Record<string, number> | null
   variants: BatchVariant[]
 }
 

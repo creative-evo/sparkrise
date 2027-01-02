@@ -63,6 +63,7 @@ import type {
 } from '@/shared/api/types'
 import { errorCodeLabel } from '@/shared/lib/errorLabels'
 import BatchDialog from './BatchDialog.vue'
+import BriefPlanDialog from './BriefPlanDialog.vue'
 import StudioDialog from './StudioDialog.vue'
 import { getScriptRevision, listContentItems, listPlans } from '@/features/plan-calendar/api'
 import {
@@ -945,6 +946,7 @@ onBeforeRouteLeave(() => {
           {{ quotePending ? '获取报价中…' : submitting ? '提交中…' : '提交生成任务' }}
         </button>
         <BatchDialog />
+        <BriefPlanDialog />
         <StudioDialog />
       </div>
     </header>

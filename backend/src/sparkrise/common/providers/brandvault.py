@@ -87,13 +87,14 @@ class BrandvaultClient:
         self._timeout = float(settings.brandvault_timeout_seconds)
         self._transport = transport
         self._verify = bool(getattr(settings, "brandvault_verify_ssl", True))
+        self._ca_bundle = str(getattr(settings, "brandvault_ca_bundle", "") or "").strip()
         self._download_prefix = getattr(settings, "brandvault_download_prefix", "")
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url=self._base, timeout=httpx.Timeout(self._timeout), transport=self._transport,
             headers={"Authorization": f"Bearer {self._token}"}, follow_redirects=False,
-            verify=self._verify,
+            verify=self._ca_bundle or self._verify,
         )
 
     async def _request(self, method: str, path: str, *, json: Any = None) -> dict[str, Any]:
@@ -133,6 +134,10 @@ class BrandvaultClient:
     async def get_asset(self, asset_uid: str) -> dict[str, Any]:
         return await self._request("GET", f"/ai/assets/{_safe_segment(asset_uid, 'asset_uid')}")
 
+    async def get_shotcards(self, asset_uid: str) -> dict[str, Any]:
+        """镜头卡（供脚本生成用的镜头描述）。``asset_uid`` 是 BV 素材 UID（``ast_<sha256[:32]>``）。"""
+        return await self._request("GET", f"/ai/assets/{_safe_segment(asset_uid, 'asset_uid')}/shotcards")
+
     # ------------------------------------------------------------ 检索
     async def search(self, body: dict[str, Any]) -> dict[str, Any]:
         return await self._request("POST", "/ai/search", json=body)
@@ -168,13 +173,42 @@ class BrandvaultClient:
         """AI 短片任务状态轮询。``stage``/``status``/``output`` 原样透传。"""
         return await self._request("GET", f"/ai/studio/{_safe_segment(job_id, 'job_id')}")
 
+    async def resume_studio(self, job_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """门禁（``needs_human``/``failed``）确认后继续 / 调高预算（契约 §12.1）。"""
+        return await self._request("POST", f"/ai/studio/{_safe_segment(job_id, 'job_id')}/resume",
+                                   json=body or {})
+
+    async def download_studio_video(self, job_id: str) -> str:
+        """下载短片成片 mp4 到临时文件（返回路径，调用方负责删除）。"""
+        return await self._download(job_id, "studio", "video", "bv-studio-", ".mp4")
+
+    async def download_studio_keyframes(self, job_id: str) -> str:
+        """下载关键帧拼图 jpg 到临时文件（返回路径，调用方负责删除）。"""
+        return await self._download(job_id, "studio", "keyframes", "bv-kf-", ".jpg")
+
+    async def download_studio_subtitles(self, job_id: str) -> str | None:
+        """下载短片字幕 srt；无字幕（404）返回 None。"""
+        try:
+            return await self._download(job_id, "studio", "subtitles", "bv-srt-", ".srt")
+        except NotFoundError:
+            return None
+
+    # ------------------------------------------------------------ 脚本规划（briefs/plan）
+    async def submit_plan(self, body: dict[str, Any]) -> dict[str, Any]:
+        """一句话需求 → 多候选脚本 + 审批卡（契约 §12.2）。202 后轮询 ``get_plan``。"""
+        return await self._request("POST", "/ai/briefs/plan", json=body)
+
+    async def get_plan(self, plan_id: str) -> dict[str, Any]:
+        """脚本规划结果轮询。``card``/``candidates`` 原样透传。"""
+        return await self._request("GET", f"/ai/briefs/plan/{_safe_segment(plan_id, 'plan_id')}")
+
     async def download_edit_video(self, edit_id: str) -> str:
         """B09：流式下载成片到临时文件，返回路径（调用方负责删除）。
 
         brandvault 用本地存储时直接回文件；用 OSS 时 307 到签名 URL——
         跟随一次受控重定向（校验 HTTPS 与主机，不再带我们的令牌）。
         """
-        return await self._download(edit_id, "video", "bv-edit-", ".mp4")
+        return await self._download(edit_id, "edits", "video", "bv-edit-", ".mp4")
 
     async def download_edit_subtitles(self, edit_id: str) -> str | None:
         """B10：下载字幕 srt；无字幕（404）返回 None（66 §23.2：404 表示无字幕）。
@@ -182,18 +216,18 @@ class BrandvaultClient:
         注意：``subtitles_object_key`` 已声明存在却取不到时，调用方待核而非当作无需字幕。
         """
         try:
-            return await self._download(edit_id, "subtitles", "bv-srt-", ".srt")
+            return await self._download(edit_id, "edits", "subtitles", "bv-srt-", ".srt")
         except NotFoundError:
             return None
 
-    async def _download(self, edit_id: str, kind: str, prefix: str, suffix: str) -> str:
-        edit_id = _safe_segment(edit_id, "edit_id")
+    async def _download(self, resource_id: str, base: str, kind: str, prefix: str, suffix: str) -> str:
+        resource_id = _safe_segment(resource_id, f"{base}_id")
+        url = f"/ai/{base}/{resource_id}/{kind}"
         fd, path = tempfile.mkstemp(prefix=prefix, suffix=suffix)
         os.close(fd)
         ok = False
         try:
             async with self._client() as client:
-                url = f"/ai/edits/{edit_id}/{kind}"
                 async with client.stream("GET", url) as resp:
                     if resp.status_code == 307 and resp.headers.get("location"):
                         target = resp.headers["location"]
@@ -202,9 +236,9 @@ class BrandvaultClient:
                                                      transport=self._transport,
                                                      follow_redirects=False) as plain, \
                                 plain.stream("GET", target) as redirected:
-                            await _save(redirected, path, f"/ai/edits/{edit_id}/{kind}")
+                            await _save(redirected, path, url)
                     else:
-                        await _save(resp, path, f"/ai/edits/{edit_id}/{kind}")
+                        await _save(resp, path, url)
             ok = True
             return path
         except httpx.HTTPError as exc:
@@ -273,6 +307,8 @@ def _operation_of(method: str, path: str) -> str:
     if p.startswith("/ai/tasks/"):
         return "get_task"
     if p.startswith("/ai/assets/"):
+        if p.endswith("/shotcards"):
+            return "get_shotcards"
         return "get_asset"
     if p == "/ai/search":
         return "search"
@@ -290,6 +326,18 @@ def _operation_of(method: str, path: str) -> str:
         return "submit_batch"
     if p.startswith("/ai/edit-batches/"):
         return "get_batch"
+    if p == "/ai/studio":
+        return "submit_studio"
+    if p.endswith("/resume"):
+        return "resume_studio"
+    if p.endswith("/keyframes"):
+        return "download_keyframes"
+    if p.startswith("/ai/studio/"):
+        return "get_studio"
+    if p == "/ai/briefs/plan":
+        return "submit_plan"
+    if p.startswith("/ai/briefs/plan/"):
+        return "get_plan"
     return "other"
 
 

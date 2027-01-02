@@ -62,13 +62,22 @@ class CreateEditBatchRequest(BaseModel):
 
 
 class EditBatchView(BaseModel):
-    """B11/B12 响应。``variants`` 是变体清单（每条含 edit_id / 因子 / 状态）。"""
+    """B11/B12 响应：对齐 BV ``BatchOut`` 常用字段。
+
+    ``rejected_candidates``（为什么某候选被拒）与 ``status_counts``（各状态计数）
+    前端要看得到，否则用户只看到「少了」却不知原因。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     batch_id: str
+    requested: int | None = None
     generated: int = 0
     shortfall_reason: str | None = None
+    pool_sizes: dict[str, Any] | None = None
+    rejected_candidates: list[Any] = Field(default_factory=list)
+    diversity: dict[str, Any] | None = None
+    status_counts: dict[str, Any] | None = None
     variants: list[Any] = Field(default_factory=list)
 
 
@@ -117,12 +126,7 @@ async def submit_edit_batch(body: CreateEditBatchRequest, request: Request) -> E
     if body.seed is not None:
         payload["seed"] = body.seed
     result = await _client().submit_batch(payload)
-    return EditBatchView(
-        batch_id=str(result.get("batch_id") or ""),
-        generated=int(result.get("generated") or 0),
-        shortfall_reason=result.get("shortfall_reason"),
-        variants=result.get("variants") or [],
-    )
+    return _batch_view(result)
 
 
 @router.get("/edit-batches/{batch_id}", response_model=EditBatchView)
@@ -131,9 +135,19 @@ async def get_edit_batch(batch_id: str, request: Request) -> EditBatchView:
     scope = current_scope(request)
     scope.require(Capability.CONTENT_EDIT)
     result = await _client().get_batch(batch_id)
+    return _batch_view(result, fallback_batch_id=batch_id)
+
+
+def _batch_view(result: dict[str, Any], fallback_batch_id: str = "") -> EditBatchView:
+    """BV ``BatchOut`` → SR 视图；缺字段给 None/空，不伪造默认成功。"""
     return EditBatchView(
-        batch_id=str(result.get("batch_id") or batch_id),
+        batch_id=str(result.get("batch_id") or fallback_batch_id),
+        requested=result.get("requested"),
         generated=int(result.get("generated") or 0),
         shortfall_reason=result.get("shortfall_reason"),
+        pool_sizes=result.get("pool_sizes"),
+        rejected_candidates=result.get("rejected_candidates") or [],
+        diversity=result.get("diversity"),
+        status_counts=result.get("status_counts"),
         variants=result.get("variants") or [],
     )

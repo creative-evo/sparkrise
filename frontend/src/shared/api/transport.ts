@@ -111,3 +111,40 @@ export async function send<T>(request: TransportRequest): Promise<TransportRespo
 
   return { status: response.status, headers: response.headers, data: body as T }
 }
+
+/** 二进制下载（成片/关键帧/字幕）：成功回 Blob，失败仍按 JSON 错误信封解析。 */
+export async function sendBlob(request: TransportRequest): Promise<TransportResponse<Blob>> {
+  const headers: Record<string, string> = { Accept: '*/*', ...request.headers }
+  const url = buildUrl(request.path, request.query)
+
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method: request.method,
+      headers,
+      credentials: 'include',
+      signal: request.signal ?? null,
+    })
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') {
+      throw new ApiError({ kind: 'abort', message: '请求已取消', cause })
+    }
+    throw new ApiError({ kind: 'network', message: '网络异常，请检查连接后重试', cause })
+  }
+
+  if (!response.ok) {
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType.includes('json')) {
+      let body: unknown = null
+      try {
+        body = await response.json()
+      } catch {
+        body = null
+      }
+      throw fromErrorEnvelope(body, response.status)
+    }
+    throw fromErrorEnvelope(await response.text().catch(() => null), response.status)
+  }
+
+  return { status: response.status, headers: response.headers, data: await response.blob() }
+}

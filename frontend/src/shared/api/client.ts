@@ -17,7 +17,7 @@ import { ApiError, toApiError } from './errors'
 import { newIdempotencyKey } from './idempotency'
 import { isPureReadRetryPath, sendReadWithRetry } from './readRetry'
 import type { ReadRetryInfo } from './readRetry'
-import { send } from './transport'
+import { send, sendBlob } from './transport'
 import type { HttpMethod, TransportRequest } from './transport'
 
 export interface ApiClientDeps {
@@ -62,6 +62,8 @@ const UNSAFE_METHODS: ReadonlySet<HttpMethod> = new Set<HttpMethod>([
 export interface ApiClient {
   request<T>(path: string, options?: ApiRequestOptions): Promise<T>
   get<T>(path: string, options?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T>
+  /** 二进制 GET（成片/关键帧/字幕下载）；错误仍是 `{error,message,trace_id,data}` 信封。 */
+  getBlob(path: string, options?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<Blob>
   post<T>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T>
   patch<T>(path: string, body?: unknown, options?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T>
   delete<T>(path: string, options?: Omit<ApiRequestOptions, 'method' | 'body'>): Promise<T>
@@ -134,9 +136,46 @@ export function createApiClient(deps: ApiClientDeps): ApiClient {
     return result.data
   }
 
+  async function requestBlob(
+    path: string,
+    options: Omit<ApiRequestOptions, 'method' | 'body'> = {},
+  ): Promise<Blob> {
+    const epochAtSend = deps.getContextEpoch()
+    let result: { status: number; headers: Headers; data: Blob }
+    try {
+      // 二进制下载不走纯读重试：文件大，失败由用户显式重试。
+      result = await sendBlob({
+        method: 'GET',
+        path,
+        query: options.query,
+        headers: { ...options.headers },
+        signal: options.signal,
+      })
+    } catch (cause) {
+      const error = toApiError(cause)
+      if (error.isUnauthenticated) {
+        deps.onUnauthenticated?.(error)
+      }
+      if (error.kind !== 'abort') {
+        deps.onError?.(error)
+      }
+      throw error
+    }
+    if (!options.skipEpochGuard && deps.getContextEpoch() !== epochAtSend) {
+      throw new ApiError({
+        kind: 'abort',
+        code: 'STALE_RESPONSE',
+        message: '上下文已切换，已丢弃旧响应',
+      })
+    }
+    options.onResponseHeaders?.(result.headers)
+    return result.data
+  }
+
   return {
     request,
     get: (path, options) => request(path, { ...options, method: 'GET' }),
+    getBlob: (path, options) => requestBlob(path, options),
     post: (path, body, options) => request(path, { ...options, method: 'POST', body }),
     patch: (path, body, options) => request(path, { ...options, method: 'PATCH', body }),
     delete: (path, options) => request(path, { ...options, method: 'DELETE' }),

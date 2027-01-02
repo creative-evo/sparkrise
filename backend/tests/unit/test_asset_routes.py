@@ -227,6 +227,7 @@ class TestRoutesRegistered:
             # AI-03 / AI-05 / AI-06（03 §17「绝对路径」列，同样归 asset）
             (("GET",), "/api/v1/ai/tasks/{task_id}"),
             (("GET",), "/api/v1/ai/assets/{asset_uid}"),
+            (("GET",), "/api/v1/ai/assets/{asset_uid}/shotcards"),
             (("POST",), "/api/v1/ai/compliance/check"),
             # AS-17 / AS-18
             (("GET",), "/api/v1/asset/knowledge"),
@@ -285,7 +286,7 @@ class TestRoutesRegistered:
         本仓唯一的例外是清空回收站（批量 purge，见上方 expected 里的说明）：
         它由原型 `emptyRecycle` 按钮驱动，且复用 `AS-13` purge 的落地方式。
         """
-        expected_count = 65
+        expected_count = 66
         assert len(_routes()) == expected_count, [
             r.path for r in _routes()
         ]
@@ -302,6 +303,8 @@ class TestRoutesRegistered:
             "/api/v1/ai/tasks/{task_id}",
             "/api/v1/ai/assets/{asset_uid}",
             "/api/v1/ai/compliance/check",
+            # 镜头卡（WL-244 / BV 契约 §12 新增）
+            "/api/v1/ai/assets/{asset_uid}/shotcards",
         )
         for p in six:
             assert any(r.path == p for r in _routes()), p
@@ -939,7 +942,7 @@ class TestLegacyAiTaskContracts:
         paths = {r.path for r in ai_paths.router.routes} | {
             r.path for r in brands.ai_router.routes
         }
-        assert len(paths) == 6
+        assert len(paths) == 7
 
     def test_ai03_reads_asset_parse_task(self) -> None:
         """任务状态读 asset 自己的 ``asset_parse_task``（不跨模块）。"""

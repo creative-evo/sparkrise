@@ -163,6 +163,9 @@ class AssetView(BaseModel):
     revision: RevisionInt
     created_at: datetime
     updated_at: datetime
+    #: BrandVault 素材 UID（``ast_<sha256[:32]>`` 内容寻址，见 brandvault_sync.asset_uid_for）。
+    #: 镜头卡接口 ``GET /ai/assets/{asset_uid}/shotcards`` 要的就是它，不是 SR 的 asset_id。
+    brandvault_asset_uid: str | None = None
 
 
 class AssetVersionView(BaseModel):
@@ -2032,6 +2035,7 @@ def _asset_view(a: Any) -> AssetView:
         revision=a.revision,
         created_at=a.created_at,
         updated_at=a.updated_at,
+        brandvault_asset_uid="ast_" + a.sha256.hex()[:32],
     )
 
 
