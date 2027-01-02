@@ -25,6 +25,7 @@ text target；asset/timeline 待跨模块证据能力就绪后扩展。
 | run_type / 结果 | run |
 | --- | --- |
 | ``asset.parse`` 的 ``ready``（含重复投递的 ``unchanged``） | ``succeeded`` |
+| ``asset.parse`` 的 ``failed``（前置条件阻断 / 远端失败） | ``failed`` + 原业务 ``error_code`` |
 | ``asset.compliance`` 的 ``allow`` | ``succeeded`` |
 | ``asset.compliance`` 的 ``reject`` / ``needs_review`` | ``failed`` + ``E2002`` / ``E1002`` |
 | 抛异常（如 ``PortNotConfiguredError``） | 由 ``run_dispatch`` 落 ``retrying``/``dead`` |
@@ -84,8 +85,8 @@ from sparkrise.modules.asset.infrastructure.persistence.repositories import (
 
 log = get_logger("asset.run_executor")
 
-#: 业务状态 → run 终态（``handle_parse`` 只有 ``ready`` 这一个终态）。
-_STATUS_TO_RUN: dict[str, str] = {"ready": "succeeded"}
+#: 业务状态 → run 终态（``handle_parse`` 有 ``ready`` / ``failed`` 两个终态）。
+_STATUS_TO_RUN: dict[str, str] = {"ready": "succeeded", "failed": "failed"}
 
 #: `31:537` 的裁决 → run 终态与错误码。
 #:

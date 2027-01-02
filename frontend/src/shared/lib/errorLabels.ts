@@ -70,6 +70,16 @@ const EXCEPTION_LABELS: Record<string, string> = {
   NotFoundError: '要找的东西不存在',
   ConflictError: '数据已被改动，请刷新后重试',
   ValidationError: '提交的内容不合要求',
+  // 素材解析（asset.parse）终态 error_code：BrandVault 前置条件阻断与解析阶段失败
+  bv_brand_unbound: '品牌还没同步到 BrandVault，请先完成品牌同步后重试',
+  bv_license_blocked: '素材缺少有效的商业授权许可，请先登记或更新许可后重试',
+  bv_no_brand_profile: '素材所在业务节点没有品牌档案，请先建立品牌档案后重试',
+  bv_object_missing: '素材对象清单缺失或未激活，请重新上传并校验后再解析',
+  bv_version_missing: '素材版本不存在（数据异常），请重新上传',
+  bv_invalid_receipt: 'BrandVault 受理回执校验失败，请稍后重试或联系管理员',
+  bv_failed: 'BrandVault 解析失败，请稍后重试',
+  asr_not_configured: '后台的素材转写能力还没有接上（缺外部服务配置），不是你操作的问题',
+  transcript_empty: '素材转写结果为空，无法继续解析',
 }
 
 /** 兜底：既不认识码也不认识类名。 */

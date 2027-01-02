@@ -594,6 +594,35 @@ class TestAcceptThenExecute:
         assert row["status"] == "ready"
         assert row["stage"] == "done"
         assert int(row["progress"]) == 100
+        # 解析终态回写素材主档：新建时 pending，完成后 ready
+        asset = patched.fetch("asset_asset", tenant_id=TENANT, asset_id=ASSET)
+        assert asset is not None and asset["status"] == "ready"
+        assert asset["error_code"] is None
+
+    async def test_accept_resets_failed_asset_but_replay_does_not(
+        self, patched: SqliteDB
+    ) -> None:
+        """重新接单解析把 failed 素材复位 pending；幂等回放（同 key）不重复改库。"""
+        _seed(patched)
+        patched.conn.execute(
+            "UPDATE asset_asset SET status='failed', error_code='bv_license_blocked'"
+        )
+        patched.conn.commit()
+
+        await _accept(_body(), key="reset-key")
+        asset = patched.fetch("asset_asset", tenant_id=TENANT, asset_id=ASSET)
+        assert asset["status"] == "pending"
+        assert asset["error_code"] is None
+
+        # 回放同 key：走幂等回执分支，不再改素材行（此时人工把它标回 failed 也不该被复位）
+        patched.conn.execute(
+            "UPDATE asset_asset SET status='failed', error_code='bv_license_blocked'"
+        )
+        patched.conn.commit()
+        await _accept(_body(), key="reset-key")
+        replay = patched.fetch("asset_asset", tenant_id=TENANT, asset_id=ASSET)
+        assert replay["status"] == "failed"
+        assert replay["error_code"] == "bv_license_blocked"
 
     async def test_orchestrator_is_wired_not_duplicated(
         self, patched: SqliteDB

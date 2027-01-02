@@ -69,6 +69,36 @@ TASK_NAME_INDEX = "sr.asset.index.batch"
 _PROGRESS_CHUNKING = 40
 _PROGRESS_DONE = 100
 
+#: BrandVault **确定性前置阻断**：调用未出站（或已被拒），重试安全，直接落明确终态，
+#: 不再让任务永远停在 ``parsing``（run 会因 ``reconcile`` 进 ``unknown`` 不再重试）。
+#: 值是 ``(error_code, retryable, degrade.brandvault_status, 给用户看的原因)``。
+#: ``failed:*``（调用抛错、结果未知）**不在表内**——已出站未知禁止自动重发，仍走
+#: ``unknown + reconcile`` 的保守路径（66 §24.2 GAP-05）。
+_BV_BLOCK_REASONS: dict[str, tuple[str, bool, str, str]] = {
+    "waiting_brand": ("bv_brand_unbound", True, "pending", "品牌尚未同步到 BrandVault，请先完成品牌同步后重试"),
+    "blocked_license": ("bv_license_blocked", True, "blocked", "素材缺少有效的商业授权许可，请先登记/更新许可后重试"),
+    "skipped:no_brand_profile": ("bv_no_brand_profile", True, "skipped", "素材所在业务节点没有品牌档案，请先建立品牌档案后重试"),
+    "skipped:object_missing": ("bv_object_missing", False, "skipped", "素材对象清单缺失或未激活，请重新上传校验后再解析"),
+    "skipped:version_missing": ("bv_version_missing", False, "skipped", "素材版本不存在（数据异常）"),
+    "invalid_receipt": ("bv_invalid_receipt", False, "blocked", "BrandVault 受理回执校验失败，未建立解析任务"),
+}
+
+
+async def _apply_asset_outcome(
+    session: Any, *, tenant_id: str, task: dict[str, Any], status: str, error_code: str | None
+) -> None:
+    """解析终态回写素材主档。只在任务自身 CAS 成功之后调用，避免陈旧 worker 改素材。"""
+    from sparkrise.modules.asset.infrastructure.persistence.repositories import AssetRepository
+
+    await AssetRepository().apply_parse_outcome(
+        session,
+        tenant_id=tenant_id,
+        asset_id=str(task["asset_id"]),
+        version_id=str(task.get("asset_version_id") or ""),
+        status=status,
+        error_code=error_code,
+    )
+
 
 class ParsePayload(BaseModel):
     """``asset.parse`` 载荷。
@@ -357,7 +387,11 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
     if task is None:
         raise NotFoundError(message="解析任务不存在")
     if task["status"] == "ready":
-        # 重复投递：不改任何行，直接返回（幂等）
+        # 重复投递：任务本身不改行直接返回（幂等）；顺带补写素材主档，
+        # 兼容「任务已 ready 但主档还停在 pending」的历史行（幂等更新不涨 revision）。
+        await _apply_asset_outcome(
+            session, tenant_id=envelope.scope.tenant_id, task=task, status="ready", error_code=None
+        )
         return {"parse_id": payload.parse_id, "status": "ready", "unchanged": True}
     if task["status"] == "failed":
         raise ConflictError(message="解析任务已失败：需先重试（bump_run_version）再执行")
@@ -405,7 +439,16 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
     if bv_task_id or brandvault is not None:
         evidence = {**existing_degrade, **(brandvault or {})}
         status = evidence.get("brandvault_status")
-        if not evidence.get("brandvault_task_id"):
+        block = (
+            None
+            if bv_task_id or not isinstance(brandvault, dict)
+            else _BV_BLOCK_REASONS.get(str(brandvault.get("brandvault") or ""))
+        )
+        if block is not None:
+            code, _retryable, bv_status, message = block
+            evidence["brandvault_status"] = bv_status
+            evidence["message"] = message
+        elif not evidence.get("brandvault_task_id"):
             evidence["brandvault_status"] = (
                 "pending" if evidence.get("brandvault") == "waiting_brand" else "unknown"
             )
@@ -417,11 +460,27 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
             if not bv_task_id and evidence.get("brandvault_task_id"):
                 await session.commit()
             revision += 1
+        if block is not None:
+            code, retryable, _bv_status, _message = block
+            await repo.fail(
+                session, tenant_id=envelope.scope.tenant_id, parse_id=payload.parse_id,
+                expected_revision=revision, expected_run_version=run_version,
+                error_code=code, retryable=retryable, degrade=evidence,
+            )
+            await _apply_asset_outcome(
+                session, tenant_id=envelope.scope.tenant_id, task=task,
+                status="failed", error_code=code,
+            )
+            return {"parse_id": payload.parse_id, "status": "failed", "error_code": code}
         if status == "failed":
             await repo.fail(
                 session, tenant_id=envelope.scope.tenant_id, parse_id=payload.parse_id,
                 expected_revision=revision, expected_run_version=run_version,
                 error_code="bv_failed", retryable=False, degrade=evidence,
+            )
+            await _apply_asset_outcome(
+                session, tenant_id=envelope.scope.tenant_id, task=task,
+                status="failed", error_code="bv_failed",
             )
             return {"parse_id": payload.parse_id, "status": "failed", "error_code": "bv_failed"}
         if not (brandvault and status == "done"
@@ -443,6 +502,10 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
                 error_code="asr_not_configured",
                 retryable=True,
                 degrade={"transcribing": "asr_not_configured"},
+            )
+            await _apply_asset_outcome(
+                session, tenant_id=envelope.scope.tenant_id, task=task,
+                status="failed", error_code="asr_not_configured",
             )
             raise PortNotConfiguredError(CAP_ASSET_TRANSCRIBE, task_name=TASK_NAME_PARSE)
 
@@ -468,6 +531,10 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
                 error_code="transcript_empty",
                 retryable=False,
                 degrade={**degrade, "transcribing": "empty"},
+            )
+            await _apply_asset_outcome(
+                session, tenant_id=envelope.scope.tenant_id, task=task,
+                status="failed", error_code="transcript_empty",
             )
             raise ValidationError(
                 message="转写结果为空：无法分块（已标记不可重试）",
@@ -543,6 +610,11 @@ async def handle_parse(session: Any, envelope: Any) -> dict[str, Any]:
                 expected_run_version=run_version,
                 degrade={**existing_degrade, **evidence},
             )
+
+    # 素材主档随解析终态推进：ready 且清掉上一次失败的错误码（index_status 独立，不影响主档）。
+    await _apply_asset_outcome(
+        session, tenant_id=envelope.scope.tenant_id, task=task, status="ready", error_code=None
+    )
 
     log.info(
         "素材解析完成",

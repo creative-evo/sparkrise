@@ -269,6 +269,7 @@ _ASSET_TABLES = (
     "asset_workflow_event",
     "asset_outbox_event",
     "asset_parse_task",
+    "asset_asset",
 )
 
 
@@ -335,6 +336,16 @@ def _seed_parse_task(db: SqliteDB, run_id: str) -> None:
         asset_version_id="av1",
         business_node_id=LIB,
     )
+    db.seed(
+        "asset_asset",
+        tenant_id=TID, workspace_id=WS, asset_id="ast1", library_id=LIB,
+        category_id=None, asset_type="video", file_key="k", sha256=b"\x00" * 32,
+        size_bytes=1, duration_sec=0, tags="[]", ai_tags="[]", status="pending",
+        version=1, uploader="a", license="{}", auth_expire=None, channels="[]",
+        commercial=1, angles_3d="[]", project_tags="[]", degraded=0, error_code="",
+        deleted_at=None, created_at=now, updated_at=now, revision=1,
+        current_version_id="av1", rights_status="unknown", business_node_id=LIB,
+    )
     db.conn.commit()
 
 
@@ -388,6 +399,7 @@ class TestAssetParseChain:
         task = asset_db.fetch("asset_parse_task", parse_id="par1")
         assert task["status"] == "ready"
         assert task["stage"] == "done"
+        assert asset_db.fetch("asset_asset", asset_id="ast1")["status"] == "ready"
         attempt = asset_db.fetch("asset_workflow_attempt", run_id=run_id)
         assert attempt["status"] == "succeeded"
 

@@ -1770,6 +1770,84 @@ class AssetRepository:
         if (result.rowcount or 0) != 1:
             raise ConflictError(message="素材已被修改，请刷新后重试")
 
+    async def apply_parse_outcome(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        asset_id: str,
+        version_id: str,
+        status: str,
+        error_code: str | None = None,
+    ) -> bool:
+        """解析终态回写素材主档（``asset.parse`` → ``asset_asset.status``）。
+
+        **只写「当前版本＝本次解析版本」的未删素材**：旧版本的解析结果晚到时，
+        素材可能已经切到新版本，不能拿旧版本的成败改写新版本的状态。
+        已是目标 ``(status, error_code)`` 时不改行——重复投递不涨 ``revision``，
+        避免无意义地撞其他写路径的乐观锁。
+        """
+        if status not in (AssetStatus.READY.value, AssetStatus.FAILED.value):
+            raise ValidationError(
+                message="解析终态只能是 ready / failed",
+                reason=ReasonCode.VALIDATION_FAILED,
+            )
+        now = datetime.now(UTC)
+        result = await session.execute(
+            text(
+                """
+                UPDATE asset_asset
+                   SET status = :st, error_code = :ec, updated_at = :now,
+                       revision = revision + 1
+                 WHERE tenant_id = :t AND asset_id = :aid
+                   AND current_version_id = :vid
+                   AND deleted_at IS NULL
+                   AND status NOT IN (:deleted, :deleting)
+                   AND (status <> :st OR COALESCE(error_code, '') <> COALESCE(:ec, ''))
+                """
+            ),
+            {
+                "t": tenant_id,
+                "aid": asset_id,
+                "vid": version_id,
+                "st": status,
+                "ec": error_code or None,
+                "deleted": AssetStatus.DELETED.value,
+                "deleting": AssetStatus.DELETING.value,
+                "now": to_db_naive(now),
+            },
+        )
+        return (result.rowcount or 0) == 1
+
+    async def reset_failed_for_parse(
+        self,
+        session: AsyncSession,
+        *,
+        tenant_id: str,
+        asset_id: str,
+    ) -> bool:
+        """重新接单解析时把「失败」主档复位为待解析（只动 ``failed``，不碰其他状态）。"""
+        now = datetime.now(UTC)
+        result = await session.execute(
+            text(
+                """
+                UPDATE asset_asset
+                   SET status = :pending, error_code = NULL, updated_at = :now,
+                       revision = revision + 1
+                 WHERE tenant_id = :t AND asset_id = :aid
+                   AND status = :failed AND deleted_at IS NULL
+                """
+            ),
+            {
+                "t": tenant_id,
+                "aid": asset_id,
+                "pending": AssetStatus.PENDING.value,
+                "failed": AssetStatus.FAILED.value,
+                "now": to_db_naive(now),
+            },
+        )
+        return (result.rowcount or 0) == 1
+
     async def soft_delete(
         self,
         session: AsyncSession,

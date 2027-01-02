@@ -55,6 +55,13 @@ describe('错误码 → 中文（唯一映射表）', () => {
     expect(errorCodeLabel('E3002')).toBe('可用点数不足，请调整任务或联系管理员')
     expect(errorCodeWithRaw('E3002')).toBe('可用点数不足，请调整任务或联系管理员（E3002）')
   })
+
+  it('素材解析前置阻断码有中文说明（不再落「原因未知」）', () => {
+    expect(errorCodeLabel('bv_license_blocked')).toContain('商业授权许可')
+    expect(errorCodeLabel('bv_brand_unbound')).toContain('品牌')
+    expect(errorCodeLabel('bv_no_brand_profile')).toContain('品牌档案')
+    expect(errorCodeLabel('bv_object_missing')).toContain('对象清单')
+  })
 })
 
 describe('页面模板不把机器码当正文', () => {

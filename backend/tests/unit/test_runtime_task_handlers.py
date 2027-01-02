@@ -141,12 +141,35 @@ def _seed_parse_task(db: SqliteDB, *, parse_id: str = "par_1", status: str = "pa
     )
 
 
+def _seed_asset(
+    db: SqliteDB,
+    *,
+    asset_id: str = "as1",
+    version_id: str = "asv1",
+    status: str = "pending",
+    error_code: str = "",
+    revision: int = 1,
+) -> None:
+    """解析终态会回写素材主档，夹具里必须有对应的主档行（当前版本＝解析版本）。"""
+    db.seed(
+        "asset_asset",
+        tenant_id=TID, workspace_id="w1", asset_id=asset_id, library_id="lib1",
+        category_id=None, asset_type="video", file_key="k", sha256=b"\x00" * 32,
+        size_bytes=1, duration_sec=0, tags="[]", ai_tags="[]", status=status,
+        version=1, uploader="a", license="{}", auth_expire=None, channels="[]",
+        commercial=1, angles_3d="[]", project_tags="[]", degraded=0, error_code=error_code,
+        deleted_at=None, created_at=NOW, updated_at=NOW, revision=revision,
+        current_version_id=version_id, rights_status="unknown", business_node_id="n1",
+    )
+
+
 class TestAssetParse:
     """``sr.asset.parse.media``。"""
 
     def test_payload_text_advances_to_ready_and_writes_chunks(self) -> None:
-        db = SqliteDB(("asset_parse_task", "asset_chunk"))
+        db = SqliteDB(("asset_parse_task", "asset_chunk", "asset_asset"))
         _seed_parse_task(db)
+        _seed_asset(db)
 
         out = _run(
             "sr.asset.parse.media",
@@ -171,20 +194,28 @@ class TestAssetParse:
         assert int(row["revision"]) == 3  # chunking +1、done +1
         assert db.count("asset_chunk", index_version_id="idx_1") == 2
         assert out["result"]["chunks"] == 2
+        asset = db.fetch("asset_asset", tenant_id=TID, asset_id="as1")
+        assert asset["status"] == "ready"
+        assert asset["error_code"] is None
+        assert int(asset["revision"]) == 2
 
     def test_republish_ready_task_is_idempotent(self) -> None:
-        db = SqliteDB(("asset_parse_task",))
+        db = SqliteDB(("asset_parse_task", "asset_asset"))
         _seed_parse_task(db, status="ready")
+        _seed_asset(db)
 
         out = _run("sr.asset.parse.media", {"parse_id": "par_1", "text": "x"}, db)
 
         assert out["result"]["unchanged"] is True
         assert db.fetch("asset_parse_task", parse_id="par_1")["revision"] == 1
+        # 重复投递顺带把「任务已 ready 但主档仍 pending」的历史行补成 ready
+        assert db.fetch("asset_asset", asset_id="as1")["status"] == "ready"
 
     def test_missing_asr_records_failure_and_raises(self) -> None:
         """没有 ASR 端口：**标失败**且抛错，绝不写空 chunk 假装完成。"""
-        db = SqliteDB(("asset_parse_task", "asset_chunk"))
+        db = SqliteDB(("asset_parse_task", "asset_chunk", "asset_asset"))
         _seed_parse_task(db)
+        _seed_asset(db)
 
         with pytest.raises(PortNotConfiguredError, match="asset.transcribe"):
             _direct("sr.asset.parse.media", {"parse_id": "par_1"}, db)
@@ -195,6 +226,9 @@ class TestAssetParse:
         assert int(row["retryable"]) == 1
         assert db.count("asset_chunk") == 0
         assert "asr_not_configured" in str(row["degrade"])
+        asset = db.fetch("asset_asset", asset_id="as1")
+        assert asset["status"] == "failed"
+        assert asset["error_code"] == "asr_not_configured"
 
     def test_delivered_failure_is_not_reported_as_success(self) -> None:
         """**投递视角**：任务状态是 FAILURE，不是 SUCCEEDED。
@@ -202,8 +236,9 @@ class TestAssetParse:
         这条防的是「worker 把异常吞掉、返回 ok」这类假成功——
         从 Celery 出去的结果必须是失败，control 的 unknown 核对才看得到。
         """
-        db = SqliteDB(("asset_parse_task", "asset_chunk"))
+        db = SqliteDB(("asset_parse_task", "asset_chunk", "asset_asset"))
         _seed_parse_task(db)
+        _seed_asset(db)
 
         message = _run_failure("sr.asset.parse.media", {"parse_id": "par_1"}, db)
         assert "asset.transcribe" in message
@@ -219,13 +254,15 @@ class TestAssetParse:
             return {"text": "端口转写出来的内容", "degrade": {"transcribing": "ok"}}
 
         register_port("asset.transcribe", fake_asr)
-        db = SqliteDB(("asset_parse_task",))
+        db = SqliteDB(("asset_parse_task", "asset_asset"))
         _seed_parse_task(db)
+        _seed_asset(db)
 
         _run("sr.asset.parse.media", {"parse_id": "par_1"}, db)
 
         assert calls and calls[0]["asset_id"] == "as1"
         assert db.fetch("asset_parse_task", parse_id="par_1")["status"] == "ready"
+        assert db.fetch("asset_asset", asset_id="as1")["status"] == "ready"
 
     def test_split_text_keeps_paragraph_boundaries(self) -> None:
         from sparkrise.modules.asset.application.tasks import split_text

@@ -1496,6 +1496,8 @@ async def ingest_asset(
                 points_reserved=server_points,
             )
             parse_id = str(created["parse_id"])
+            # 重新接单解析：上一次失败的素材主档复位为「待解析」，任务终态会再回写成败
+            await assets.reset_failed_for_parse(db, tenant_id=scope.tenant_id, asset_id=asset.asset_id)
 
             # **不再额外投一条 ``asset.parse.requested``**
             #
