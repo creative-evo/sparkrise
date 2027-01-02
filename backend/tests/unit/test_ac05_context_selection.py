@@ -1133,3 +1133,31 @@ class TestLibraryWorkspaceConsistency:
         assert (result.workspace_id, result.library_id) == ("ws-1", "lib-1")
         stored = SessionData.from_json(wired.redis.store[_key(issued.token)])
         assert (stored.workspace_id, stored.library_id) == ("ws-1", "lib-1")
+
+
+class TestResolveLibraryMessage:
+    """缺库时的报错必须是**人话**（不含下划线字段名）。
+
+    前端 `shared/api/errors.ts` 会把含 snake_case 的 message 当成「技术文案」
+    洗成泛化提示「提交的内容有字段不符合要求」——用户不知道下一步该做什么
+    （47 §449 缺陷 2）。所以这里的文案不能出现 ``library_id``。
+    """
+
+    def test_missing_library_message_is_human_readable(self) -> None:
+        from sparkrise.common.contracts.errors import ValidationError
+        from sparkrise.modules.asset.api.routes.shared import resolve_library
+
+        scope = Scope(tenant_id="t-1", workspace_id="ws-1", library_id=None)
+        with pytest.raises(ValidationError) as err:
+            resolve_library(None, scope)
+
+        msg = err.value.message
+        assert "素材库" in msg
+        assert "library_id" not in msg
+        assert "未选中" not in msg
+
+    def test_explicit_library_still_wins(self) -> None:
+        from sparkrise.modules.asset.api.routes.shared import resolve_library
+
+        scope = Scope(tenant_id="t-1", workspace_id="ws-1", library_id=None)
+        assert resolve_library("lib-1", scope) == "lib-1"

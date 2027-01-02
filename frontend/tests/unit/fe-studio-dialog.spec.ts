@@ -88,6 +88,12 @@ describe('StudioDialog', () => {
     expect(text).toContain('需人工确认：门禁：关键帧待确认')
     expect(text).toContain('第 2 段缺卖点')
     expect(text).toContain('1200')
+    // 门禁的下一步必须显眼（用户要知道先看关键帧、再点 resume 放行）
+    const gate = wrapper.find('.gate')
+    expect(gate.exists()).toBe(true)
+    expect(gate.text()).toContain('当前阶段：keyframes')
+    expect(gate.text()).toContain('查看关键帧')
+    expect(gate.text()).toContain('继续生成（resume）')
 
     // needs_human → 出现 resume 控件，调高预算可提交
     const resumeTokens = wrapper.find('input[placeholder="可选：调高 max_video_tokens"]')

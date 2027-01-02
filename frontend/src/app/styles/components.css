@@ -3893,6 +3893,121 @@
   line-height: 1.6;
 }
 
+/* ---- 生成页三个原生 <dialog open>（批量变体 / 脚本规划 / 文生视频）----
+   原生 <dialog> 只有 open 属性、没调 showModal() 时按普通块渲染（position:absolute
+   在文档流里），既不在视口中心也没遮罩，还会被左侧 .rail（z-index:40）压住。
+   这里统一改成居中的模态框：滚在 rail 之上、有遮罩、内容超高可滚动。 */
+.sr-generate dialog[open] {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 60;
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100vh - 80px);
+  overflow: auto;
+  margin: 0;
+  padding: 18px;
+  border: 1px solid var(--sr-color-border);
+  border-radius: var(--sr-radius-md);
+  background: var(--sr-color-surface);
+  color: inherit;
+  box-shadow: 0 12px 32px rgb(16 24 40 / 18%);
+}
+
+.sr-generate dialog[open]::backdrop {
+  background: rgb(16 24 40 / 45%);
+}
+
+.sr-generate dialog[open] .dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.sr-generate dialog[open] .dialog-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.sr-generate dialog[open] .form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sr-generate dialog[open] .form label {
+  font-size: 12.5px;
+  color: var(--sr-color-text-muted);
+}
+
+.sr-generate dialog[open] .form input,
+.sr-generate dialog[open] .form textarea,
+.sr-generate dialog[open] .form select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--sr-color-border);
+  border-radius: var(--sr-radius-sm);
+  padding: 8px 10px;
+  font: inherit;
+  background: var(--sr-color-surface);
+  color: inherit;
+}
+
+.sr-generate dialog[open] .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.sr-generate dialog[open] .result {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sr-color-border);
+  word-break: break-word;
+}
+
+.sr-generate dialog[open] .result pre {
+  white-space: pre-wrap;
+  max-height: 260px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.sr-generate dialog[open] .gate {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--sr-color-warning, #b7791f);
+  border-radius: var(--sr-radius-sm);
+  background: rgb(183 121 31 / 8%);
+}
+
+.sr-generate dialog[open] .gate-title {
+  margin: 0 0 4px;
+  font-weight: 700;
+  color: var(--sr-color-warning, #b7791f);
+}
+
+.sr-generate dialog[open] .gate-desc {
+  margin: 0 0 4px;
+  font-size: 12.5px;
+  word-break: break-word;
+}
+
+.sr-generate dialog[open] .gate-next {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--sr-color-text-muted);
+}
+
+.sr-generate dialog[open] .error {
+  color: var(--sr-color-danger);
+}
+
 .sr-generate .modal-mask {
   position: fixed;
   inset: 0;

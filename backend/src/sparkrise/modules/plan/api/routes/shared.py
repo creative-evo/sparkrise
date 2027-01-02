@@ -243,8 +243,10 @@ def library_of(scope: Scope, explicit: str | None = None) -> str:
     """
     lib = explicit or scope.library_id
     if not lib:
+        # 文案给用户看，必须是自然语言：下划线字段名会被前端「技术文案」层洗成泛化
+        # 提示，用户不知道下一步该做什么（47 §449 缺陷 2）。
         raise ValidationError(
-            message="缺少 library_id（且会话未选中素材库）",
+            message="尚未选择当前素材库，请先在「素材库」页选择或新建一个库后再试",
             reason=ReasonCode.VALIDATION_FAILED,
         )
     return str(lib)

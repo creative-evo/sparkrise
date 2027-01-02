@@ -314,7 +314,11 @@ function formatJson(value: Record<string, unknown> | null | undefined): string {
           预计 / 已花视频 token：{{ result.estimated_video_tokens ?? '—' }} / {{ result.spent_video_tokens ?? '—' }}
           （预算上限 {{ result.max_video_tokens ?? '—' }}）
         </p>
-        <p v-if="result.needs_human" class="error">需人工确认：{{ result.needs_human }}</p>
+        <div v-if="result.needs_human" class="gate">
+          <p class="gate-title">需人工确认：{{ result.needs_human }}</p>
+          <p class="gate-desc">当前阶段：{{ result.stage || '-' }} · 已暂停，等待人工放行</p>
+          <p class="gate-next">下一步：先点下方「查看关键帧」核对画面，再选择门禁（默认沿用），点「继续生成（resume）」后才继续出片；已花预算不会重复消耗。</p>
+        </div>
         <div v-if="result.script_problems && result.script_problems.length">
           <p class="error">脚本问题：</p>
           <ul>
